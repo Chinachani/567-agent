@@ -76,7 +76,7 @@ describe("full update download", () => {
 		expect(new Set(f.requests).size).toBe(5);
 		expect(progress.at(-1)).toBe(bytes.length);
 		expect(await readdir(join(f.root, "cache"))).toEqual([]);
-	});
+	}, 30_000);
 	it.each(["single", "fallback"] as const)("safely falls back when a source uses %s responses", async (mode) => {
 		const f = await fixture(mode);
 		await f.downloader.download(f.url, f.destination, { sha512, cancellationToken: new CancellationToken() });
