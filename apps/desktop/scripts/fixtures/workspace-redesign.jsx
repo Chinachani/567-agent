@@ -36,6 +36,13 @@ import { applyTheme } from "../../src/renderer/shared/theme/apply";
 import { CAPABILITIES_TOUR_STORAGE_KEY } from "../../src/renderer/shared/tour/constants";
 import "./fixture.css";
 
+window.addEventListener("error", (event) => {
+	console.error("WORKSPACE_FIXTURE_ERROR", event.error?.stack ?? event.message);
+});
+window.addEventListener("unhandledrejection", (event) => {
+	console.error("WORKSPACE_FIXTURE_REJECTION", event.reason?.stack ?? String(event.reason));
+});
+
 const locales = import.meta.glob("../../src/shared/i18n/locales/{zh,en}/*.json", { eager: true, import: "default" });
 const resources = { zh: {}, en: {} };
 for (const [path, data] of Object.entries(locales)) {
@@ -452,21 +459,40 @@ function Abilities() {
 		setReviewFilter: noop,
 		tagFilter: "",
 		setTagFilter: noop,
+		availableTypes: ["skill"],
 		availableTags: [],
 		categories: [],
 		installedCount: 4,
 		install: (item) => record("ability-install:" + item.id),
+		installBundleMembers: noop,
 		items,
 		totalItems: items.length,
 		hasMore: false,
 		loadMore: noop,
 		groups: [],
 		allItems: abilityItems,
+		updateItems: [],
+		bulkUpdate: null,
+		updateAll: noop,
+		resumeBulkUpdate: noop,
 		loading: false,
 		refreshing: false,
+		loadError: null,
+		operationError: null,
 		errors: [],
 		detailErrors: [],
 		importing: false,
+		refreshLocalInstallState: async () => {},
+		uninstall: noop,
+		toggle: noop,
+		setup: noop,
+		configure: noop,
+		edit: noop,
+		revokeAuthorization: noop,
+		setPluginPermission: noop,
+		applyPluginSetup: async () => {},
+		setPluginCommand: noop,
+		reloadPlugin: noop,
 		mcp: {
 			config: null,
 			mode: "visual",
@@ -481,6 +507,8 @@ function Abilities() {
 			secretsDialogInitial: {},
 			saving: false,
 			busyPresetName: null,
+			secretsDialogMode: "add",
+			secretsDialogError: null,
 			secretsDialogAuthorizing: false,
 			setServerForm: noop,
 			setJsonText: noop,
@@ -498,10 +526,26 @@ function Abilities() {
 			onToggleDisabled: async () => {},
 			onCloseSecretsDialog: noop,
 			onConfirmSecretsDialog: async () => {},
+			onAddBuiltinServer: async () => "installed",
+			onConfigureBuiltinSecrets: noop,
+			onSaveBuiltinParameters: async () => {},
+			oauthAuthByName: {},
+			oauthBusyName: null,
+			onAuthorizeOAuth: async () => {},
+			onRevokeOAuth: async () => {},
+			onAddRemoteServer: async () => {},
+			onRemoveRemoteServer: async () => {},
+			onJsonSave: async () => {},
 		},
 		marketplaceSources: [],
-		marketplaceCatalog: { snapshots: [] },
+		marketplaceCatalog: { snapshots: [], failedSourceIds: [] },
 		refresh: noop,
+		refreshMarketplaceSource: async () => {},
+		addMarketplaceSource: async () => {},
+		updateMarketplaceSource: async () => {},
+		removeMarketplaceSource: async () => {},
+		clearMarketplaceSourceCredential: async () => {},
+		startAddManualMcp: noop,
 		importSkillArchive: noop,
 		importPluginArchive: noop,
 		findById: () => null,
