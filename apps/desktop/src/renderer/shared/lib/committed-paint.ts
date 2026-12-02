@@ -15,6 +15,7 @@ export function waitForCommittedPaint({ timeoutMs = 100 }: CommittedPaintOptions
 	if (typeof owner.requestAnimationFrame !== "function") {
 		return new Promise((resolve) => owner.setTimeout(() => resolve("timeout"), 0));
 	}
+	const cancelFrame = owner.cancelAnimationFrame?.bind(owner);
 	return new Promise((resolve) => {
 		let settled = false;
 		let frameId: number | null = null;
@@ -22,7 +23,7 @@ export function waitForCommittedPaint({ timeoutMs = 100 }: CommittedPaintOptions
 			if (settled) return;
 			settled = true;
 			if (timeoutId !== null) owner.clearTimeout(timeoutId);
-			if (frameId !== null) owner.cancelAnimationFrame(frameId);
+			if (frameId !== null) cancelFrame?.(frameId);
 			resolve(result);
 		};
 		const timeoutId = timeoutMs === null ? null : owner.setTimeout(() => finish("timeout"), timeoutMs);

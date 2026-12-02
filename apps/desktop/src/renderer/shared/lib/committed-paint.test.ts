@@ -4,8 +4,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { waitForCommittedPaint } from "./committed-paint";
 
 afterEach(() => {
-	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
+	vi.restoreAllMocks();
 });
 
 describe("waitForCommittedPaint", () => {
@@ -73,6 +73,8 @@ describe("waitForCommittedPaint", () => {
 		const cancelFrame = vi.spyOn(owner, "cancelAnimationFrame");
 		const barrier = waitForCommittedPaint({ timeoutMs: 0 });
 
+		vi.stubGlobal("cancelAnimationFrame", undefined);
+		expect(owner.cancelAnimationFrame).toBeUndefined();
 		vi.stubGlobal("window", undefined);
 		await expect(barrier).resolves.toBe("timeout");
 		expect(clearTimeout).toHaveBeenCalledWith(schedule.mock.results[0].value);
