@@ -26,6 +26,7 @@ export function buildMessageNavigationTurns(messages: readonly ChatConversationI
 		id: string;
 		turnNumber: number;
 		entries: MessageFeedNavigationEntry[];
+		timestamp?: number;
 	}> = [];
 	let current: (typeof turns)[number] | undefined;
 
@@ -38,6 +39,7 @@ export function buildMessageNavigationTurns(messages: readonly ChatConversationI
 				id: `turn-${message.id}`,
 				turnNumber: turns.length + 1,
 				entries: [],
+				timestamp: message.kind === "user" ? message.timestamp : undefined,
 			};
 			turns.push(current);
 		}

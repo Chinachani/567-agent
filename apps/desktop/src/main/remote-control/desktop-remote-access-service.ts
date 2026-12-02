@@ -1,4 +1,7 @@
+import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
+import { join } from "node:path";
+import { getAgent567HomePath } from "@567agent/action-rpc";
 import type { RemoteConnectionState } from "@567agent/remote-control";
 import { RemoteConnection, RemoteEventJournal, WebSocketRemoteTransport } from "@567agent/remote-control";
 import { app } from "electron";
@@ -17,6 +20,7 @@ import {
 import { DesktopRemoteConnector } from "./desktop-remote-connector.js";
 import { createDesktopRemoteFiles } from "./desktop-remote-files.js";
 import { createDesktopWebSocketFactory } from "./desktop-websocket.js";
+import { RemotePromptLedger } from "./remote-prompt-ledger.js";
 import { RemotePromptRecovery } from "./remote-prompt-recovery.js";
 
 export interface DesktopRemoteAccessOptions {
@@ -58,13 +62,14 @@ const targetStates = new Map<string, RemoteConnectionState>();
 const eventJournals = new Map<string, RemoteEventJournal>();
 let generation = 0;
 let conversationState = new DesktopRemoteConversationState();
-let promptRecovery = new RemotePromptRecovery();
+const promptRecovery = new RemotePromptRecovery(
+	new RemotePromptLedger(join(getAgent567HomePath(), "desktop-app", "remote-prompt-receipts")),
+);
 
 export async function startDesktopRemoteAccess(options: DesktopRemoteAccessOptions): Promise<void> {
 	if (active.size > 0) return;
 	const runGeneration = ++generation;
 	conversationState = new DesktopRemoteConversationState();
-	promptRecovery = new RemotePromptRecovery();
 	const targets = options.controlTargets ?? [
 		{
 			target: options.controlTarget ?? `${options.controlUrl}#${options.pairingToken}`,
@@ -80,7 +85,6 @@ export async function stopDesktopRemoteAccess(): Promise<void> {
 	active.clear();
 	targetStates.clear();
 	eventJournals.clear();
-	promptRecovery.clear();
 	for (const entry of current) {
 		if (entry.reconnectTimer) clearTimeout(entry.reconnectTimer);
 		entry.unsubscribe();
@@ -178,7 +182,7 @@ async function connect(
 		},
 		conversationState,
 	);
-	const connector = new DesktopRemoteConnector(connection, operations, promptRecovery);
+	const connector = new DesktopRemoteConnector(connection, operations, promptRecovery, options.pairingId);
 	let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
 	const detach = connection.onEvent((event) => {
 		if (event.type === "state") {
@@ -236,7 +240,7 @@ function getEventJournal(key: string): RemoteEventJournal {
 			hostname()
 				.replace(/[^A-Za-z0-9_-]/g, "-")
 				.slice(0, 48) || "desktop";
-		journal = new RemoteEventJournal(`desktop-${host}-${key}`);
+		journal = new RemoteEventJournal(`desktop-${host}-${key}-${randomUUID()}`);
 		eventJournals.set(key, journal);
 	}
 	return journal;

@@ -25,6 +25,7 @@ import { showToast } from "@shared/store/toast-atoms";
 import type {
 	Disposable,
 	PluginAbilityDetailSlotContribution,
+	PluginActivityPanelWidthOptions,
 	PluginActivityTabContribution,
 	PluginActivityTabTargetOptions,
 	PluginBottomPanelContribution,
@@ -50,6 +51,12 @@ import type {
 import { getDefaultStore } from "jotai";
 import type { ComponentType } from "react";
 import { explicitTabVisibility, withPluginTabVisibility } from "./attached-tabs";
+import {
+	assertActivityTabSessionId,
+	classifyActivityTabRequest,
+	deferActivityTabReveal,
+	dropPendingActivityTabReveals,
+} from "./plugin-activity-tab-focus";
 import type { PluginAgentApiRegistration } from "./plugin-agent-context";
 import { copyTextToClipboard, formatPluginErrorDetail, resolvePluginDisplayText } from "./plugin-host-apis";
 import { activateInputActionIds } from "./plugin-input-action-state";
@@ -92,9 +99,12 @@ export interface CreatePluginUiApiOptions {
  * 未显式给 cwd 时先看当前挂载的工作空间——Team 不写全局活动会话，只靠 activeSession
  * 回退会把记录写到上一个普通会话上。
  */
-function resolveActivityTabScopeKey(requestedCwd?: string): string | null {
+function resolveActivityTabScopeKey(requestedCwd?: string, sessionId?: string): string | null {
 	const store = getDefaultStore();
 	const mounted = store.get(mountedActivityWorkspacesAtom);
+	if (sessionId !== undefined) {
+		return mounted.find((workspace) => workspace.runtimeIds?.includes(sessionId))?.id ?? null;
+	}
 	if (requestedCwd !== undefined) return resolveActivityWorkspaceKey(mounted, requestedCwd);
 	const foreground = mounted[0];
 	if (foreground) return foreground.id;
@@ -153,9 +163,15 @@ function openPluginActivityTab(
 	capabilitySessionId: string,
 	tabId: string,
 	options?: PluginOpenActivityTabOptions,
+	forcedWidth?: number | "max",
 ): void {
 	const store = getDefaultStore();
-	const scopeKey = resolveActivityTabScopeKey(options?.cwd);
+	const sessionId = options?.sessionId;
+	if (options && sessionId !== undefined && classifyActivityTabRequest(sessionId) === "background") {
+		deferPluginActivityTabOpen(pluginId, pluginVersion, capabilitySessionId, tabId, options, sessionId, forcedWidth);
+		return;
+	}
+	const scopeKey = resolveActivityTabScopeKey(options?.cwd, sessionId);
 	if (!scopeKey) {
 		logPluginRuntimeWarn("activity tab open skipped", {
 			pluginId,
@@ -178,7 +194,11 @@ function openPluginActivityTab(
 	store.set(activityPanelOpenAtom, true);
 	// width 只在首次 attach 时生效：插件 activate 里的 openActivityTab 会随
 	// reload/热更新重放，不能每次都把用户手动拖出的面板宽度覆盖回初始值。
-	if (options?.width != null && !alreadyAttached) store.set(setActivityPanelWidthAtom, options.width);
+	if (forcedWidth != null) {
+		store.set(setActivityPanelWidthAtom, forcedWidth);
+	} else if (options?.width != null && !alreadyAttached) {
+		store.set(setActivityPanelWidthAtom, options.width);
+	}
 	console.debug(
 		`[activity-tab-debug] open ${JSON.stringify({
 			pluginId,
@@ -202,6 +222,25 @@ function openPluginActivityTab(
 			alreadyAttached,
 			widthRequested: options?.width != null,
 		})}`,
+	);
+}
+
+function deferPluginActivityTabOpen(
+	pluginId: string,
+	pluginVersion: string,
+	capabilitySessionId: string,
+	tabId: string,
+	options: PluginOpenActivityTabOptions,
+	sessionId: string,
+	forcedWidth: number | "max" | undefined,
+): void {
+	deferActivityTabReveal(sessionId, {
+		pluginId,
+		tabId,
+		reveal: () => openPluginActivityTab(pluginId, pluginVersion, capabilitySessionId, tabId, options, forcedWidth),
+	});
+	console.info(
+		`[activity-tab] deferred ${JSON.stringify({ pluginId, tabId, widthRequested: options.width != null })}`,
 	);
 }
 
@@ -259,6 +298,11 @@ export function createPluginUiApi({
 		turnCards,
 		workspaceViews,
 	} = contributions;
+	const deferredPanelWidthBySession = new Map<string, number | "max">();
+	disposers.push(() => {
+		deferredPanelWidthBySession.clear();
+		dropPendingActivityTabReveals(plugin.id);
+	});
 	const registerGlobalSlot = (contribution: PluginGlobalSlotContribution): Disposable => {
 		if (!hasPluginPermission(plugin, "ui.slot.global")) {
 			warnSkippedPluginContribution(plugin, "ui.slot.global", "global slot");
@@ -842,7 +886,16 @@ export function createPluginUiApi({
 			throw new Error("Activity tab id is required");
 		}
 		validateActivityTabCwd(options?.cwd);
-		openPluginActivityTab(plugin.id, plugin.activeVersion, capabilitySessionId, tabId, options);
+		assertActivityTabSessionId(options?.sessionId);
+		const sessionId = options?.sessionId;
+		let deferredWidth: number | "max" | undefined;
+		if (sessionId !== undefined) {
+			if (classifyActivityTabRequest(sessionId) === "background") {
+				deferredWidth = deferredPanelWidthBySession.get(sessionId);
+			}
+			deferredPanelWidthBySession.delete(sessionId);
+		}
+		openPluginActivityTab(plugin.id, plugin.activeVersion, capabilitySessionId, tabId, options, deferredWidth);
 	};
 	const setActivityTabVisible = (tabId: string, visible: boolean, options?: PluginActivityTabTargetOptions): void => {
 		createPluginPermissionApi(plugin).require("ui.slot.activity-tab");
@@ -852,11 +905,18 @@ export function createPluginUiApi({
 		validateActivityTabCwd(options?.cwd);
 		setPluginActivityTabVisible(plugin.id, tabId, visible === true, options?.cwd);
 	};
-	const setActivityPanelWidth = (width: number | "max"): void => {
+	const setActivityPanelWidth = (width: number | "max", options?: PluginActivityPanelWidthOptions): void => {
 		createPluginPermissionApi(plugin).require("ui.slot.activity-tab");
 		if (width !== "max" && !Number.isFinite(width)) {
 			throw new Error('Activity panel width must be a finite number or "max"');
 		}
+		assertActivityTabSessionId(options?.sessionId);
+		const sessionId = options?.sessionId;
+		if (sessionId !== undefined && classifyActivityTabRequest(sessionId) === "background") {
+			deferredPanelWidthBySession.set(sessionId, width);
+			return;
+		}
+		if (sessionId !== undefined) deferredPanelWidthBySession.delete(sessionId);
 		getDefaultStore().set(setActivityPanelWidthAtom, width);
 	};
 	const setPromptAttachment = (attachment: PluginPromptAttachment | null): void => {
@@ -1052,6 +1112,10 @@ export function createPluginUiApi({
 		openActivityTab,
 		setActivityTabVisible,
 		setActivityPanelWidth,
+		isSessionInView: (sessionId: string) =>
+			typeof sessionId === "string" &&
+			sessionId.length > 0 &&
+			classifyActivityTabRequest(sessionId) === "foreground",
 		setPromptAttachment,
 		previewImage,
 		previewFile,

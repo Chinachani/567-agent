@@ -1,12 +1,14 @@
 import { EventEmitter } from "node:events";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
 import { adaptNodeWebSocket, createDesktopWebSocketFactory, type NodeRemoteWebSocket } from "./desktop-websocket.js";
 
 class FakeNodeWebSocket extends EventEmitter implements NodeRemoteWebSocket {
 	readonly readyState = 1;
+	bufferedAmount = 0;
 	sent: string[] = [];
 	closed = false;
+	ping = vi.fn();
 
 	send(data: string): void {
 		this.sent.push(data);
@@ -15,9 +17,41 @@ class FakeNodeWebSocket extends EventEmitter implements NodeRemoteWebSocket {
 	close(): void {
 		this.closed = true;
 	}
+
+	terminate(): void {
+		this.close();
+	}
 }
 
 describe("desktop Node WebSocket adapter", () => {
+	it("terminates a half-open socket after a missed heartbeat and allows a responsive connection to stay open", () => {
+		vi.useFakeTimers();
+		try {
+			const socket = new FakeNodeWebSocket();
+			adaptNodeWebSocket(socket);
+			socket.emit("open");
+			vi.advanceTimersByTime(20_000);
+			expect(socket.ping).toHaveBeenCalledOnce();
+			socket.emit("pong");
+			vi.advanceTimersByTime(20_000);
+			expect(socket.closed).toBe(false);
+			vi.advanceTimersByTime(20_000);
+			expect(socket.closed).toBe(true);
+			expect(socket.ping).toHaveBeenCalledTimes(2);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("disconnects a saturated connection before queuing more bytes", () => {
+		const nodeSocket = new FakeNodeWebSocket();
+		const socket = adaptNodeWebSocket(nodeSocket);
+		nodeSocket.bufferedAmount = 4 * 1024 * 1024 - 2;
+		expect(() => socket.send("你")).toThrow("write buffer is full");
+		expect(nodeSocket.sent).toEqual([]);
+		expect(nodeSocket.closed).toBe(true);
+	});
+
 	it("maps ws events to the platform-neutral transport contract", () => {
 		const nodeSocket = new FakeNodeWebSocket();
 		const socket = adaptNodeWebSocket(nodeSocket);

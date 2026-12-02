@@ -44,6 +44,8 @@ export interface ChatToolCallPresentationViewModel {
 }
 
 export type ChatAgentMessageViewModel = ConversationAgentMessageViewModel & {
+	/** Other persisted assistant entries rendered in this same reply. */
+	additionalEntryIds?: string[];
 	readonly toolCallPresentations?: readonly ChatToolCallPresentationViewModel[];
 };
 
@@ -122,6 +124,7 @@ export interface PendingSessionOpen {
 	cwd: string;
 	sessionPath: string;
 	interactionId: string;
+	focusEntryId?: string;
 	error?: string;
 }
 
@@ -136,6 +139,15 @@ export interface PendingScrollToEntry {
 }
 
 export const pendingScrollToEntryAtom = atom<PendingScrollToEntry | null>(null);
+
+export interface SessionSearchFocus {
+	readonly entryId: string;
+	readonly sessionPath: string;
+	/** Null identifies a viewer. Undefined means the interactive runtime is still opening. */
+	readonly runtimeId: string | null | undefined;
+}
+
+export const sessionSearchFocusAtom = atom<SessionSearchFocus | null>(null);
 
 export type { LastActiveSession } from "./last-active-session-storage";
 
@@ -443,6 +455,8 @@ export const actionButtonHandlersAtom = atom<Map<string, () => void>>(new Map())
 
 /** Options for {@link openSessionFnRef} / useSessionManager.openSession. */
 export interface OpenSessionOptions {
+	/** Focus a persisted message after opening an existing session from search. */
+	focusEntryId?: string;
 	/**
 	 * When false, create/subscribe the session and set it active, but stay on the
 	 * current route (e.g. Settings AI assist fly-to-sidebar). Default true.

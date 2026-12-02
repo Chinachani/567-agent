@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { FakeTransport, RemoteConnection } from "../src/index.js";
+import { FakeTransport, RemoteConnection, RemoteEventJournal } from "../src/index.js";
 
 const capabilities = { chat: true, sessionRead: true } as const;
 
@@ -33,6 +33,36 @@ async function connectClient(
 }
 
 describe("RemoteConnection", () => {
+	it("closes an unrecoverable replay gap and starts a distinct publisher on reconnect", async () => {
+		const journal = new RemoteEventJournal("desktop-test", 256, 450);
+		const { mobileTransport, desktopTransport } = pair();
+		const desktop = new RemoteConnection(desktopTransport, {
+			role: "desktop",
+			deviceId: "desktop-1",
+			deviceName: "Desktop",
+			capabilities,
+			eventJournal: journal,
+		});
+		await connectClient(desktop, mobileTransport, "phone-1");
+		await desktop.emitEvent("session.message", { text: "你".repeat(100) });
+		await desktop.emitEvent("session.message", { text: "好".repeat(100) });
+		expect(journal.after(0).map((event) => event.sequence)).toEqual([2]);
+		await mobileTransport.send({ type: "ack", sequence: 99 });
+		expect(journal.after(0).map((event) => event.sequence)).toEqual([2]);
+		await mobileTransport.send({ type: "resume", lastEventSequence: 0 });
+		expect(desktop.getSnapshot().state).toBe("reconnecting");
+		expect(journal.publisherId).not.toBe("desktop-test");
+		expect(journal.after(0)).toEqual([]);
+		await connectClient(desktop, mobileTransport, "phone-1");
+		const event = await desktop.emitEvent("device.status");
+		expect(event.sequence).toBe(1);
+		expect(event.eventId).toBe(`${journal.publisherId}-event-1`);
+		await mobileTransport.send({ type: "ack", sequence: 1 });
+		expect(journal.canReplayFrom(1)).toBe(true);
+		expect(journal.after(0)).toEqual([]);
+		await desktop.close();
+	});
+
 	it("ignores a hello acknowledgement for a stale connection", async () => {
 		const { mobileTransport, desktopTransport } = pair();
 		const mobile = new RemoteConnection(mobileTransport, {

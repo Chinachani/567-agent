@@ -200,9 +200,10 @@
 			"unset": "未设置"
 		},
 		"pairingTitle": "手机配对",
-		"pairingDescription": "生成新的二维码会撤销旧配对；二维码仅用于首次绑定。",
+		"pairingDescription": "生成二维码可首次连接手机。已有配对时，刷新二维码可更新连接地址并保留授权。",
 		"relayConfigured": "安全中继已配置",
 		"create": "生成二维码",
+		"refreshQr": "刷新二维码",
 		"creating": "生成中",
 		"resetCertificate": "重置本机证书并重新配对",
 		"resetCertificateConfirm": "重置本机远控证书会撤销当前配对，使所有已配对手机的证书指纹失效，并生成新的配对二维码。所有手机都需要重新扫码。继续吗？",
@@ -211,14 +212,16 @@
 			"credentials_unreadable": "无法读取已保存的远程配对凭据。点击下方“重置本机证书并重新配对”，确认后用手机扫描新二维码。此操作只重置远程配对，不删除聊天记录或模型配置。",
 			"secure_storage_unavailable": "当前系统的安全凭据存储不可用。请使用原系统账户登录并重启应用，再尝试配对。",
 			"invalid_relay_url": "中继地址无效，请填写 HTTPS 或 WSS 地址后重试。",
+			"relay_change_requires_revoke": "更换云端中继需要先撤销当前配对，再为手机生成新的配对二维码。",
 			"operation_failed": "远程连接设置未完成，请重试；若仍失败，请查看电脑端应用日志。"
 		},
 		"qrAlt": "567 Agent 手机配对二维码",
 		"qrHint": "在手机端打开远程连接并扫描。完成首次连接后，此二维码将不能绑定其他设备。",
+		"resumeQrHint": "请用已配对的手机扫描，以更新此电脑的连接地址。绑定另一台手机时，请先撤销当前配对。",
 		"empty": "生成二维码后即可在手机上扫描",
 		"qrRenderError": "二维码生成失败，请重新生成；若仍失败，请检查应用日志。",
 		"warning": {
-			"certificate_changed": "本次升级更新了本地远控证书。旧手机保存的证书指纹已失效；点击生成二维码并在手机上重新扫码配对后，局域网远控和屏幕共享才能恢复。",
+			"certificate_changed": "本次升级更新了本地远控证书。请在下方撤销旧配对，再生成二维码并用手机扫描，以恢复局域网远控和屏幕共享。",
 			"lan_unavailable": "没有检测到可用的局域网 IPv4 地址。云端中继仍可连接；局域网连接和屏幕共享需要电脑与手机处于可互通网络。"
 		},
 		"inputTitle": "允许远程输入",
@@ -251,6 +254,23 @@
 		"relayUrlLabel": "中继服务器地址 (Relay URL)",
 		"resetDefaultRelay": "重置为默认地址",
 		"relayUrlHint": "默认使用公共中继。自建时填写 HTTPS 基础地址，例如 https://relay.example.com；不要附加 /v1/relay 路径。应用会自动建立安全连接。",
+		"selfHost": {
+			"title": "自部署中继",
+			"requirements": "准备一个 Cloudflare 账号，并在电脑上安装 Git、Bun 和 Node.js 22 或更新版本。",
+			"manual": "手动部署",
+			"prepare": "在终端逐条执行，先构建并预检中继。已经下载源码时，直接在仓库根目录从 bun install 开始。",
+			"copyPrepare": "复制预检命令",
+			"deploy": "预检成功后，从仓库根目录继续。用浏览器登录自己的 Cloudflare 账号，确认账号和 Worker 名称后再部署。my-567-relay 是示例名称，可替换。若 Cloudflare 提示，请先设置 workers.dev 子域名。",
+			"copyDeploy": "复制部署命令",
+			"verify": "用浏览器访问 Wrangler 输出的 HTTPS 地址，在末尾加上 /health。看到 status 为 ok、protocolVersion 为 1 即可继续。",
+			"connect": "从其他中继切换时，先撤销现有配对。将部署输出的 HTTPS 根地址填入上方，生成二维码后用手机扫描。",
+			"ai": "让 AI 协助部署",
+			"aiHint": "复制这段提示词到你使用的 AI 对话。Cloudflare 登录和最终部署由你确认。",
+			"prompt": "请参考 https://github.com/Chinachani/567-agent/blob/main/apps/remote-relay/README.md，指导我在自己的 Cloudflare 账号部署 567 Agent 远程连接中继。请核对同目录的 wrangler.jsonc，保留两个 Durable Object 绑定和迁移。根据我的系统给出构建、预检、网页登录、确认账号、部署、验证 /health 和回填桌面中继地址的步骤。先给操作计划，等待我确认部署。登录授权由我在浏览器完成，请勿索取 API Token、配对二维码或密钥。",
+			"copyPrompt": "复制 AI 提示词",
+			"copied": "已复制到剪贴板。",
+			"failed": "无法访问剪贴板，可选中上方文本手动复制。"
+		},
 		"inputPermissionPending": "请在系统窗口中确认远程输入权限…",
 		"inputPermissionError": "远程输入尚未获准，当前画面仍可查看。可重新开启并确认系统授权。",
 		"inputWaylandDescription": "Wayland 使用触控板操控。开启后需在系统窗口允许鼠标与键盘；支持时会记住授权，关闭即停止输入。"
@@ -458,12 +478,29 @@
 		"pluginCount": "已安装 {{count}} 个插件"
 	},
 	"extensions": {
-		"title": "插件设置",
-		"description": "已安装插件提供的页面入口，点击直接打开。插件自身的配置在各自页面里。",
-		"empty": "暂无插件页面",
-		"emptyHint": "在「扩展」里安装或启用插件后，它提供的页面会出现在这里。",
-		"sectionTitle": "插件页面",
-		"count": "共 {{count}} 个"
+		"title": "扩展",
+		"description": "管理内置扩展和已安装插件提供的页面入口。高风险的外部操作默认需要你主动授权。",
+		"empty": "暂无扩展页面",
+		"emptyHint": "安装或启用插件后，它提供的页面会出现在这里。",
+		"sectionTitle": "可用扩展",
+		"count": "共 {{count}} 个",
+		"agentBridge": {
+			"approvalHeading": "操作审批",
+			"approvalTitle": "逐次审批外部客户端的操作",
+			"approvalDescription": "默认关闭。开启后，仅对随后发起且客户端支持审批的投递生效。客户端请求执行操作时，桌面会逐次询问是否允许。",
+			"approvalErrors": {
+				"load": "无法读取操作审批设置，请重试。",
+				"save": "无法保存操作审批设置，请重试。"
+			},
+			"loadFailed": "无法读取发送权限，请重试。",
+			"authorizationHeading": "发送权限",
+			"label": "外部会话桥接",
+			"description": "按项目和分组查看 Codex 等客户端会话，并在授权后发送消息。",
+			"owner": "567 Agent 内置",
+			"authorizationTitle": "允许向外部 Agent 发送消息",
+			"authorizationDescription": "默认关闭。开启后，你可以在这里向外部会话发消息。模型发起的发送仍需逐次确认。关闭后，仍可查看会话、历史和投递状态。",
+			"saveFailed": "无法保存发送权限，请重试。"
+		}
 	},
 	"runtimeConfiguration": {
 		"applyLabel": "生效时间",
@@ -634,6 +671,15 @@
 	"pipIndexDesc": "安装 Python 包时使用的镜像，自动注入",
 	"modelSettings": {
 		"title": "模型配置",
+		"sync": {
+			"button": "同步最新模型",
+			"pending": "正在同步模型…",
+			"allSynced": "公开模型资料与 567 API 分组已同步。",
+			"catalogSynced": "公开模型资料已同步。",
+			"groupsFailed": "公开模型资料已同步，部分 567 API 分组未能更新。可稍后重试。",
+			"catalogFailed": "567 API 分组已同步，公开模型资料更新失败。可稍后重试。",
+			"failed": "未能同步最新模型。请检查网络后重试。"
+		},
 		"transportTitle": "模型传输方式",
 		"transportDescription": "OpenAI Responses 与 Codex 请求的流式传输方式，其他服务商忽略。",
 		"transportLabel": "OpenAI Responses 传输方式",
@@ -1796,6 +1842,8 @@
 		"confirmAdd": "知道了，添加",
 		"secretsDialogTitle": "连接 {{name}}",
 		"secretsDialogLead": "先打开官方页面拿到密钥，再粘贴回来。大约 1～2 分钟。",
+		"connectionParamsLead": "填写此服务的连接信息后即可继续。",
+		"requiredConnectionParams": "请填写所有必填的连接信息。",
 		"browserAuthDialogLead": "点击继续后将打开浏览器完成授权，无需申请或粘贴 API Key。凭证只保存在本机。",
 		"setupTitle": "连接方式",
 		"privacyTooltip": "一切由你掌控：凭证只保存在本机，不会上传到 567 Agent 服务器。你可随时在「我的连接器」中断开或重新配置。\n\n与此连接器共享的能力：连接后，AI 可通过该连接器调用其提供的工具（例如读取或写入相关数据）。仅会在你发起的对话请求中使用这些能力。",
@@ -3045,7 +3093,7 @@
 		"invalid": "请输入有效的正整数。",
 		"save": "保存",
 		"saving": "正在保存…",
-		"reset": "恢复默认（100 次）",
+		"reset": "恢复默认（关闭上限）",
 		"retry": "重试",
 		"loading": "正在读取执行设置…",
 		"saved": "已保存，将从下一轮运行生效。",
@@ -3160,6 +3208,10 @@
 			"colInput": "提示词",
 			"colOutput": "补全",
 			"colCacheRead": "缓存读取",
+			"colCacheHitRate": "缓存命中率",
+			"cacheHitRateHint": "缓存读取占全部输入 Token 的比例。全部输入包括普通输入、缓存读取和缓存写入。",
+			"showDetail": "展开调用详情",
+			"hideDetail": "收起调用详情",
 			"colCacheWrite": "缓存写入",
 			"colDuration": "耗时",
 			"colFirstText": "首字",
@@ -3170,6 +3222,17 @@
 			"pagination": "第 {{page}} 页，共 {{total}} 页",
 			"noRecords": "没有找到匹配的调用明细",
 			"unassigned": "—"
+		},
+		"detail": {
+			"title": "调用详情",
+			"loading": "正在读取调用内容…",
+			"failed": "调用内容读取失败。",
+			"retry": "重试",
+			"unavailable": "此调用暂无可查看的内容。",
+			"userMessage": "调用前的用户消息",
+			"reply": "模型回复",
+			"error": "调用错误",
+			"truncated": "仅显示已保存文本的开头。"
 		},
 		"sessionScope": "当前会话：{{name}}",
 		"currentSession": "当前会话",

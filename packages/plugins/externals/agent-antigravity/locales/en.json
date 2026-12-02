@@ -1,0 +1,4 @@
+{
+	"plugin.name": "Antigravity Session Connector",
+	"plugin.description": "Browse Antigravity sessions on this computer or an SSH host from External Session Bridge and continue them after you allow sending."
+}

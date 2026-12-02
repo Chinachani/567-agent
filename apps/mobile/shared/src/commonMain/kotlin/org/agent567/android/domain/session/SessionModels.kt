@@ -46,8 +46,6 @@ data class PendingRemoteTurn(
     val remoteSessionId: String?,
     val assistantMessageId: String,
     val createdAtEpochMs: Long,
-    val retryPreviousTurn: Boolean = false,
-    val confirmedNotReceived: Boolean = false,
 )
 
 data class MessageImage(
@@ -95,6 +93,8 @@ data class LocalMessage(
     val sources: List<org.agent567.android.core.model.ChatSource> = emptyList(),
     val replayState: AssistantReplayState? = null,
     val toolCallId: String? = null,
+    /** 保留只有终态回执、尚未匹配到电脑历史的本机回复。 */
+    val awaitingDesktopHistory: Boolean = false,
 ) {
     /** A projection only: old records retain their original source and image attachments. */
     val conversationText: String

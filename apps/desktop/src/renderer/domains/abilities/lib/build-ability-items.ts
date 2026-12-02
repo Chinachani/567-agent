@@ -10,6 +10,8 @@ import type {
 	InstalledSkill,
 	McpConfigData,
 	McpServerConfigData,
+	OpenMarketplaceAbilityConfig,
+	OpenMarketplaceMcpConnection,
 	PluginPermission,
 	SkillInfo,
 } from "@preload/api";
@@ -270,34 +272,30 @@ interface McpBuildInput {
 	ledgerEntry?: AbilityLedgerEntry;
 }
 
-interface OpenMarketMcpParameter {
-	key: string;
-	label: string;
-	required: boolean;
-	secret: boolean;
-	placeholder?: string;
-	helpUrl?: string;
-	valueTemplate?: string;
-}
-
-interface OpenMarketMcpConfig {
-	mcp?: Record<string, unknown>;
-	mcp_browser_auth?: boolean;
-	mcp_parameters?: OpenMarketMcpParameter[];
-	mcp_setup?: { kind: "http-qrcode" };
-}
-
-function createMarketMcpPreset(entry: MarketAbility, serverName: string): BuiltinMcpPreset | undefined {
-	const config = entry.config as OpenMarketMcpConfig;
-	if (!config.mcp) return undefined;
+export function createMarketMcpPreset(
+	entry: MarketAbility,
+	serverName: string,
+	prepared: OpenMarketplaceMcpConnection,
+): BuiltinMcpPreset;
+export function createMarketMcpPreset(entry: MarketAbility, serverName: string): BuiltinMcpPreset | undefined;
+export function createMarketMcpPreset(
+	entry: MarketAbility,
+	serverName: string,
+	prepared?: OpenMarketplaceMcpConnection,
+): BuiltinMcpPreset | undefined {
+	const config = entry.config as OpenMarketplaceAbilityConfig;
+	const server = prepared?.server ?? (config.mcp as McpServerConfigData | undefined);
+	if (!server) return undefined;
+	const parameters = prepared ? prepared.parameters : config.mcp_parameters;
+	const setup = prepared ? prepared.setup : config.mcp_setup;
 	return {
 		id: buildMarketAbilityId(entry),
 		name: serverName,
 		iconUrl: entry.icon,
 		displayName: entry.name,
 		description: entry.description,
-		config: config.mcp as unknown as McpServerConfigData,
-		secrets: config.mcp_parameters?.map((parameter) => ({
+		config: server,
+		secrets: parameters?.map((parameter) => ({
 			envKey: parameter.key,
 			label: parameter.label,
 			required: parameter.required,
@@ -306,8 +304,8 @@ function createMarketMcpPreset(entry: MarketAbility, serverName: string): Builti
 			helpUrl: parameter.helpUrl,
 			valueTemplate: parameter.valueTemplate,
 		})),
-		browserAuth: config.mcp_browser_auth ?? false,
-		...(config.mcp_setup ? { postInstallSetup: config.mcp_setup } : {}),
+		browserAuth: prepared?.browserAuth ?? config.mcp_browser_auth ?? false,
+		...(setup ? { postInstallSetup: setup } : {}),
 	};
 }
 

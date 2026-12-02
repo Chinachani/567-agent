@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import { z } from "zod";
+import type { OpenMarketplaceMcpParameter } from "../../../preload/api-types/abilities.js";
 import type { McpServerConfigData } from "../../../preload/api-types/mcp.js";
 import { validateMcpConfig } from "../../mcp-config-validation.js";
 import type { MarketplaceAbilityManifest } from "./marketplace-schema.js";
@@ -131,15 +132,7 @@ export interface OpenMarketplaceMcpConfig {
 	mcp_setup?: {
 		kind: "http-qrcode";
 	};
-	mcp_parameters: Array<{
-		key: string;
-		label: string;
-		required: boolean;
-		secret: boolean;
-		placeholder?: string;
-		helpUrl?: string;
-		valueTemplate?: string;
-	}>;
+	mcp_parameters: OpenMarketplaceMcpParameter[];
 }
 
 function loadOpenMarketplaceMcpPackage(
@@ -215,7 +208,8 @@ export function readOpenMarketplaceMcpPackage(
 	ability: OpenMarketplaceMcpAbility,
 ): {
 	server: McpServerConfigData;
-	parameters: readonly { key: string }[];
+	parameters: OpenMarketplaceMcpConfig["mcp_parameters"];
+	browserAuth: boolean;
 	runtime?: OpenMarketplaceMcpRuntime;
 	setup?: OpenMarketplaceMcpSetup;
 } {
@@ -223,6 +217,7 @@ export function readOpenMarketplaceMcpPackage(
 	return {
 		server,
 		parameters: manifest.parameters,
+		browserAuth: manifest.browserAuth,
 		...(runtime ? { runtime } : {}),
 		...(setup ? { setup } : {}),
 	};

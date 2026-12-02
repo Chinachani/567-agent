@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next";
 import type { RemotePairingState } from "../../../../preload/api-types/remote-pairing";
 import type { RemotePairingErrorCode } from "../../../../shared/remote-pairing-ipc";
 import { createQrCodeDataUrl } from "@shared/lib/qr-code-data-url";
+import { RemoteRelaySetupGuide } from "./RemoteRelaySetupGuide";
 
 const DEFAULT_RELAY = "https://567-agent-relay.907746241.workers.dev";
 
@@ -27,6 +28,7 @@ export function RemotePairingSettings(): JSX.Element {
 	const [busy, setBusy] = useState(false);
 	const [installingInput, setInstallingInput] = useState(false);
 	const [inputInstallResult, setInputInstallResult] = useState<"success" | "error" | undefined>();
+	const [qrRenderAttempt, setQrRenderAttempt] = useState(0);
 
 	useEffect(() => {
 		const sync = (): void => {
@@ -67,7 +69,7 @@ export function RemotePairingSettings(): JSX.Element {
 		return () => {
 			cancelled = true;
 		};
-	}, [state.inviteUri]);
+	}, [state.inviteUri, qrRenderAttempt]);
 
 	const statusLabel = useMemo(() => t(`remote.status.${state.status}`), [state.status, t]);
 	const inputPermissionEnabled = state.inputPermissionEnabled ?? state.inputEnabled;
@@ -76,16 +78,14 @@ export function RemotePairingSettings(): JSX.Element {
 
 	const create = async (): Promise<void> => {
 		setBusy(true);
-		setQr(undefined);
-		setQrError(false);
 		setActionError(undefined);
 		try {
 			const targetRelay = relayUrl.trim() || DEFAULT_RELAY;
-			localStorage.setItem("567.remote.relay_url", toHttpsRelayBaseUrl(targetRelay));
 			const next = await window.agent567.remotePairing.create(targetRelay);
 			setState(next);
+			if (qrError && next.status !== "error") setQrRenderAttempt((attempt) => attempt + 1);
 			setActionError(next.status === "error" ? (next.errorCode ?? "operation_failed") : undefined);
-			if (next.relayBaseUrl) {
+			if (next.status !== "error" && next.relayBaseUrl) {
 				const canonicalRelay = toHttpsRelayBaseUrl(next.relayBaseUrl);
 				setRelayUrl(canonicalRelay);
 				localStorage.setItem("567.remote.relay_url", canonicalRelay);
@@ -159,10 +159,16 @@ export function RemotePairingSettings(): JSX.Element {
 	};
 
 	const revoke = async (): Promise<void> => {
+		setBusy(true);
 		try {
-			setState(await window.agent567.remotePairing.revoke());
+			const next = await window.agent567.remotePairing.revoke();
+			setState(next);
+			setActionError(next.errorCode);
 		} catch {
+			setActionError("operation_failed");
 			setState((current) => ({ ...current, status: "error" }));
+		} finally {
+			setBusy(false);
 		}
 	};
 
@@ -208,7 +214,7 @@ export function RemotePairingSettings(): JSX.Element {
 							</button>
 						)}
 					</div>
-					<div className="flex items-center gap-2">
+					<div className="flex flex-wrap items-center gap-2">
 						<Input
 							id="relay-url-input"
 							type="url"
@@ -218,14 +224,15 @@ export function RemotePairingSettings(): JSX.Element {
 								setRelayUrl(e.target.value);
 							}}
 							placeholder={DEFAULT_RELAY}
-							className="h-8 flex-1 text-xs font-mono"
+							className="h-8 min-w-[min(100%,14rem)] flex-1 text-xs font-mono"
 						/>
 						<Button onClick={() => void create()} disabled={busy} size="sm" className="h-8 gap-1.5">
 							<span className="icon-[solar--qr-code-linear] h-4 w-4" />
-							{busy ? t("remote.creating") : t("remote.create")}
+							{busy ? t("remote.creating") : t(state.pairingId ? "remote.refreshQr" : "remote.create")}
 						</Button>
 					</div>
 					<p className="text-[11px] leading-tight text-muted-foreground">{t("remote.relayUrlHint")}</p>
+					<RemoteRelaySetupGuide />
 				</div>
 
 				<div className="mt-4 min-h-[310px] overflow-hidden border-y border-border/50 py-5">
@@ -235,11 +242,6 @@ export function RemotePairingSettings(): JSX.Element {
 							className="mb-4 flex items-start justify-between gap-4 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-[12px] text-amber-200"
 						>
 							<p>{t(`remote.warning.${warning}`)}</p>
-							{warning === "certificate_changed" ? (
-								<Button size="sm" variant="outline" disabled={busy} onClick={() => void create()}>
-									{t("remote.create")}
-								</Button>
-							) : null}
 						</div>
 					))}
 					{errorCode ? (
@@ -259,7 +261,7 @@ export function RemotePairingSettings(): JSX.Element {
 								}}
 							/>
 							<p className="mt-3 max-w-[360px] text-center text-[12px] leading-relaxed text-muted-foreground">
-								{t("remote.qrHint")}
+								{t(state.inviteResumeOnly ? "remote.resumeQrHint" : "remote.qrHint")}
 							</p>
 						</div>
 					) : (
@@ -352,8 +354,8 @@ export function RemotePairingSettings(): JSX.Element {
 						) : null}
 					</div>
 				) : null}
-				{state.status === "ready" || state.status === "connected" ? (
-					<Button variant="outline" onClick={() => void revoke()}>
+				{state.pairingId ? (
+					<Button variant="outline" disabled={busy} onClick={() => void revoke()}>
 						<span className="icon-[solar--link-broken-linear] h-4 w-4" />
 						{t("remote.revoke")}
 					</Button>

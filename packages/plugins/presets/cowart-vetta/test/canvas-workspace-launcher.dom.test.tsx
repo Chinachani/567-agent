@@ -5,9 +5,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({
 	ctx: null as {
-		conversation: { createSession: (cwd: string) => Promise<{ cwd: string; sessionPath: string }> };
+		conversation: { createSession: (cwd: string) => Promise<{ id: string; cwd: string; sessionPath: string }> };
 		fs: { createDirectory: (path: string) => Promise<void> };
-		ui: { openActivityTab: (id: string, options: { cwd: string; width: "max" }) => void };
+		ui: { openActivityTab: (id: string, options: { cwd: string; width: "max"; sessionId: string }) => void };
 		fileExplorer: { getWorkspaceRoots: () => Array<{ path: string }> };
 		official: { sessions: { open: (input: { cwd: string; sessionPath: string }) => Promise<void> } };
 	} | null,
@@ -31,7 +31,7 @@ afterEach(() => {
 
 describe("Cowart canvas sidebar entry", () => {
 	it("creates a fresh conversation and opens its isolated canvas", async () => {
-		const createSession = vi.fn(async (cwd: string) => ({ cwd, sessionPath: "/sessions/new-session.jsonl" }));
+		const createSession = vi.fn(async (cwd: string) => ({ id: "new-runtime", cwd, sessionPath: "/sessions/new-session.jsonl" }));
 		const createDirectory = vi.fn(async () => undefined);
 		const openSession = vi.fn(async () => undefined);
 		const openActivityTab = vi.fn();
@@ -45,7 +45,13 @@ describe("Cowart canvas sidebar entry", () => {
 
 		const view = render(<CanvasWorkspaceLauncher />);
 
-		await waitFor(() => expect(openActivityTab).toHaveBeenCalledWith("canvas", { cwd: "/workspace/demo", width: "max" }));
+		await waitFor(() =>
+			expect(openActivityTab).toHaveBeenCalledWith("canvas", {
+				cwd: "/workspace/demo",
+				width: "max",
+				sessionId: "new-runtime",
+			}),
+		);
 		expect(createSession).toHaveBeenCalledWith("/workspace/demo", { navigate: false });
 		expect(createDirectory).toHaveBeenCalledWith("/workspace/demo/canvas/sessions/new-session");
 		expect(openSession).toHaveBeenCalledWith({ cwd: "/workspace/demo", sessionPath: "/sessions/new-session.jsonl" });

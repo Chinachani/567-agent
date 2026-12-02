@@ -26,6 +26,8 @@ export interface RemoteCommandOptions {
 	 * {@link buildKillCommand} 事后终止。只能是文件名，不是路径。
 	 */
 	readonly processToken?: string;
+	/** Reserve stdout for the command protocol and route login banners to stderr. */
+	readonly protocolStdout?: boolean;
 }
 
 /**
@@ -44,10 +46,11 @@ export interface RemoteCommandOptions {
 export function buildRemoteCommand(command: string, options: RemoteCommandOptions = {}): string {
 	// 整段脚本会作为位置参数再被引用一层，因此这里的引号会在最终命令串里出现二次转义。
 	// 两层分开构造，才能各自断言。
-	const script = quoteShellArgument(buildRemoteScript(command, options));
+	const script = quoteShellArgument(buildRemoteScript(options.protocolStdout ? `${command} 1>&3` : command, options));
+	const login = `"\${SHELL:-/bin/sh}" -l -c "$1"${options.protocolStdout ? " 3>&1 1>&2" : ""}`;
 	// `${SHELL:-/bin/sh}`：远端账号可能没设 SHELL（cron、部分容器镜像），缺省回落到 sh。
 	if (options.processToken === undefined) {
-		return `/bin/sh -c 'exec "\${SHELL:-/bin/sh}" -l -c "$1"' vetta ${script}`;
+		return `/bin/sh -c ${quoteShellArgument(`exec ${login}`)} vetta ${script}`;
 	}
 	assertProcessToken(options.processToken);
 	const launcher = [
@@ -62,7 +65,7 @@ export function buildRemoteCommand(command: string, options: RemoteCommandOption
 		// 自己的 pid（前缀 p），终止时退化为杀单个进程及其直接子进程。
 		`g=$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' ')`,
 		`if [ -n "$g" ] && { [ "$g" = "$$" ] || [ "$g" = "$PPID" ]; }; then printf 'g%s' "$g" > "$f"; else printf 'p%s' "$$" > "$f"; fi`,
-		`"\${SHELL:-/bin/sh}" -l -c "$1"`,
+		login,
 		"s=$?",
 		`rm -f -- "$f"`,
 		"exit $s",

@@ -695,8 +695,9 @@ describe("OpenMarketplaceService", () => {
 	it("prepares an MCP from the active validated snapshot", async () => {
 		const rootDir = await temporaryRoot();
 		const prepareMcpAbility = vi.fn(async (_snapshotRoot: string, _ability: unknown, _sourceId: string) => ({
-			type: "http" as const,
-			url: "https://mcp.example.com",
+			server: { type: "http" as const, url: "https://mcp.example.com" },
+			parameters: [],
+			browserAuth: false,
 		}));
 		const service = new OpenMarketplaceService({
 			appVersion: APP_VERSION,
@@ -707,8 +708,12 @@ describe("OpenMarketplaceService", () => {
 		await service.refresh();
 
 		await expect(service.prepareMcp("context7")).resolves.toEqual({
-			type: "http",
-			url: "https://mcp.example.com",
+			server: { type: "http", url: "https://mcp.example.com" },
+			parameters: [],
+			browserAuth: false,
+			version: "1.0.0",
+			configVersion: 3,
+			marketplaceVersion: "2026.07.3",
 		});
 		expect(prepareMcpAbility).toHaveBeenCalledOnce();
 		expect(prepareMcpAbility.mock.calls[0]?.[0]).toContain(join("snapshots", "2026.07.3"));
@@ -1326,7 +1331,11 @@ it("activates installable packages before discovery and publishes unreviewed MCP
 	});
 	const initial = await service.refresh();
 	expect(initial.abilities.map((entry) => entry.slug)).toEqual(["demo-skill"]);
+	// The v1 loader reports completion before protocol negotiation writes its preference and publishes again.
+	const completedUpdates = () =>
+		onBackgroundUpdate.mock.calls.filter(([value]) => value.discovery?.syncing === false).length;
 	release();
+	await vi.waitFor(() => expect(completedUpdates()).toBe(2));
 	await vi.waitFor(() =>
 		expect(onBackgroundUpdate).toHaveBeenCalledWith(
 			expect.objectContaining({ discovery: expect.objectContaining({ loaded: 1, total: 1, syncing: false }) }),
@@ -1350,11 +1359,9 @@ it("activates installable packages before discovery and publishes unreviewed MCP
 		description: "Blender MCP",
 	});
 	await expect(service.getDiscoveryDetail("blender-discovery", "stale-version")).rejects.toThrow("unavailable");
-	const completedUpdates = () =>
-		onBackgroundUpdate.mock.calls.filter(([value]) => value.discovery?.syncing === false).length;
 	const previousUpdates = completedUpdates();
 	await expect(service.prepareMcp("blender-discovery")).rejects.toThrow("Open ability not found");
-	await vi.waitFor(() => expect(completedUpdates()).toBeGreaterThan(previousUpdates));
+	await vi.waitFor(() => expect(completedUpdates()).toBe(previousUpdates + 2));
 });
 
 it("connects v2 query and deferred details to the service while keeping candidates outside installation", async () => {

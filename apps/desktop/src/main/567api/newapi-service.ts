@@ -1,3 +1,4 @@
+import type { Api567ModelSyncResult } from "../../preload/api-types/567api.js";
 import { getProviderIconForGroup } from "../../shared/api567/group-display.js";
 import { isPaymentUnavailable } from "../../shared/api567/payment-failure.js";
 import type { Api567BilledSnapshot } from "../../shared/local-usage-log.js";
@@ -46,10 +47,10 @@ import { refreshSharedModelRouting } from "../agent-runtime/host-services.js";
 import { getDesktopCredentialVault } from "../credentials/desktop-credential-vault.js";
 import { mainT } from "../i18n/index.js";
 import { getAppLogger } from "../logger.js";
-import { enrichModelContexts, parseModelList } from "../models/model-context-metadata.js";
+import { api567CatalogGroupIcon, enrichApi567Model, loadApi567ModelCatalog } from "../models/api567-model-metadata.js";
+import { combineModelMetadata, parseModelList } from "../models/model-context-metadata.js";
 import { getDesktopModelSettingsService } from "../models/model-settings-host.js";
 import type { ModelDefinition, ModelsConfig } from "../models/model-settings-service.js";
-import { listPresetProviders } from "../models/presets/sync.js";
 import {
 	AccessTokenRefreshCoordinator,
 	AccountLoginRejectedError,
@@ -715,6 +716,24 @@ export class NewApiService {
 		return { success: result.success };
 	}
 
+	public async syncLatestModels(): Promise<Api567ModelSyncResult> {
+		const gen = this.accountGeneration;
+		const { success: catalogSynced } = await loadApi567ModelCatalog(true);
+		if (this.accountGeneration !== gen || !this.currentSession.isLoggedIn || !this.currentSession.groups?.length) {
+			return { catalogSynced, groups: "skipped" };
+		}
+		try {
+			// A refresh that started before the manual sync can still hold the previous catalog.
+			await this.backgroundRefreshInFlight?.promise.catch(() => undefined);
+			if (this.accountGeneration !== gen) return { catalogSynced, groups: "skipped" };
+			const { success } = await this.refreshSyncedGroups();
+			return { catalogSynced, groups: success ? "synced" : "failed" };
+		} catch (error) {
+			log.warn("Could not update 567 API group models", error);
+			return { catalogSynced, groups: "failed" };
+		}
+	}
+
 	/**
 	 * 后台安全刷新可用分组与已接入分组的模型列表（不创建或删除远端 Token，保护手动编辑与其他服务商）。
 	 */
@@ -774,7 +793,7 @@ export class NewApiService {
 
 			const refreshedModels = new Map<
 				string,
-				{ providerId: string; modelDefs: ModelDefinition[]; imageModelIds: string[] }
+				{ providerId: string; modelDefs: ModelDefinition[]; imageModelIds: string[]; icon: string }
 			>();
 			let anyModelError = false;
 			const failedInRun = new Set<string>();
@@ -799,6 +818,7 @@ export class NewApiService {
 					providerId,
 					modelDefs: res.modelDefs,
 					imageModelIds: res.imageModelIds,
+					icon: res.icon,
 				});
 			}
 
@@ -871,7 +891,7 @@ export class NewApiService {
 							...existing,
 							baseUrl: existing.baseUrl ?? this.baseV1,
 							displayName,
-							icon: existing.icon ?? getProviderIconForGroup(groupName),
+							icon: existing.icon === "agent567" ? update.icon : (existing.icon ?? update.icon),
 							headers: {
 								...existing.headers,
 								"X-567-Group": encodeURIComponent(rawName || "default"),
@@ -1995,7 +2015,7 @@ export class NewApiService {
 			if (this.accountGeneration !== gen) return { success: false, message: "账户状态已变更" };
 
 			log.info(`Fetching models for group: "${displayGroupName}"`);
-			const { modelDefs, imageModelIds } = await this.fetchGroupModelsWithImages(rawGroupName, apiKey);
+			const { modelDefs, imageModelIds, icon } = await this.fetchGroupModelsWithImages(rawGroupName, apiKey);
 			if (this.accountGeneration !== gen) return { success: false, message: "账户状态已变更" };
 
 			const providerId = providerIdForGroupName(rawGroupName);
@@ -2022,7 +2042,7 @@ export class NewApiService {
 					displayName,
 					api: existingProvider?.api ?? DEFAULT_CHAT_INFERENCE_API,
 					managedChatProtocolVersion: 1,
-					icon: getProviderIconForGroup(displayGroupName),
+					icon,
 					headers: { "X-567-Group": encodeURIComponent(rawGroupName || "default") },
 					modelsSyncedAt: new Date().toISOString(),
 					models: finalModelDefs,
@@ -2206,18 +2226,22 @@ export class NewApiService {
 	private async fetchGroupModelsWithImages(
 		groupName: string,
 		apiKey: string,
-	): Promise<{ modelDefs: ModelDefinition[]; imageModelIds: string[] }> {
+	): Promise<{ modelDefs: ModelDefinition[]; imageModelIds: string[]; icon: string }> {
 		const result = await this.fetchGroupModelsResult(groupName, apiKey);
 		if (!result.ok) {
 			throw new Error(result.error);
 		}
-		return { modelDefs: result.modelDefs, imageModelIds: result.imageModelIds };
+		return result;
 	}
 
 	private async fetchGroupModelsResult(
 		groupName: string,
 		apiKey: string,
-	): Promise<{ ok: true; modelDefs: ModelDefinition[]; imageModelIds: string[] } | { ok: false; error: string }> {
+	): Promise<
+		{ ok: true; modelDefs: ModelDefinition[]; imageModelIds: string[]; icon: string } | { ok: false; error: string }
+	> {
+		const generation = this.accountGeneration;
+		const catalogPromise = loadApi567ModelCatalog();
 		let models: ModelDefinition[] = [];
 		let userModelsSucceeded = false;
 		let v1ModelsSucceeded = false;
@@ -2241,9 +2265,26 @@ export class NewApiService {
 				log.warn("Could not fetch group model metadata", error);
 			}
 		}
-		if (!userModelsSucceeded || models.some((model) => model.contextWindow === undefined)) {
+		const { catalog } = await catalogPromise;
+		if (!this.currentSession.isLoggedIn || this.accountGeneration !== generation) {
+			return { ok: false, error: "Account changed while loading group models" };
+		}
+		if (
+			!userModelsSucceeded ||
+			models.some((model) => {
+				const local = enrichApi567Model(model, catalog);
+				return (
+					!local.contextWindow ||
+					!local.maxTokens ||
+					!local.input ||
+					!local.output ||
+					(local.reasoning !== false && !local.reasoningLevels?.length)
+				);
+			})
+		) {
 			try {
 				const res = await request<{ data?: unknown }>(`${this.baseV1}/models`, {
+					timeoutMs: userModelsSucceeded ? 5000 : undefined,
 					headers: {
 						Authorization: `Bearer ${apiKey}`,
 						"X-567-Group": encodeURIComponent(groupName || "default"),
@@ -2253,14 +2294,10 @@ export class NewApiService {
 					const listed = parseModelList(res.data.data);
 					if (listed.length !== res.data.data.length) throw new Error("Invalid compatible model list");
 					v1ModelsSucceeded = true;
-					if (models.length === 0) models = listed;
+					if (!userModelsSucceeded) models = listed;
 					else {
 						const metadata = new Map(listed.map((model) => [model.id, model]));
-						models = models.map((model) => ({
-							...model,
-							...(model.contextWindow === undefined ? metadata.get(model.id) : undefined),
-							output: model.output ?? metadata.get(model.id)?.output,
-						}));
+						models = models.map((model) => combineModelMetadata(model, metadata.get(model.id)));
 					}
 				} else {
 					lastError = `Models endpoint returned HTTP ${res.status}`;
@@ -2276,20 +2313,19 @@ export class NewApiService {
 		const desc = this.currentSession.availableGroups?.[groupName]?.desc || "";
 		const isDrawingGroup = isImageOnlyGroup(groupName, desc);
 		const imageModelIds: string[] = [];
-		const chatModels = models.filter((model) => {
+		const enriched = models.map((model) => enrichApi567Model(model, catalog));
+		const chatModels = enriched.filter((model) => {
 			const kind = modelOutputKind(model.id, model);
 			const drawingOnly = kind === "image-only" || (isDrawingGroup && kind === "unknown");
 			if (drawingOnly || kind === "text-and-image") imageModelIds.push(model.id);
 			return !drawingOnly && (kind === "text-and-image" || !NON_CHAT.test(model.id));
 		});
-		const catalog = await listPresetProviders();
+		const groupIcon = getProviderIconForGroup(groupName);
 		return {
 			ok: true,
-			modelDefs: enrichModelContexts(
-				chatModels,
-				catalog.providers.flatMap((provider) => provider.catalogModels),
-			),
+			modelDefs: chatModels,
 			imageModelIds,
+			icon: groupIcon === "agent567" ? (api567CatalogGroupIcon(catalog, enriched) ?? groupIcon) : groupIcon,
 		};
 	}
 

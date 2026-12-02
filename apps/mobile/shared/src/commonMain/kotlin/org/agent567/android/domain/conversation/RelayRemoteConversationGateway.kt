@@ -1,5 +1,9 @@
 package org.agent567.android.domain.conversation
 
+import org.agent567.android.domain.remote.PairedDesktopTarget
+import org.agent567.android.domain.remote.PairingRoute
+import org.agent567.android.domain.remote.pairingConnectionAttempts
+
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -88,6 +92,9 @@ class RelayRemoteConversationGateway(
     private var metricsJob: Job? = null
     private var reconnectJob: Job? = null
     private var activeTargets: List<String> = emptyList()
+    private var pairingTargets: List<PairedDesktopTarget> = emptyList()
+    private var pairedMobileDeviceId: String? = null
+    private var onPairingAuthenticated: (suspend (PairingRoute) -> Unit)? = null
     private val reconnectWake = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
     private var connectionGeneration = 0L
     private var connectionTarget: String? = null
@@ -99,7 +106,26 @@ class RelayRemoteConversationGateway(
 
     override suspend fun connect(target: String): Boolean = connect(listOf(target))
 
-    override suspend fun connect(targets: List<String>): Boolean {
+    override suspend fun connect(targets: List<String>): Boolean = connectTargets(targets)
+
+    override suspend fun connectPaired(
+        targets: List<PairedDesktopTarget>,
+        mobileDeviceId: String,
+        resumeFirst: Boolean,
+        onAuthenticated: suspend (PairingRoute) -> Unit,
+    ): Boolean = connectTargets(
+        pairingConnectionAttempts(targets, resumeFirst).map { it.target },
+        targets,
+        mobileDeviceId,
+        onAuthenticated,
+    )
+
+    private suspend fun connectTargets(
+        targets: List<String>,
+        pairedTargets: List<PairedDesktopTarget> = emptyList(),
+        mobileDeviceId: String? = null,
+        onAuthenticated: (suspend (PairingRoute) -> Unit)? = null,
+    ): Boolean {
         require(targets.isNotEmpty()) { "At least one remote target is required" }
         // Invalidate old reconnect work before waiting for cancellation so it
         // cannot publish a stale connection while this connect call takes over.
@@ -110,6 +136,9 @@ class RelayRemoteConversationGateway(
         oldReconnectJob?.cancelAndJoin()
         while (reconnectWake.tryReceive().isSuccess) { /* discard wakes for the previous connection */ }
         activeTargets = targets.distinct()
+        pairingTargets = pairedTargets
+        pairedMobileDeviceId = mobileDeviceId
+        onPairingAuthenticated = onAuthenticated
         val old = connection
         deviceStatusJob?.cancel()
         deviceStatusJob = null
@@ -181,7 +210,7 @@ class RelayRemoteConversationGateway(
             connection = null
             throw pinMismatch ?: lastFailure ?: RemoteConversationException("无法连接桌面设备")
         }
-        val target = requireNotNull(selectedTarget)
+        val target = usePairedResumeTarget(requireNotNull(selectedTarget), notify = true)
         val url = normalizeRelayUrl(target)
         observeConnection(next, target, generation, reconnectEnabled = true)
         val snapshot = next.snapshot()
@@ -229,6 +258,9 @@ class RelayRemoteConversationGateway(
     override suspend fun disconnect(deviceId: String) {
         connectionGeneration += 1
         activeTargets = emptyList()
+        pairingTargets = emptyList()
+        pairedMobileDeviceId = null
+        onPairingAuthenticated = null
         val oldReconnectJob = reconnectJob
         reconnectJob = null
         oldReconnectJob?.cancelAndJoin()
@@ -907,11 +939,11 @@ class RelayRemoteConversationGateway(
             options =
                 RemoteConnectionOptions(
                     role = RemoteRole.Mobile,
-                    deviceId = "mobile-${activeTargets.firstOrNull()?.hashCode()?.toUInt()?.toString(16) ?: target.hashCode().toUInt().toString(16)}",
+                    deviceId = pairedMobileDeviceId ?: "mobile-${activeTargets.firstOrNull()?.hashCode()?.toUInt()?.toString(16) ?: target.hashCode().toUInt().toString(16)}",
                     deviceName = "567 Agent Mobile",
                     capabilities = RemoteCapabilities(chat = true, sessionRead = true),
                     connectionId = "mobile-${kotlin.random.Random.nextLong().toULong().toString(16)}",
-                    eventCursor = eventCursors.value[target],
+                    eventCursor = eventCursors.value[normalizeRelayUrl(target).substringBefore('#')],
                 ),
             scope = scope,
             logger = PlatformRemoteLogger,
@@ -968,6 +1000,14 @@ class RelayRemoteConversationGateway(
         return true
     }
 
+    private suspend fun usePairedResumeTarget(target: String, notify: Boolean = false): String {
+        val route = pairingTargets.firstOrNull { it.resume == target || it.bootstrap == target } ?: return target
+        pairingTargets = pairingTargets.map { if (it.route == route.route) it.copy(bootstrap = null) else it }
+        activeTargets = pairingConnectionAttempts(pairingTargets, resumeFirst = true).map { it.target }
+        if (notify || route.bootstrap != null) onPairingAuthenticated?.invoke(route.route)
+        return route.resume
+    }
+
     private fun scheduleReconnect(target: String, generation: Long) {
         if (reconnectJob?.isActive == true || generation != connectionGeneration) return
         reconnectJob = scope.launch {
@@ -986,18 +1026,24 @@ class RelayRemoteConversationGateway(
                     connection = next
                     observeConnection(next, candidate, generation, reconnectEnabled = false)
                     try {
-                        next.connect()
+                        withTimeoutOrNull(12_000) { next.connect(); true }
+                            ?: throw RemoteConversationException("连接桌面设备超时")
                         waitUntilOnline(next)
                         if (connection === next && generation == connectionGeneration) {
-                            observeConnection(next, candidate, generation, reconnectEnabled = true)
+                            val resumeTarget = usePairedResumeTarget(candidate)
+                            if (connection !== next || generation != connectionGeneration) return@launch
+                            observeConnection(next, resumeTarget, generation, reconnectEnabled = true)
                             _devices.update { devices ->
-                                devices.map { it.copy(host = normalizeRelayUrl(candidate), status = DeviceStatus.Online) }
+                                devices.map { it.copy(host = normalizeRelayUrl(resumeTarget), status = DeviceStatus.Online) }
                             }
                             reconnected = true
                             break
                         }
                     } catch (error: Throwable) {
-                        if (error is CancellationException) throw error
+                        if (error is CancellationException) {
+                            withContext(NonCancellable) { next.close() }
+                            throw error
+                        }
                         runCatching { next.close() }
                     }
                 }
@@ -1237,9 +1283,9 @@ class RelayRemoteConversationGateway(
                 if (error is RemoteRequestException && error.remoteError.code == RemoteErrorCode.RequestTimeout && connection === active) {
                     scheduleReconnect(connectionTarget ?: activeTargets.first(), generation)
                 }
-                val targetSessionId = turnSessionId ?: remoteSessionIds[localSessionId]
-                    ?: throw RemoteConversationException("连接已中断，尚未确认电脑会话。消息已保留，请连接后检查记录再重试")
-                recoverRemoteTurn(deviceId, targetSessionId, turnId, generation) { send(it) }
+                val targetSessionId = turnSessionId?.takeIf(String::isNotBlank)
+                    ?: remoteSessionIds[localSessionId]?.takeIf(String::isNotBlank)
+                recoverRemoteTurn(localSessionId, deviceId, targetSessionId, turnId, generation) { send(it) }
             } finally {
                 eventJob.cancel()
                 connectionJob.cancel()
@@ -1249,28 +1295,30 @@ class RelayRemoteConversationGateway(
     override fun recoverRemoteTurn(
         localSessionId: String,
         deviceId: String,
-        remoteSessionId: String,
+        remoteSessionId: String?,
         turnId: String,
     ): Flow<ChatStreamEvent> = channelFlow {
-        recoverRemoteTurn(deviceId, remoteSessionId, turnId, connectionGeneration) { send(it) }
+        recoverRemoteTurn(localSessionId, deviceId, remoteSessionId, turnId, connectionGeneration) { send(it) }
     }
 
     private suspend fun rememberEventCursor(active: RemoteConnection?, target: String?) {
         if (active == null || target == null) return
         val snapshot = active.snapshot()
         snapshot.eventPublisherId?.let { publisher ->
-            eventCursors.update { it + (target to RemoteEventCursor(publisher, snapshot.lastEventSequence)) }
+            eventCursors.update { it + (normalizeRelayUrl(target).substringBefore('#') to RemoteEventCursor(publisher, snapshot.lastEventSequence)) }
         }
     }
 
     private suspend fun recoverRemoteTurn(
+        localSessionId: String,
         deviceId: String,
-        sessionId: String,
+        remoteSessionId: String?,
         turnId: String,
         generation: Long,
         emit: suspend (ChatStreamEvent) -> Unit,
     ) {
-        // Recovery reads the exact submitted turn. It never sends session.prompt again.
+        // The paired Desktop can resolve an admitted turn even if the original prompt response was lost.
+        var sessionId = remoteSessionId?.takeIf(String::isNotBlank)
         var failedReads = 0
         while (true) {
             val active = withTimeoutOrNull(90_000) {
@@ -1292,13 +1340,31 @@ class RelayRemoteConversationGateway(
                     updatePeerSupportedMethods(active, catalog)
                     if (!active.supportsPeerMethod("session.turn.read")) throw RemoteRequestException(RemoteError(RemoteErrorCode.TransportClosed, "当前电脑端不支持任务断线恢复，请更新电脑端；本次消息已保留", true))
                 }
-                val snapshot = active.request(
-                    RemoteRequestMethod.SessionTurnRead,
-                    buildJsonObject { put("turnId", turnId) },
-                    sessionId,
-                    timeoutMs = 10_000,
-                ) as? JsonObject ?: throw RemoteConversationException("电脑没有返回本次任务状态")
-                if (snapshot["found"]?.jsonPrimitive?.booleanOrNull != true) throw RemoteTurnNotFoundException("电脑未找到本次任务的恢复记录，请先查看电脑会话结果再决定是否重试")
+                val snapshot = try {
+                    active.request(
+                        RemoteRequestMethod.SessionTurnRead,
+                        buildJsonObject {
+                            put("turnId", turnId)
+                            put("supportsUncertainReceipt", true)
+                        },
+                        sessionId,
+                        timeoutMs = 10_000,
+                    ) as? JsonObject
+                } catch (error: RemoteRequestException) {
+                    if (sessionId == null && error.remoteError.code !in setOf(RemoteErrorCode.TransportClosed, RemoteErrorCode.RequestTimeout)) {
+                        throw RemoteTurnUnresolvedException()
+                    }
+                    throw error
+                } ?: throw RemoteConversationException("电脑没有返回本次任务状态")
+                val found = snapshot["found"]?.jsonPrimitive?.booleanOrNull == true
+                val accepted = found || snapshot["accepted"]?.jsonPrimitive?.booleanOrNull == true
+                if (accepted && sessionId == null) {
+                    sessionId = snapshot.stringValue("sessionId")?.takeIf(String::isNotBlank)
+                    sessionId?.let { remoteSessionIds[localSessionId] = it }
+                }
+                if (!found || sessionId == null) {
+                    throw RemoteTurnUnresolvedException(accepted = accepted, remoteSessionId = sessionId.takeIf { accepted })
+                }
                 (snapshot["eventCursor"] as? JsonObject)?.let { cursor ->
                     val publisher = cursor.stringValue("publisherId")
                     val sequence = cursor.longValue("sequence")
@@ -1306,9 +1372,12 @@ class RelayRemoteConversationGateway(
                 }
                 failedReads = 0
                 val state = snapshot.stringValue("state") ?: "waiting_response"
+                val historyRequired = state in TERMINAL_REMOTE_STATES && snapshot["historyRequired"]?.jsonPrimitive?.booleanOrNull == true
                 emit(ChatStreamEvent.Snapshot(
                     sources = decodeMessageSources(snapshot),
                     truncated = snapshot["truncated"]?.jsonPrimitive?.booleanOrNull == true,
+                    historyRequired = historyRequired,
+                    remoteSessionId = sessionId,
                     text = snapshot.stringValue("text").orEmpty(),
                     tools = (snapshot["tools"] as? JsonArray).orEmpty().mapNotNull { decodeConversationEvent(RemoteEventName.SessionTool, it) as? ChatStreamEvent.Tool },
                     input = decodeConversationEvent(RemoteEventName.SessionInput, snapshot["input"]) as? ChatStreamEvent.UserInputRequired,
@@ -1316,9 +1385,14 @@ class RelayRemoteConversationGateway(
                     usage = decodeConversationEvent(RemoteEventName.SessionState, snapshot["usage"]) as? ChatStreamEvent.State,
                 ))
                 if (state == "error") {
-                    terminalFailure = true
                     val remoteError = snapshot["error"] as? JsonObject
-                    throw RemoteRequestException(RemoteError(remoteError?.stringValue("code").toRemoteErrorCode(), remoteError?.stringValue("message") ?: "电脑端任务失败，请查看电脑会话记录", false))
+                    val message = remoteError?.stringValue("message") ?: "电脑端任务失败，请查看电脑会话记录"
+                    if (historyRequired) {
+                        emit(ChatStreamEvent.State("error", detail = message))
+                        return
+                    }
+                    terminalFailure = true
+                    throw RemoteRequestException(RemoteError(remoteError?.stringValue("code").toRemoteErrorCode(), message, false))
                 }
                 if (state in TERMINAL_REMOTE_STATES) {
                     emit(ChatStreamEvent.State(state))
@@ -1327,8 +1401,7 @@ class RelayRemoteConversationGateway(
                 }
                 delay(1_000)
             } catch (error: Throwable) {
-                if (error is CancellationException) throw error
-                if (terminalFailure) throw error
+                if (error is CancellationException || error is RemoteTurnUnresolvedException || terminalFailure) throw error
                 val disconnected = active.state.value in setOf(RemoteConnectionState.Reconnecting, RemoteConnectionState.Closed, RemoteConnectionState.Failed)
                 val timedOut = error is RemoteRequestException && error.remoteError.code == RemoteErrorCode.RequestTimeout
                 if (!disconnected && !timedOut) throw error

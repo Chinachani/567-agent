@@ -1,8 +1,8 @@
 import type { CSSProperties, JSX } from "react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
-/** 卡片内滚动窗口高度（px），约 3 行正文。 */
-const VIEWPORT_HEIGHT = 64;
+/** 卡片内滚动窗口高度（px）。用户可以手动查看完整思考内容。 */
+const VIEWPORT_HEIGHT = 168;
 /** 上下渐隐高度（px）。 */
 const FADE_SIZE = 16;
 /** 每帧向目标位置逼近的比例，越小拖尾越长。 */
@@ -12,47 +12,70 @@ function prefersReducedMotion(): boolean {
 	return typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
-/**
- * 思考文本追加时缓动追随底部。只在 `text` 变化后跑 rAF，追上目标即停，
- * 不再整段思考期间无限 `requestAnimationFrame`。
- */
+/** 思考文本追加时追随底部，用户手动上滑后暂停，回到底部后恢复追随。 */
 function useTrailingScrollToBottom(el: HTMLDivElement | null, text: string): boolean {
 	const [overflowing, setOverflowing] = useState(false);
+	const [followTail, setFollowTail] = useState(true);
+	const programmaticTop = useRef<number | undefined>(undefined);
 
 	useEffect(() => {
 		if (!el) {
 			setOverflowing(false);
+			setFollowTail(true);
 			return;
 		}
 
-		const reduced = prefersReducedMotion();
-		let cancelled = false;
+		const updateOverflow = (): void => {
+			const target = Math.max(0, el.scrollHeight - el.clientHeight);
+			setOverflowing(target > 1);
+			if (el.scrollTop === programmaticTop.current) return;
+			programmaticTop.current = undefined;
+			setFollowTail(target - el.scrollTop <= FADE_SIZE + 8);
+		};
+		updateOverflow();
+		el.addEventListener("scroll", updateOverflow, { passive: true });
+		return () => {
+			el.removeEventListener("scroll", updateOverflow);
+			programmaticTop.current = undefined;
+		};
+	}, [el]);
+
+	useEffect(() => {
+		if (!el) return;
 		let frame = 0;
+		const setTop = (top: number) => {
+			el.scrollTop = top;
+			programmaticTop.current = el.scrollTop;
+		};
 		const step = (): void => {
-			if (cancelled) return;
-			const target = el.scrollHeight - el.clientHeight;
-			setOverflowing((prev) => {
-				const next = target > 1;
-				return prev === next ? prev : next;
-			});
-			if (reduced) {
-				el.scrollTop = target;
-				return;
-			}
+			const target = Math.max(0, el.scrollHeight - el.clientHeight);
 			const delta = target - el.scrollTop;
-			if (Math.abs(delta) < 0.5) {
-				el.scrollTop = target;
+			if (Math.abs(delta) <= 1 || prefersReducedMotion()) {
+				setTop(target);
 				return;
 			}
-			el.scrollTop += delta * SCROLL_EASING;
+			const before = el.scrollTop;
+			setTop(before + delta * SCROLL_EASING);
+			if (el.scrollTop === before) {
+				setTop(target);
+				return;
+			}
 			frame = requestAnimationFrame(step);
 		};
-		frame = requestAnimationFrame(step);
+		const update = () => {
+			setOverflowing(el.scrollHeight - el.clientHeight > 1);
+			cancelAnimationFrame(frame);
+			if (followTail) frame = requestAnimationFrame(step);
+		};
+		const resize = typeof ResizeObserver === "function" ? new ResizeObserver(update) : undefined;
+		resize?.observe(el);
+		if (el.firstElementChild) resize?.observe(el.firstElementChild);
+		update();
 		return () => {
-			cancelled = true;
+			resize?.disconnect();
 			cancelAnimationFrame(frame);
 		};
-	}, [el, text]);
+	}, [el, followTail, text]);
 
 	return overflowing;
 }
@@ -85,7 +108,7 @@ export function LiveThinkingView({ text }: LiveThinkingViewProps): JSX.Element {
 		? `linear-gradient(to bottom, transparent 0, black ${FADE_SIZE}px, black calc(100% - ${FADE_SIZE}px), transparent 100%)`
 		: undefined;
 	const viewportStyle: CSSProperties = {
-		maxHeight: VIEWPORT_HEIGHT,
+		maxHeight: `min(${VIEWPORT_HEIGHT}px, 40vh)`,
 		...(maskImage ? { WebkitMaskImage: maskImage, maskImage } : undefined),
 	};
 
@@ -98,10 +121,12 @@ export function LiveThinkingView({ text }: LiveThinkingViewProps): JSX.Element {
 			<div className="min-h-0 overflow-hidden">
 				<div
 					ref={setRef}
-					className="min-w-0 max-w-full overflow-hidden rounded-xl bg-muted/25 px-3 py-2"
+					data-testid="live-thinking-viewport"
+					tabIndex={0}
+					className="min-w-0 max-w-full overflow-y-auto overscroll-contain rounded-xl bg-muted/25 px-3 py-2 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
 					style={viewportStyle}
 				>
-					<div className="whitespace-pre-wrap break-words text-[12px] leading-[1.6] text-muted-foreground/55">
+					<div className="whitespace-pre-wrap [overflow-wrap:anywhere] text-[12px] leading-[1.6] text-muted-foreground">
 						{text}
 					</div>
 				</div>

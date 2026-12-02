@@ -8,6 +8,9 @@ export class VisibleConversationSelection {
 	private desiredRuntimeId: string | null = null;
 	private unsubscribe: (() => void) | undefined;
 	private terminal: "failed" | "interrupted" | null = null;
+	get selectedRuntimeId(): string | null {
+		return this.desiredRuntimeId;
+	}
 	refresh(): Promise<void> {
 		return this.select(this.desiredRuntimeId);
 	}

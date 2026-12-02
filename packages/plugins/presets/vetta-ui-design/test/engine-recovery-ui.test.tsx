@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import type { PluginCommandSpawnExit } from "@vetta-org/plugin-sdk";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -81,8 +82,12 @@ vi.mock("../src/canvas/design-runtime", () => ({
 	clearFrameActivity: vi.fn(),
 	setCanvasController: mocks.setCanvasController,
 	setPendingDesignPath: vi.fn(),
-	onPendingDesignPath: () => () => {},
 	takePendingDesignPath: () => null,
+	// 画布挂载后订阅「打开另一份设计」：这个用例只关心引擎恢复，订阅实现留空即可。
+	onPendingDesignPath: () => () => {},
+	// 画布打开设计时记到前台会话名下（vetd/design-target）：这个用例没有前台会话。
+	getDisplayedConversation: () => null,
+	getCanvasController: () => null,
 }));
 vi.mock("../src/canvas/bridge-client", () => ({ BridgeHub: class {} }));
 vi.mock("../src/canvas/DesignCanvas", () => ({

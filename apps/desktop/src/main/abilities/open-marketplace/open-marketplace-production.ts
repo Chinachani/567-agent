@@ -2,10 +2,11 @@ import { basename, join } from "node:path";
 import { getAgent567HomePath } from "@567agent/action-rpc";
 import type {
 	GitHubMarketplaceOrigin,
+	OpenMarketplaceMcpConnection,
 	OpenMarketplaceMcpRuntimeProgress,
 } from "../../../preload/api-types/abilities.js";
-import type { McpServerConfigData } from "../../../preload/api-types/mcp.js";
 import { recordAppMonitorEvent } from "../../app-monitor/app-monitor-service.js";
+import { mainT } from "../../i18n/index.js";
 import { installPluginFromArchive } from "../../plugins/plugin-catalog.js";
 import {
 	assertSkillNameNotRetired,
@@ -83,21 +84,41 @@ export async function prepareOpenMarketplaceMcpInDesktop(
 	ability: Extract<MarketplaceAbilityManifest, { type: "mcp" }>,
 	sourceId: string,
 	onProgress?: (progress: OpenMarketplaceMcpRuntimeProgress) => void,
-): Promise<McpServerConfigData> {
+): Promise<OpenMarketplaceMcpConnection> {
 	const sourceDir = join(snapshotRoot, ability.source.path);
 	const mcpPackage = readOpenMarketplaceMcpPackage(sourceDir, ability);
-	if (!mcpPackage.runtime) return mcpPackage.server;
-	await stopOpenMarketplaceManagedMcpRuntime(openMarketplaceMcpRuntimeInstaller.runtimeId(sourceId, ability.slug));
-	return openMarketplaceMcpRuntimeInstaller.prepare({
-		sourceId,
-		slug: ability.slug,
-		version: ability.version,
-		runtime: mcpPackage.runtime,
+	const metadata = ability.mcpMetadata;
+	const authentication =
+		metadata && typeof metadata === "object" && "authentication" in metadata ? metadata.authentication : undefined;
+	const hasRequiredSecret = mcpPackage.parameters.some((parameter) => parameter.required && parameter.secret);
+	const hasLogin = Boolean(mcpPackage.setup || (mcpPackage.server.type === "http" && mcpPackage.browserAuth));
+	if (
+		(authentication === "api-key" && !hasRequiredSecret) ||
+		(authentication === "credentials" && !hasRequiredSecret && !hasLogin) ||
+		(authentication === "oauth" && !hasLogin)
+	) {
+		throw new Error(mainT("marketplace.mcpMissingAuthSetup"));
+	}
+	const connection: OpenMarketplaceMcpConnection = {
 		server: mcpPackage.server,
-		setup: mcpPackage.setup,
 		parameters: mcpPackage.parameters,
-		onProgress,
-	});
+		browserAuth: mcpPackage.browserAuth,
+		...(mcpPackage.setup ? { setup: { kind: mcpPackage.setup.kind } } : {}),
+	};
+	if (mcpPackage.runtime) {
+		await stopOpenMarketplaceManagedMcpRuntime(openMarketplaceMcpRuntimeInstaller.runtimeId(sourceId, ability.slug));
+		connection.server = await openMarketplaceMcpRuntimeInstaller.prepare({
+			sourceId,
+			slug: ability.slug,
+			version: ability.version,
+			runtime: mcpPackage.runtime,
+			server: mcpPackage.server,
+			setup: mcpPackage.setup,
+			parameters: mcpPackage.parameters,
+			onProgress,
+		});
+	}
+	return connection;
 }
 
 /**

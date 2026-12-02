@@ -74,6 +74,7 @@ import type {
 	OcrResult,
 	OcrTransferResponse,
 	OcrUploadRequest,
+	PluginAgentBridgeProviderManifest,
 	PluginAgentManifest,
 	PluginAppActionUsage,
 	PluginArtifactDestination,
@@ -111,6 +112,7 @@ import type {
 } from "@vetta-org/plugin-sdk";
 
 export type {
+	PluginAgentBridgeProviderManifest,
 	PluginAgentManifest,
 	PluginCliProviderManifest,
 	PluginManifest,
@@ -175,6 +177,8 @@ export interface InstalledPlugin {
 	agent?: PluginAgentManifest;
 	/** Host-managed executable dependencies declared by this plugin. */
 	cliProviders?: PluginCliProviderManifest[];
+	/** Host-owned external-agent adapters declared by this plugin. */
+	agentBridgeProviders?: PluginAgentBridgeProviderManifest[];
 	/** Host-managed local services declared by this plugin. */
 	serviceProviders?: PluginServiceProviderManifest[];
 	styleUrls: string[];

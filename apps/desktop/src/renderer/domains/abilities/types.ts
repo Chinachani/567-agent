@@ -23,7 +23,7 @@ import type { BuiltinMcpPreset } from "../settings/mcp/builtin-mcp-presets";
  * - "discover" / "public"：公开能力（市场条目 + 567 Agent 内置能力）
  * - "mine" / "personal"：个人能力（通用 skill + 手动安装的能力）
  */
-export type AbilityScope = "discover" | "mine" | "public" | "personal";
+export type AbilityScope = "discover" | "mine" | "updates" | "public" | "personal";
 export type AbilityReviewFilter = "all" | "unreviewed";
 export type AbilityCatalogSource =
 	| { kind: "builtin"; id: "builtin" }
@@ -46,8 +46,6 @@ export const ABILITY_CATEGORY_CONNECTORS = "__connectors__";
  * `abilities:group.vettaBuiltin`。
  */
 export const ABILITY_CATEGORY_VETTA_BUILTIN = "__vetta_builtin__";
-/** 能力分类筛选中的虚拟项；过滤时跨越当前市场/个人分区，只看本地安装状态。 */
-export const ABILITY_CATEGORY_INSTALLED = "__installed__";
 
 /**
  * 能力市场启用分类分组；分类来自市场清单的 category/categoryI18n 字段。
@@ -202,8 +200,8 @@ export interface AbilityDiscoveryModel {
 	matched: number;
 	scanned: number;
 	total: number;
-	failed: number;
-	offset: number;
+	pageNumber: number;
+	requestedPage?: number;
 	hasNext: boolean;
 	previous: () => void;
 	next: () => void;
@@ -228,8 +226,12 @@ export interface AbilitiesModel {
 	availableTags: string[];
 	/** 当前分区中可供筛选的分类。 */
 	categories: AbilityGroup[];
-	/** 所有来源中当前实际已安装的能力数量。 */
-	installedCount: number;
+	/** 所有已安装且有新版本的可更新能力，不受当前搜索和分页影响。 */
+	updateItems: AbilityItem[];
+	/** 当前批量更新状态；插件权限变化时会暂停，等待用户确认。 */
+	bulkUpdate: BulkUpdateState | null;
+	updateAll: () => void;
+	resumeBulkUpdate: () => void;
 	/** 经 scope + 搜索 + 分类过滤后的结果。 */
 	items: AbilityItem[];
 	/** 经 scope + 搜索过滤后的总数；items 只包含当前已展开的本地分页。 */
@@ -242,9 +244,8 @@ export interface AbilitiesModel {
 	allItems: AbilityItem[];
 	loading: boolean;
 	refreshing: boolean;
-	errors: string[];
-	/** 详情页只展示当前操作错误，不继承列表级来源加载错误。 */
-	detailErrors: string[];
+	loadError: string | null;
+	operationError: string | null;
 	importing: boolean;
 	mcp: McpSettingsModel;
 	findById: (id: string) => AbilityItem | null;
@@ -288,4 +289,13 @@ export interface AbilitiesModel {
 	/** 待展示安装后步骤引导的 MCP 能力 id；装完或点「去配置」时置上。 */
 	setupPromptId: string | null;
 	dismissSetupPrompt: () => void;
+}
+
+export interface BulkUpdateState {
+	phase: "running" | "paused";
+	completed: number;
+	total: number;
+	currentId?: string;
+	pausedOn?: string;
+	failed: number;
 }

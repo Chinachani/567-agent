@@ -39,14 +39,14 @@ export function CanvasWorkspaceLauncher() {
 
 				const session = await ctx.conversation.createSession(cwd, { navigate: false });
 				const sessionCwd = session.cwd?.trim() || cwd;
-				if (!session.sessionPath) throw new Error(t("launcher.noSessionPath"));
+				if (!session.id || !session.sessionPath) throw new Error(t("launcher.noSessionPath"));
 
 				// Creating the directory marks this as a new, session-owned canvas while
 				// leaving any legacy project/canvas data untouched.
 				await ctx.fs.createDirectory(getSessionCanvasDir(sessionCwd, session.sessionPath));
 				if (!ctx.official?.sessions?.open) throw new Error(t("launcher.navigationUnavailable"));
 				await ctx.official.sessions.open({ cwd: sessionCwd, sessionPath: session.sessionPath });
-				ctx.ui.openActivityTab(TAB_ID, { cwd: sessionCwd, width: "max" });
+				ctx.ui.openActivityTab(TAB_ID, { cwd: sessionCwd, width: "max", sessionId: session.id });
 			} catch (cause) {
 				setError(cause instanceof Error ? cause.message : String(cause));
 				setStatus("error");

@@ -33,6 +33,7 @@ export class RemoteConnection {
 	private readonly pending = new Map<string, PendingRequest>();
 	private readonly listeners = new Set<(event: RemoteConnectionEvent) => void>();
 	private peerDeviceId: string | undefined;
+	private eventPublisherId: string | undefined;
 	private lastEventSequence = 0;
 	private lastAckSequence = 0;
 	private reconnectCount = 0;
@@ -194,6 +195,7 @@ export class RemoteConnection {
 			return;
 		}
 		if (safeFrame.type === "ack") {
+			if (safeFrame.sequence > this.getOutboundEventCursor().sequence) return;
 			this.lastAckSequence = Math.max(this.lastAckSequence, safeFrame.sequence);
 			if (this.options.eventJournal) this.options.eventJournal.acknowledge(safeFrame.sequence);
 			else {
@@ -204,12 +206,22 @@ export class RemoteConnection {
 			return;
 		}
 		if (safeFrame.type === "resume") {
+			const journal = this.options.eventJournal;
+			if (journal && !journal.canReplayFrom(safeFrame.lastEventSequence)) {
+				// A fresh stream lets existing peers reconnect and use the canonical turn snapshot.
+				if (this.state === "online") {
+					journal.reset();
+					this.handleClose("remote event replay window expired");
+					void this.transport.close().catch(() => this.logger.debug("remote event recovery close failed"));
+				}
+				return;
+			}
 			const events =
-				this.options.eventJournal?.after(safeFrame.lastEventSequence) ??
+				journal?.after(safeFrame.lastEventSequence) ??
 				[...this.outboundEvents]
 					.filter(([sequence]) => sequence > safeFrame.lastEventSequence)
 					.map(([, event]) => event);
-			for (const event of events) void this.transport.send(event);
+			this.replayEvents(events);
 			return;
 		}
 		if (safeFrame.type === "hello") {
@@ -236,12 +248,20 @@ export class RemoteConnection {
 		// previous socket was closing are delivered without requiring the phone
 		// to issue a second request. ACKs remove entries from the journal.
 		const replay = this.options.eventJournal?.after(0) ?? [];
-		for (const event of replay) void this.transport.send(event);
+		this.replayEvents(replay);
 		this.logger.info("remote connection online", {
 			deviceId: this.options.deviceId,
 			peerDeviceId: frame.peerDeviceId,
 			connectionId: this.connectionId,
 		});
+	}
+
+	private replayEvents(events: readonly RemoteEvent[]): void {
+		for (const event of events) {
+			void this.transport.send(event).catch(() => {
+				this.logger.debug("remote event replay interrupted", { sequence: event.sequence });
+			});
+		}
 	}
 
 	private handleResponse(frame: RemoteResponse): void {
@@ -266,6 +286,12 @@ export class RemoteConnection {
 	}
 
 	private handleEvent(event: RemoteEvent): void {
+		const suffix = `-event-${event.sequence}`;
+		const publisherId = event.eventId.endsWith(suffix) ? event.eventId.slice(0, -suffix.length) : undefined;
+		if (publisherId && publisherId !== this.eventPublisherId) {
+			this.eventPublisherId = publisherId;
+			this.lastEventSequence = event.sequence - 1;
+		}
 		if (event.sequence <= this.lastEventSequence) {
 			this.logger.debug("duplicate remote event ignored", { sequence: event.sequence, eventId: event.eventId });
 			return;
@@ -298,7 +324,7 @@ export class RemoteConnection {
 	}
 
 	private handleClose(reason?: string): void {
-		if (this.state === "closed") return;
+		if (this.state === "closed" || this.state === "reconnecting") return;
 		this.reconnectCount += 1;
 		this.rejectPending("remote transport closed");
 		this.logger.warn("remote transport closed", {

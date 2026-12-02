@@ -1,4 +1,4 @@
-import type { UserMessage } from "@567agent/ai";
+import type { ToolResultMessage, UserMessage } from "@567agent/ai";
 import { describe, expect, it } from "vitest";
 import { createSeededConversationDocument } from "../../src/conversation/index.js";
 import type { ConversationContinuedEvent, StoredConversation } from "../../src/kernel/index.js";
@@ -81,6 +81,7 @@ describe("Runtime session continuation projection", () => {
 			revision: 2,
 		});
 		expect(projection.readMessages().map((message) => message.content)).toEqual(["kept"]);
+		expect(projection.readDialogueMessagePage(0, 10)).toEqual([{ index: 0, message: userMessage("kept") }]);
 		expect(mapKernelEventToSessionEvents(transition)).toMatchObject([
 			{
 				type: "session.path_changed",
@@ -91,6 +92,33 @@ describe("Runtime session continuation projection", () => {
 				reason: "memory-rollover",
 			},
 		]);
+	});
+
+	it("reads ranges without tool results and replaces the active-branch range as one snapshot", () => {
+		const id = "branch-session";
+		const document = createSeededConversationDocument({ sessionId: id, createdAt: 1 }, [], null);
+		const projection = new RuntimeSessionProjection(
+			{ sessionId: id, createdAt: 1, version: 0, messages: [], events: [] },
+			document,
+		);
+		const tool: ToolResultMessage = {
+			role: "toolResult",
+			toolName: "test",
+			toolCallId: "call",
+			content: [],
+			isError: false,
+			timestamp: 2,
+		};
+		for (const message of [userMessage("first"), tool, userMessage("second")]) {
+			projection.apply({ type: "message.appended", sessionId: id, turnId: "turn", timestamp: 2, message });
+		}
+		expect(projection.readDialogueMessagePage(1, 1)).toEqual([{ index: 2, message: userMessage("second") }]);
+		expect(projection.readDialogueMessagePage(2, 1)).toEqual([]);
+		const current = projection.readDocument();
+		expect(() => projection.replaceDocument(document)).toThrow("behind projection");
+		expect(projection.readDocument()).toBe(current);
+		projection.replaceDocument({ ...current, activeLeafId: current.entries[0]!.id, revision: current.revision + 1 });
+		expect(projection.readDialogueMessagePage(0, 10)).toEqual([{ index: 0, message: userMessage("first") }]);
 	});
 });
 

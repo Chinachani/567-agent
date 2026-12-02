@@ -39,6 +39,21 @@ describe("Node shell runtime", () => {
 		);
 	});
 
+	it("finds a machine-installed PowerShell 7 when pwsh is missing from PATH", () => {
+		const powershell7 = "C:\\Program Files\\PowerShell\\7\\pwsh.exe";
+		expect(
+			resolveNodeShell({
+				platform: "win32",
+				environment: { ProgramFiles: "C:\\Program Files" },
+				fileExists: (path) => path === powershell7,
+				findExecutable: () => undefined,
+			}),
+		).toEqual({
+			executable: powershell7,
+			args: ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"],
+		});
+	});
+
 	it("adds the PowerShell UTF-8 prefix only on Windows", () => {
 		expect(getNodeShellCommandPrefix("C:/tools/pwsh.exe", "win32")).toBe(WINDOWS_POWERSHELL_UTF8_COMMAND_PREFIX);
 		expect(getNodeShellCommandPrefix("/usr/bin/pwsh", "linux")).toBeUndefined();

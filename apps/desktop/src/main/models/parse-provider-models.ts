@@ -21,7 +21,8 @@ function capability(raw: Record<string, unknown>, flags: string[], aliases: stri
 	);
 }
 function levels(raw: Record<string, unknown>): string[] {
-	const entries = raw.supported_reasoning_levels ?? raw.reasoning_levels ?? raw.reasoning_options;
+	const entries =
+		raw.supported_reasoning_levels ?? raw.reasoning_levels ?? raw.reasoningLevels ?? raw.reasoning_options;
 	if (!Array.isArray(entries)) return [];
 	const result: string[] = [];
 	const push = (value: unknown) => {
@@ -38,6 +39,26 @@ function levels(raw: Record<string, unknown>): string[] {
 		}
 	}
 	return result;
+}
+
+export function parseProviderReasoning(
+	value: unknown,
+): Pick<FetchedProviderModel, "reasoning" | "reasoningLevels" | "defaultReasoningLevel"> {
+	const entry = record(value);
+	const declared = [entry.reasoning, entry.supports_reasoning, entry.thinking].find(
+		(flag) => typeof flag === "boolean",
+	);
+	if (declared === false) return { reasoning: false };
+	const reasoningLevels = levels(entry);
+	if (!reasoningLevels.length) {
+		return declared === true || capability(entry, [], ["reasoning", "thinking"]) ? { reasoning: true } : {};
+	}
+	const defaultLevel = text(entry.default_reasoning_level ?? entry.defaultReasoningLevel);
+	return {
+		reasoning: true,
+		reasoningLevels,
+		...(defaultLevel && reasoningLevels.includes(defaultLevel) ? { defaultReasoningLevel: defaultLevel } : {}),
+	};
 }
 
 /** Adapt upstream model metadata to our existing model/config contract; unknown capabilities stay unknown. */
@@ -60,15 +81,7 @@ export function parseProviderModels(body: unknown): FetchedProviderModel[] {
 			model.maxTokens = output;
 		if (capability(entry, ["vision", "supports_vision"], ["vision", "image", "image-input", "multimodal"]))
 			model.input = ["text", "image"];
-		if (capability(entry, ["reasoning", "supports_reasoning", "thinking"], ["reasoning", "thinking"]))
-			model.reasoning = true;
-		const reasoningLevels = levels(entry);
-		if (reasoningLevels.length) {
-			model.reasoning = true;
-			model.reasoningLevels = reasoningLevels;
-			const defaultLevel = text(entry.default_reasoning_level ?? entry.defaultReasoningLevel);
-			if (defaultLevel && reasoningLevels.includes(defaultLevel)) model.defaultReasoningLevel = defaultLevel;
-		}
+		Object.assign(model, parseProviderReasoning(entry));
 		models.set(id, model);
 	}
 	return [...models.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));

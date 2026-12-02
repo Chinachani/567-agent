@@ -1,4 +1,4 @@
-import type { Api567BilledSnapshot, LocalUsageSnapshot } from "../../shared/local-usage-log.js";
+import type { Api567BilledSnapshot, LocalUsageCallDetail, LocalUsageSnapshot } from "../../shared/local-usage-log.js";
 import type { Api567RouteCatalog, Api567RouteId, Api567RouteProbe } from "../../shared/service-routes.js";
 
 export interface Api567GroupInfo {
@@ -39,8 +39,14 @@ export interface Api567Status {
 	modelsCount?: number;
 }
 
+export interface Api567ModelSyncResult {
+	catalogSynced: boolean;
+	groups: "synced" | "failed" | "skipped";
+}
+
 export interface Api567Api {
 	getLocalUsageLog(): Promise<LocalUsageSnapshot>;
+	getLocalUsageCallDetail(id: string): Promise<LocalUsageCallDetail | null>;
 	getBilledUsage(): Promise<Api567BilledSnapshot>;
 	refreshServiceRoutes(force?: boolean): Promise<Api567RouteCatalog>;
 	probeServiceRoute(route: Api567RouteId, requestId: string): Promise<Api567RouteProbe>;
@@ -81,6 +87,7 @@ export interface Api567Api {
 	bindToken(token: string): Promise<{ success: boolean; message?: string }>;
 	refreshQuota(force?: boolean): Promise<{ success: boolean; quota?: number; quotaUsd?: number }>;
 	refreshGroups(): Promise<{ success: boolean }>;
+	syncLatestModels(): Promise<Api567ModelSyncResult>;
 	refreshGroupsInBackground?(options?: boolean | { force?: boolean; startup?: boolean }): Promise<{
 		refreshed: boolean;
 		success: boolean;

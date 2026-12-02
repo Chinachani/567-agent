@@ -28,43 +28,35 @@ vi.mock("react-virtuoso", () => ({
 	},
 }));
 
-vi.mock("@vetta-org/theme-ui/chat", () => ({
-	MessageFeed: {
-		Root: ({ children }: { children: ReactNode }) => <>{children}</>,
-		VirtualList: (props: Record<string, unknown>) => {
-			captured.virtuosoProps = props;
-			const data = props.items as Array<{ id: string; renderKey?: string }>;
-			const getKey = props.getKey as (message: { id: string; renderKey?: string }) => string;
-			const children = Array.isArray(props.children) ? props.children : [props.children];
-			const itemContent = children.find((child) => typeof child === "function") as (
-				message: { id: string; renderKey?: string },
-				index: number,
-			) => JSX.Element;
-			return (
-				<div>
-					{data.map((message, index) => (
-						<Fragment key={getKey(message)}>{itemContent(message, index)}</Fragment>
-					))}
-					{children.filter((child) => typeof child !== "function") as ReactNode[]}
-				</div>
-			);
+vi.mock("@vetta-org/theme-ui/chat", async (importOriginal) => {
+	const theme = await importOriginal<typeof import("@vetta-org/theme-ui/chat")>();
+	return {
+		MessageFeed: {
+			...theme.MessageFeed,
+			VirtualList: (props: Record<string, unknown>) => {
+				captured.virtuosoProps = props;
+				const data = props.items as Array<{ id: string; renderKey?: string }>;
+				const getKey = props.getKey as (message: { id: string; renderKey?: string }) => string;
+				const children = Array.isArray(props.children) ? props.children : [props.children];
+				const itemContent = children.find((child) => typeof child === "function") as (
+					message: { id: string; renderKey?: string },
+					index: number,
+				) => JSX.Element;
+				return (
+					<div>
+						{data.map((message, index) => (
+							<Fragment key={getKey(message)}>{itemContent(message, index)}</Fragment>
+						))}
+						{children.filter((child) => typeof child !== "function") as ReactNode[]}
+					</div>
+				);
+			},
+			Footer: ({ children }: { children: ReactNode }) => <>{children}</>,
 		},
-		Footer: ({ children }: { children: ReactNode }) => <>{children}</>,
-	},
-	MessageFeedLayout: {
-		Frame: ({ children }: { children: ReactNode }) => <>{children}</>,
-		Viewport: ({ children }: { children: ReactNode }) => <>{children}</>,
-		Virtualizer: ({ children }: { children: ReactNode }) => <>{children}</>,
-		List: () => null,
-		LeftRail: ({ children }: { children: ReactNode }) => (
-			<div className="pointer-events-none absolute top-1/2 left-3 z-20 -translate-y-1/2 @max-[52rem]:hidden">
-				{children}
-			</div>
-		),
-		RailContent: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-	},
-	MessageSelectionContextMenuView: () => null,
-}));
+		MessageFeedLayout: theme.MessageFeedLayout,
+		MessageSelectionContextMenuView: () => null,
+	};
+});
 
 vi.mock("../../hooks/useMessageSelectionContextMenu", () => ({
 	useMessageSelectionContextMenu: () => ({
@@ -255,15 +247,8 @@ describe("MessageListView viewport phases", () => {
 	it("把提问目录悬浮在会话区域左侧，不占消息列宽度", () => {
 		render(<MessageListView {...props("expanded")} />);
 		const trigger = screen.getByRole("button", { name: "message timeline" });
-		const host = trigger.closest(".absolute");
+		const host = trigger.closest("[data-message-feed-layout-part=leftrail]");
 		expect(host?.className).toContain("left-3");
-		expect(host?.className).not.toMatch(/\bright-/);
-	});
-
-	it("窄屏隐藏提问目录，避免压住右对齐气泡", () => {
-		render(<MessageListView {...props("expanded")} />);
-		const host = screen.getByRole("button", { name: "message timeline" }).closest(".absolute");
-		expect(host?.className).toContain("@max-[52rem]:hidden");
 	});
 
 	it("把所有历史助手消息的 usage 汇总后传给 Token 面板", () => {

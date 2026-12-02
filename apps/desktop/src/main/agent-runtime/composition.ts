@@ -32,6 +32,7 @@ import {
 } from "@567agent/runtime-core";
 import {
 	createDesktopHistoricalSessionFormat,
+	createDesktopHistoricalSessionPathResolver,
 	createDesktopResultArtifactRuntime,
 	createDesktopRuntimeHostPlatformServices,
 	createRuntimeSessionCompactionLogger,
@@ -65,6 +66,7 @@ import { DEFAULT_SERVER_URL } from "../constants.js";
 import { resolveDesktopRuntimeSessionRoots } from "../conversations/session-catalog-roots.js";
 import { resolveSessionListCwd } from "../conversations/session-paths.js";
 import { deleteTurnFileCheckpoints, desktopTurnFileObserver } from "../conversations/turn-file-checkpoints.js";
+import { mainT } from "../i18n/index.js";
 import { getKnowledgeRoot } from "../knowledge/knowledge-layout.js";
 import { getAppLogger } from "../logger.js";
 import { getDesktopMcpAppRegistry } from "../mcp/mcp-app-runtime.js";
@@ -199,6 +201,7 @@ export function createDesktopRuntimeComposition(): DesktopRuntimeComposition {
 		});
 		const runtimeBackendPool = new DesktopRuntimeBackendPool({
 			observationPublisher,
+			readUnavailableModelMessage: () => mainT("runtime.noAvailableModel"),
 			compositionDefaults: {
 				authorizeTool: authorizeCollaborationTool,
 				turnObservers: [desktopTurnFileObserver],
@@ -318,6 +321,8 @@ export function createDesktopRuntimeComposition(): DesktopRuntimeComposition {
 				},
 			});
 		},
+		// 旧格式会话先换算成导入后的文件，已打开的同一会话直接复用，不会被组合第二次。
+		resolveSessionPath: createDesktopHistoricalSessionPathResolver(historicalFormat.sessionCatalog),
 		sessionCatalog: new CompositeRuntimeSessionCatalog(
 			[historicalFormat.sessionCatalog, conversationCatalog],
 			platformServices.pathServices.normalize,

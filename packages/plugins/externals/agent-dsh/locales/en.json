@@ -1,0 +1,4 @@
+{
+	"plugin.name": "DeepSeek Harness Session Connector",
+	"plugin.description": "Browse DeepSeek Harness sessions on this computer or an SSH host from External Session Bridge and continue them after you allow sending."
+}

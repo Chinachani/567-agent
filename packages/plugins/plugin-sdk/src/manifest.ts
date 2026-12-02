@@ -5,6 +5,7 @@ import {
 	PluginCommandNameSchema,
 	PluginCommandNamesSchema,
 	PluginCliProviderManifestSchema,
+	PluginAgentBridgeProviderManifestSchema,
 	PluginServiceProviderManifestSchema,
 	PluginIdSchema,
 	PluginManifestSchema,
@@ -19,6 +20,7 @@ import {
 	type PluginAgentTeamMemberManifest,
 	type PluginBrowserManifest,
 	type PluginCliProviderManifest,
+	type PluginAgentBridgeProviderManifest,
 	type PluginServiceProviderManifest,
 	type PluginServiceRuntimeKind,
 	type PluginManifest,
@@ -41,6 +43,7 @@ export {
 	PluginCommandNameSchema,
 	PluginCommandNamesSchema,
 	PluginCliProviderManifestSchema,
+	PluginAgentBridgeProviderManifestSchema,
 	PluginServiceArtifactSchema,
 	PluginServicePlatformSchema,
 	PluginServiceProviderManifestSchema,
@@ -66,6 +69,7 @@ export type {
 	BuiltinPluginAgentRole,
 	PluginBrowserManifest,
 	PluginCliProviderManifest,
+	PluginAgentBridgeProviderManifest,
 	PluginServiceArtifact,
 	PluginServicePlatform,
 	PluginServiceProviderManifest,
@@ -523,6 +527,10 @@ export function parsePluginManifest(raw: unknown): PluginManifest {
 		throw new Error("Plugin browser.interact requires browser.read");
 	}
 	const normalizedServices = raw.providers ? normalizeServiceProviders(raw.providers.services) : undefined;
+	const normalizedAgentBridge = raw.providers?.agentBridge?.length ? [...raw.providers.agentBridge] : undefined;
+	if (normalizedAgentBridge && new Set(normalizedAgentBridge.map((provider) => provider.id)).size !== normalizedAgentBridge.length) {
+		throw new Error("Duplicate agent bridge provider id");
+	}
 	for (const [name, server] of Object.entries(raw.agent?.mcpServers && typeof raw.agent.mcpServers !== "string" ? raw.agent.mcpServers : {})) {
 		if (server.type === "service" && !normalizedServices?.some((service) => service.id === server.serviceId)) {
 			throw new Error(`Plugin MCP server '${name}' references unknown service '${server.serviceId}'`);
@@ -539,6 +547,7 @@ export function parsePluginManifest(raw: unknown): PluginManifest {
 		providers: raw.providers
 			? {
 					cli: normalizeCliProviders(raw.providers.cli),
+					agentBridge: normalizedAgentBridge,
 					services: normalizedServices,
 				}
 			: undefined,

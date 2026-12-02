@@ -10,13 +10,13 @@ import { SIDEBAR_NAV_LAYOUT_STORAGE_KEY } from "./sidebar-nav-layout";
 const navigate = vi.hoisted(() => vi.fn());
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => navigate, useMatches: () => [{ pathname: "/" }] }));
 vi.mock("../../hooks/useNewChatNavigation", () => ({ useNewChatNavigation: () => vi.fn() }));
-it("reconciles saved settings shortcuts out of both navigation regions while preserving workspace actions", () => {
+it("drops moved settings entries from saved sidebar navigation while keeping workspace actions", () => {
 	initI18n();
 	localStorage.setItem(
 		SIDEBAR_NAV_LAYOUT_STORAGE_KEY,
 		JSON.stringify({
 			version: 2,
-			pinned: ["/settings/models", "/abilities"],
+			pinned: ["/settings/models", "/agent-bridge", "/abilities"],
 			more: ["/settings/context", "/settings/appearance", "/settings/extensions", "/automation"],
 		}),
 	);
@@ -26,6 +26,7 @@ it("reconciles saved settings shortcuts out of both navigation regions while pre
 	});
 	const items = [...result.current.navItems, ...result.current.moreNavItems];
 	expect(items.some((item) => item.key.startsWith("/settings/"))).toBe(false);
+	expect(items.some((item) => item.key === "/agent-bridge")).toBe(false);
 	expect(items.map((item) => item.key)).toEqual(expect.arrayContaining(["new-session", "/abilities", "/automation"]));
 });
 

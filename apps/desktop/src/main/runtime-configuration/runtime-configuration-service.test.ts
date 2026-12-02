@@ -100,10 +100,10 @@ describe("DesktopRuntimeConfigurationService", () => {
 		await harness.service.close();
 	});
 
-	it("defaults to 100 calls, retains the chosen count when disabled, and preserves adjacent settings", async () => {
+	it("defaults to unlimited, retains the chosen count when disabled, and preserves adjacent settings", async () => {
 		const harness = createHarness({ custom: { keep: true }, compaction: { enabled: false } });
-		expect(harness.service.readModelCallLimit()).toEqual({ enabled: true, maxCalls: 100 });
-		await harness.service.set(CODING_AGENT_MODEL_CALL_LIMIT_CONFIGURATION_ID, { maxCalls: 250 });
+		expect(harness.service.readModelCallLimit()).toEqual({ enabled: false, maxCalls: 100 });
+		await harness.service.set(CODING_AGENT_MODEL_CALL_LIMIT_CONFIGURATION_ID, { enabled: true, maxCalls: 250 });
 		await harness.service.set(CODING_AGENT_MODEL_CALL_LIMIT_CONFIGURATION_ID, { enabled: false });
 		expect(harness.service.readModelCallLimit()).toEqual({ enabled: false, maxCalls: 250 });
 		expect(harness.readAgentSettings()).toMatchObject({ custom: { keep: true }, compaction: { enabled: false } });
@@ -118,7 +118,7 @@ describe("DesktopRuntimeConfigurationService", () => {
 
 	it("uses safe defaults for damaged stored limits and can repair them with a complete valid value", async () => {
 		const harness = createHarness({ modelCallLimit: { enabled: false, maxCalls: -1 } });
-		expect(harness.service.readModelCallLimit()).toEqual({ enabled: true, maxCalls: 100 });
+		expect(harness.service.readModelCallLimit()).toEqual({ enabled: false, maxCalls: 100 });
 		await harness.service.set(CODING_AGENT_MODEL_CALL_LIMIT_CONFIGURATION_ID, { enabled: true, maxCalls: 200 });
 		expect(harness.service.readModelCallLimit()).toEqual({ enabled: true, maxCalls: 200 });
 		await harness.service.close();

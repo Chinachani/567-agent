@@ -1,9 +1,10 @@
-import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
+import { type ChildProcessWithoutNullStreams, execFile, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import {
@@ -110,6 +111,17 @@ afterEach(async () => {
 });
 
 describe("installed standalone CLI artifact", () => {
+	it("routes agents clients from an installed 567-agent binary", async () => {
+		const { stdout } = await promisify(execFile)(artifact.binaryPath, ["agents", "clients"], {
+			cwd: artifact.installDir,
+			env: { ...process.env, AGENT567_CODING_AGENT_DIR: join(artifact.root, "bridge-state") },
+		});
+		const listing = z
+			.object({ type: z.literal("clients"), clients: z.array(z.object({ id: z.string() })) })
+			.parse(JSON.parse(stdout));
+		expect(listing.clients.map(({ id }) => id)).toEqual(["dsh", "pi", "codex", "claude", "opencode", "antigravity"]);
+	});
+
 	it("preserves the exact im-claw Provider frame through the production entry", async () => {
 		await expectStandaloneArtifact(artifact);
 

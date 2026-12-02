@@ -274,7 +274,7 @@ export function registerImageTools(ctx: PluginContext, repository: ImageReposito
 				providerId: generated.providerId,
 				sessionId: session.id,
 			});
-			ctx.ui.openActivityTab(HISTORY_TAB_ID);
+			ctx.ui.openActivityTab(HISTORY_TAB_ID, { cwd: session.cwd, sessionId: session.id });
 			return result("generated", [image]);
 		},
 	});
@@ -336,7 +336,7 @@ export function registerImageTools(ctx: PluginContext, repository: ImageReposito
 				providerId: generated.providerId,
 				sessionId: session.id,
 			});
-			ctx.ui.openActivityTab(HISTORY_TAB_ID);
+			ctx.ui.openActivityTab(HISTORY_TAB_ID, { cwd: session.cwd, sessionId: session.id });
 			return result("edited", [image]);
 		},
 	});

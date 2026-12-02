@@ -48,6 +48,7 @@ import type {
 import { SessionContextStateProjection } from "./session-context-state-projection.js";
 import { baseSessionEvent } from "./session-events.js";
 import type {
+	PositionedDialogueMessage,
 	RuntimeSessionConfigurationController,
 	RuntimeSessionContextController,
 	RuntimeSessionContextDeliveryController,
@@ -356,6 +357,11 @@ export class RuntimeSession {
 		return this.projection.readMessages();
 	}
 
+	readDialogueMessagePage(offset: number, limit: number): readonly PositionedDialogueMessage[] {
+		this.assertOpen();
+		return this.projection.readDialogueMessagePage(offset, limit);
+	}
+
 	readHistory(): readonly HistoryEntry[] {
 		this.assertOpen();
 		return this.projection.readHistory();
@@ -625,6 +631,7 @@ export class RuntimeSession {
 				stateReader: {
 					readState: () => this.readState(),
 					readMessages: () => this.readMessages(),
+					readDialogueMessagePage: (offset, limit) => this.readDialogueMessagePage(offset, limit),
 				},
 			},
 		};

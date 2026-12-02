@@ -107,7 +107,7 @@ export interface HangUpTarget {
 }
 
 /**
- * 收掉一个 pty，两步缺一不可。
+ * POSIX 的 pty 需要发送 SIGHUP 和关闭主端。
  *
  * 1. SIGHUP 给 shell：shell 收到后会把 SIGHUP 转给自己作业表里的进程，再自己退出。
  *    正常情况下 dev server 就是这样停下来的。
@@ -121,7 +121,17 @@ export interface HangUpTarget {
  *
  * 任一步失败都不影响另一步：进程可能已经自己走了。
  */
-export function hangUpPty(target: HangUpTarget): void {
+export function hangUpPty(target: HangUpTarget, platform: NodeJS.Platform = process.platform): void {
+	if (platform === "win32") {
+		// ConPTY queues calls until startup completes. A signal would throw from
+		// that queue, and destroy() itself calls kill() on this platform.
+		try {
+			target.kill();
+		} catch {
+			// The console may have already closed.
+		}
+		return;
+	}
 	try {
 		target.kill("SIGHUP");
 	} catch {

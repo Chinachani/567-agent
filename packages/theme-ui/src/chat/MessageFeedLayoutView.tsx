@@ -30,7 +30,7 @@ export const MessageFeedLayoutVirtualizer = createFeedLayoutPart(
 );
 export const MessageFeedLayoutLeftRail = createFeedLayoutPart(
 	"LeftRail",
-	"pointer-events-none absolute top-1/2 left-3 z-20 -translate-y-1/2 @max-[52rem]:hidden",
+	"pointer-events-none absolute inset-y-2 left-3 z-20 flex flex-col justify-center [[data-header-overlay=true]_&]:top-14 @max-[52rem]:top-14 @max-[52rem]:left-0 @max-[52rem]:justify-start",
 );
 export const MessageFeedLayoutRailContent = createFeedLayoutPart("RailContent", "pointer-events-auto");
 export const MessageFeedLayoutState = createFeedLayoutPart("State", "flex min-h-0 flex-1 flex-col");

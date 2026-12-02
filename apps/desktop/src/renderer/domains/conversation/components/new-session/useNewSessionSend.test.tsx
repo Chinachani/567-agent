@@ -3,6 +3,8 @@
 import { act, renderHook } from "@testing-library/react";
 import { createConversationUserMessage } from "@shared/conversation";
 import type { OpenSessionOptions, SessionExecutionMode, StagedSendInput } from "@shared/store/atoms";
+import { pendingSessionSendAtom } from "@shared/store/atoms";
+import { getDefaultStore } from "jotai";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useNewSessionSend } from "./useNewSessionSend";
 
@@ -94,6 +96,7 @@ describe("useNewSessionSend", () => {
 	});
 	beforeEach(() => {
 		vi.clearAllMocks();
+		getDefaultStore().set(pendingSessionSendAtom, null);
 		stagedSend.stage.mockReturnValue({
 			draftKey: "new:C:/workspace",
 			rawText: "hello",
@@ -105,6 +108,30 @@ describe("useNewSessionSend", () => {
 			selectedModel: null,
 			optimisticMessage: createConversationUserMessage({ id: "user-staged", text: "hello" }),
 		});
+	});
+
+	it("clears a superseded first send and returns its input to the original draft without dispatching", async () => {
+		const opened = deferred<void>();
+		const openSession = vi.fn(() => opened.promise);
+		const sendMessage = vi.fn();
+		const { result } = renderHook(() =>
+			useNewSessionSend({ cwd: "C:/workspace", executionMode: "sandbox", openSession, sendMessage }),
+		);
+		let sent: Promise<void> | undefined;
+		act(() => {
+			sent = result.current.send();
+		});
+		expect(getDefaultStore().get(pendingSessionSendAtom)?.messageId).toBe("user-staged");
+		await act(async () => {
+			opened.resolve(undefined);
+			await sent;
+		});
+		expect(getDefaultStore().get(pendingSessionSendAtom)).toBeNull();
+		expect(stagedSend.restore).toHaveBeenCalledWith(
+			expect.objectContaining({ draftKey: "new:C:/workspace", rawText: "hello" }),
+			expect.any(String),
+		);
+		expect(sendMessage).not.toHaveBeenCalled();
 	});
 
 	it("dispatches at prompt-ready before hydration finishes and suppresses duplicate submits", async () => {

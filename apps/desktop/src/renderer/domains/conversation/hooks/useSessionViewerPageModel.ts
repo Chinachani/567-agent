@@ -9,12 +9,14 @@ import {
 	inlineFilePreviewContextReadonlyAtom,
 	knowledgeProcessingCwdAtom,
 	pendingScrollToEntryAtom,
+	sessionSearchFocusAtom,
 } from "@shared/store/atoms";
 import { useParams } from "@tanstack/react-router";
 import { atom, useAtom, useAtomValue, useSetAtom } from "jotai";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { fullHistoryToChat } from "../services/chat-service";
+import { findSearchFocusMessage } from "../services/session-search-focus";
 
 /**
  * 判断 filePath 是否位于 dir 目录之下，分隔符无关（Windows 上 session path 用反斜杠、
@@ -50,6 +52,7 @@ interface ViewerSnapshot {
 	scope: ConversationFeedIdentity;
 	messages: ChatConversationItem[];
 	error: string | null;
+	loaded: boolean;
 }
 
 const EMPTY_MESSAGES: ChatConversationItem[] = [];
@@ -65,10 +68,19 @@ export function useSessionViewerPageModel(): SessionViewerPageModel {
 			scope: { runtimeId: null, sessionPath: path },
 			messages: EMPTY_MESSAGES,
 			error: null,
+			loaded: false,
 		};
 		return { initialSnapshot, snapshotAtom: atom(initialSnapshot) };
 	}, [path]);
 	const [snapshot, setSnapshot] = useAtom(snapshotAtom);
+	const [searchFocus, setSearchFocus] = useAtom(sessionSearchFocusAtom);
+	useEffect(() => {
+		if (searchFocus?.runtimeId !== null || searchFocus.sessionPath !== path) return;
+		if (snapshot.loaded && findSearchFocusMessage(snapshot.messages, searchFocus.entryId)) return;
+		if (snapshot.loaded || snapshot.error) {
+			setSearchFocus((current) => (current === searchFocus ? null : current));
+		}
+	}, [path, searchFocus, setSearchFocus, snapshot]);
 	const [pendingTarget, setPendingTarget] = useAtom(pendingScrollToEntryAtom);
 	const viewerTarget =
 		pendingTarget?.scope?.runtimeId === null && pendingTarget.scope.sessionPath === path ? pendingTarget : null;
@@ -121,10 +133,11 @@ export function useSessionViewerPageModel(): SessionViewerPageModel {
 			try {
 				const initial = await window.agent567.session.openViewer(path);
 				if (cancelled) return;
-				setSnapshot({ ...initialSnapshot, messages: fullHistoryToChat(initial.history) });
+				setSnapshot({ ...initialSnapshot, loaded: true, messages: fullHistoryToChat(initial.history) });
 
 				unsubscribe = await window.agent567.session.subscribeViewer(path, (snapshot) => {
-					if (!cancelled) setSnapshot({ ...initialSnapshot, messages: fullHistoryToChat(snapshot.history) });
+					if (!cancelled)
+						setSnapshot({ ...initialSnapshot, loaded: true, messages: fullHistoryToChat(snapshot.history) });
 				});
 				if (cancelled) unsubscribe?.();
 			} catch (err) {

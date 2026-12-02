@@ -40,7 +40,7 @@ import {
 	type SettingsPatch,
 } from "@567agent/runtime-core";
 import { sessionExtensionObservation } from "@567agent/runtime-core/session-extensions";
-import { isSessionPathInDirectory } from "@567agent/runtime-desktop";
+import { isSessionPathInDirectory, isUnavailableModel } from "@567agent/runtime-desktop";
 import { isMcpJsonValue, type McpJsonObject } from "@567agent/runtime-mcp";
 import { BrowserWindow, dialog, ipcMain, type OpenDialogOptions, type WebContents } from "electron";
 import type { DesktopMcpAppResourceRead, DesktopMcpAppToolCall } from "../../shared/mcp-app.js";
@@ -52,6 +52,7 @@ import { stopSessionBackgroundWork } from "../agent-runtime/stop-session-work.js
 import { agentTeamSessionService } from "../agent-teams/team-session-service.js";
 import { stopMonitoringRuntimeSession } from "../app-monitor/app-monitor-service.js";
 import { updateDesktopConfig } from "../config/desktop-config-store.js";
+import { BackgroundSessionEventBatch } from "../conversations/background-session-event-batch.js";
 import { onConversationListChanged } from "../conversations/conversation-list-events.js";
 import { assertOrdinaryConversationPath } from "../conversations/conversation-ownership-guard.js";
 import { getDesktopConversationService } from "../conversations/desktop-conversation-service.js";
@@ -82,6 +83,7 @@ import { isConversationSubCwd, readSessionCwdFromHeader, samePath } from "../con
 import { listRuntimeSessionProjects, listSessionHistory } from "../conversations/session-query-service.js";
 import { slimSessionEventForIpc } from "../conversations/slim-session-event-for-ipc.js";
 import { getDesktopUserQuestionBroker } from "../conversations/user-question-broker.js";
+import { visibleConversation } from "../conversations/visible-conversation.js";
 import { type DebugRequestData, writeDebugRequest } from "../debug-writer.js";
 import { getAppLogger } from "../logger.js";
 import { getDesktopMcpAppRegistry } from "../mcp/mcp-app-runtime.js";
@@ -1340,6 +1342,8 @@ export function registerSessionIpc(webContents: WebContents): () => void {
 		);
 		return {
 			...state,
+			// 没有模型时恢复的旧会话挂的是占位模型：不交给界面，免得模型选择器把它当成一个可选的模型显示。
+			model: isUnavailableModel(state.model) ? undefined : state.model,
 			scenario: productState.scenario,
 			...(productState.agentMode !== undefined ? { agentMode: productState.agentMode } : {}),
 		};
@@ -1777,6 +1781,14 @@ export function registerSessionIpc(webContents: WebContents): () => void {
 	ipcMain.handle(CHANNELS.SUBSCRIBE, async (_event, sessionId: unknown) => {
 		assertNonEmptyString(sessionId, "sessionId");
 		const subscriptionId = `${sessionId}:${randomUUID()}`;
+		const backgroundBatch = new BackgroundSessionEventBatch((event) => {
+			if (webContents.isDestroyed()) return;
+			try {
+				webContents.send(CHANNELS.EVENT, subscriptionId, event);
+			} catch (error) {
+				sessionLog.debug("session renderer no longer accepts events", { subscriptionId, error: String(error) });
+			}
+		});
 		const unsubscribe = runtime.subscribe(sessionId, (runtimeEvent: SessionEvent) => {
 			// Debug mode: intercept events for request history recording
 			try {
@@ -1823,9 +1835,13 @@ export function registerSessionIpc(webContents: WebContents): () => void {
 			// "Render frame was disposed before WebFrameMain could be accessed"。
 			// 此处提前 bail，避免把事件 buffer 灌进死掉的渲染端。
 			if (webContents.isDestroyed()) return;
-			webContents.send(CHANNELS.EVENT, subscriptionId, slimSessionEventForIpc(runtimeEvent));
+			const selected = visibleConversation.selectedRuntimeId;
+			backgroundBatch.push(slimSessionEventForIpc(runtimeEvent), selected !== null && selected !== sessionId);
 		});
-		subscriptionMap.set(subscriptionId, unsubscribe);
+		subscriptionMap.set(subscriptionId, () => {
+			backgroundBatch.dispose();
+			unsubscribe();
+		});
 		subscriptionSessions.set(subscriptionId, sessionId);
 
 		// 回放后台任务快照：注册表在主进程内存中跨 renderer 重载存活，但

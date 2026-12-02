@@ -50,7 +50,7 @@ export class RemotePairRoom extends DurableObject<Env> {
 					? "desktop"
 					: false
 				: await this.authorization.authorizeMobile(credentialHash);
-		if (!authorization) {
+		if (!authorization || (authorization === "bootstrap" && !resumeHash)) {
 			relayWarn("connection_rejected", {
 				roomTag,
 				role,
@@ -100,6 +100,7 @@ export class RemotePairRoom extends DurableObject<Env> {
 			// WebSocket message. Re-read the attachment after each frame so the
 			// synchronous hello transition is visible to the next frame.
 			attachment = readAttachment(socket);
+			if (attachment.superseded) return;
 			let frame: RemoteFrame;
 			try {
 				frame = parseRemoteFrame(line);
@@ -127,7 +128,7 @@ export class RemotePairRoom extends DurableObject<Env> {
 
 	async webSocketClose(socket: WebSocket): Promise<void> {
 		const attachment = readAttachment(socket);
-		if (!attachment.superseded) {
+		if (attachment.authenticated && !attachment.superseded) {
 			for (const peer of this.authenticatedSockets(opposite(attachment.role))) {
 				peer.close(1012, "Peer disconnected");
 			}
@@ -148,12 +149,18 @@ export class RemotePairRoom extends DurableObject<Env> {
 
 	async alarm(): Promise<void> {
 		const expiresAt = await this.ctx.storage.get<number>(EXPIRES_AT_KEY);
-		if (this.ctx.getWebSockets().length > 0 || (expiresAt !== undefined && expiresAt > Date.now())) {
+		const connected = this.ctx.getWebSockets().some((socket) => socket.readyState === WebSocket.OPEN);
+		if (connected || (expiresAt !== undefined && expiresAt > Date.now())) {
 			await this.refreshExpiry();
 			return;
 		}
-		await this.ctx.storage.deleteAll();
-		relayInfo("room_expired");
+		if (await this.authorization.hasPairedMobile()) {
+			await this.ctx.storage.delete(EXPIRES_AT_KEY);
+			relayInfo("paired_room_idle");
+		} else {
+			await this.ctx.storage.deleteAll();
+			relayInfo("room_expired");
+		}
 	}
 
 	private async acceptHello(
@@ -168,6 +175,7 @@ export class RemotePairRoom extends DurableObject<Env> {
 				return false;
 			}
 		}
+		if (readAttachment(socket).superseded || socket.readyState !== WebSocket.OPEN) return false;
 		this.finishHello(socket, attachment, hello);
 		return true;
 	}
@@ -243,7 +251,10 @@ export class RemotePairRoom extends DurableObject<Env> {
 	}
 
 	private authenticatedSockets(role: RelayRole): WebSocket[] {
-		return this.ctx.getWebSockets(role).filter((socket) => readAttachment(socket).authenticated);
+		return this.ctx.getWebSockets(role).filter((socket) => {
+			const attachment = readAttachment(socket);
+			return attachment.authenticated && !attachment.superseded && socket.readyState === WebSocket.OPEN;
+		});
 	}
 
 	private rejectSocket(socket: WebSocket, attachment: ConnectionAttachment, reason: string): void {

@@ -153,7 +153,7 @@ async function readCatalogCache(): Promise<ModelsDevCatalog | null> {
  * 快照是最后一道兜底:国内网络下 models.dev 常在 TLS 阶段被直接掐断(net::ERR_CONNECTION_CLOSED),
  * 新装用户既没缓存也拉不到,没有快照就只能对着 0 个模型干瞪眼。
  */
-async function getCachedCatalog(): Promise<ModelsDevCatalog | null> {
+export async function getCachedCatalog(): Promise<ModelsDevCatalog> {
 	catalogMemo ??= await readCatalogCache();
 	return catalogMemo ?? MODELS_DEV_SNAPSHOT;
 }

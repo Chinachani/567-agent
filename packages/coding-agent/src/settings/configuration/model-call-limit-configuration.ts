@@ -38,6 +38,6 @@ export const CODING_AGENT_MODEL_CALL_LIMIT_CONFIGURATION = Object.freeze({
 			return { enabled: input.enabled, maxCalls: input.maxCalls };
 		},
 	},
-	defaultValue: { enabled: true, maxCalls: 100 },
+	defaultValue: { enabled: false, maxCalls: 100 },
 	apply: "next-turn",
 } satisfies RuntimeConfigurationDefinition<CodingAgentModelCallLimitConfiguration>);

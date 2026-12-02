@@ -48,7 +48,7 @@ it("opens flat plugin entries, preserves old deep links and removes uninstalled 
 			<>
 				<SettingsSidebar model={model} />
 				<output data-testid="page">
-					{model.embeddedView ? `${model.embeddedView.pluginId}/${model.embeddedView.viewId}` : model.activeTab}
+					{model.embeddedAgentBridge ? "agent-bridge" : model.embeddedView ? `${model.embeddedView.pluginId}/${model.embeddedView.viewId}` : model.activeTab}
 				</output>
 			</>
 		);
@@ -74,6 +74,12 @@ it("opens flat plugin entries, preserves old deep links and removes uninstalled 
 	const browser = await screen.findByRole("button", { name: "浏览器操作" });
 	expect(screen.queryByRole("button", { name: "更多选项" })).toBeNull();
 	expect(screen.queryByRole("button", { name: "画布" })).toBeNull();
+	const control = screen.getByRole("button", { name: "外部会话桥接" });
+	await user.click(control);
+	await waitFor(() => expect(screen.getByTestId("page").textContent).toBe("agent-bridge"));
+	expect(router.state.location.pathname).toBe("/settings/extensions");
+	expect(router.state.location.search).toEqual({ view: "agent-bridge" });
+	expect(control.getAttribute("aria-current")).toBe("page");
 	await user.click(browser);
 	await waitFor(() => expect(screen.getByTestId("page").textContent).toBe("browser/console"));
 	expect(router.state.location.pathname).toBe("/settings/extensions");
@@ -93,5 +99,6 @@ it("opens flat plugin entries, preserves old deep links and removes uninstalled 
 		store.set(pluginWorkspaceViewsAtom, []);
 	});
 	expect(screen.queryByRole("button", { name: "浏览器操作" })).toBeNull();
+	expect(screen.getByRole("button", { name: "外部会话桥接" })).toBeTruthy();
 	expect(screen.queryByRole("button", { name: "更多选项" })).toBeNull();
 });

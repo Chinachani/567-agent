@@ -25,7 +25,20 @@
 	},
 	"scope": {
 		"discover": "Public",
-		"mine": "Personal"
+		"mine": "Personal",
+		"updates": "Updates"
+	},
+	"updates": {
+		"title": "Ability updates",
+		"description": "Check your sources for new versions, then choose which skills, MCP servers or plugins to update.",
+		"count": "{{count}} available",
+		"check": "Check for updates",
+		"checking": "Checking for updates…",
+		"incomplete": "Some sources could not be checked",
+		"updateAll": "Update all",
+		"updating": "Updating {{completed}} of {{total}}…",
+		"paused": "Paused for permission review",
+		"continue": "Continue updates"
 	},
 	"group": {
 		"connectors": "Connections",
@@ -50,7 +63,6 @@
 		"allTypes": "All types",
 		"category": "Filter abilities by category",
 		"allCategories": "All categories",
-		"installed": "Installed ({{count}})",
 		"review": "Filter by review status",
 		"allReviewStatuses": "All review statuses",
 		"unreviewed": "Not manually reviewed",
@@ -123,7 +135,9 @@
 		"noMatch": "No matching abilities",
 		"noMatchHint": "Try a different keyword",
 		"discover": "No public abilities yet",
-		"mine": "No personal abilities added yet",
+		"mine": "No installed abilities yet",
+		"updates": "No updates available",
+		"updatesHint": "Use Check for updates to get the latest version information from your sources.",
 		"hint": "Refresh later, or import one via \"Add ability\" above",
 		"filteredHint": "Nothing matches the current filters. Try clearing them"
 	},
@@ -136,7 +150,9 @@
 		"installSourceConflict": "The same ability identifier is installed from another source and will not be overwritten. Check the source on the details page.",
 		"membersUnavailable": "These members are unavailable and were not installed: {{names}}",
 		"partial": "Some abilities could not be loaded: {{error}}",
-		"openMarketplaceSyncFailed": "Open abilities could not be synced; the last usable snapshot was kept"
+		"operationFailed": "Operation failed: {{error}}",
+		"openMarketplaceSyncFailed": "Open abilities could not be synced; the last usable snapshot was kept",
+		"bulkUpdateFailed": "{{count}} updates could not be completed"
 	},
 	"message": {
 		"installed": "Installed {{name}}",
@@ -146,7 +162,8 @@
 		"uninstalledCount": "Removed {{count}} abilities",
 		"imported": "Imported {{name}}",
 		"updatedAndReloaded": "Updated and reloaded {{name}} {{version}}",
-		"reloaded": "Reloaded {{name}} {{version}}"
+		"reloaded": "Reloaded {{name}} {{version}}",
+		"bulkUpdated": "Updated {{count}} abilities"
 	},
 	"detail": {
 		"noContent": "No further description. Add it and use it straight from chat.",
@@ -286,7 +303,7 @@
 			"noDescription": "No description provided",
 			"installFirst": "Install and enable this MCP to view its tools.",
 			"enableFirst": "Enable this MCP to view its tools.",
-			"setupFirst": "Complete authorization or sign in to view tools."
+			"setupFirst": "Finish setting up this MCP to view its tools."
 		}
 	},
 	"bundle": {
@@ -607,9 +624,6 @@
 			"maintainer": "The category is maintained manually; this does not imply a security review."
 		},
 		"failed": "{{name}} MCP catalog is incomplete ({{loaded}} / {{total}}): {{reason}}. Loaded entries remain available; refresh resumes missing shards.",
-		"toastTitle": "MCP catalog loaded",
-		"toastLoaded": "Loaded {{loaded}} / {{total}} entries.",
-		"toastIncomplete": "Loaded {{loaded}} / {{total}} entries. Some entries are unavailable.",
 		"reason": {
 			"network": "Connection failed",
 			"timeout": "Request timed out",
@@ -647,7 +661,10 @@
 		"partial": "{{count}} found · Some ranges are incomplete",
 		"cancelled": "Search paused · {{count}} matches retained",
 		"progress": "Checked ranges covering {{scanned}} / {{total}} records",
-		"failed": "{{count}} shards incomplete · Retry available",
+		"loadingPage": "Loading page {{page}}",
+		"cancelledPage": "Page {{page}} loading cancelled. The current page is still shown.",
+		"failedPage": "Could not load page {{page}}. The current page is still shown.",
+		"retryPage": "Retry page {{page}}",
 		"page": "Page {{page}}",
 		"cancel": "Pause search",
 		"retry": "Retry incomplete ranges",
@@ -655,8 +672,6 @@
 		"next": "Next page",
 		"emptyPending": "Some ranges have not been searched. Wait or retry to continue.",
 		"emptyComplete": "No matches in this catalog.",
-		"indexed": "Paged catalog index updated: {{total}} records. Search loads data on demand.",
-		"frozen": "The compatibility catalog remains at {{version}}; this view uses the full v2 catalog.",
 		"values": {
 			"unknown": "Unknown",
 			"stdio": "Local process (stdio)",
@@ -686,15 +701,6 @@
 			"web-search": "Web and search",
 			"uncategorized": "Uncategorized"
 		},
-		"indexTitle": "MCP catalog index",
-		"indexIncomplete": "The index update is incomplete. The last usable catalog has been retained.",
 		"indexFailed": "The MCP catalog index for {{name}} could not be updated: {{reason}}. Cached content remains available; refresh to retry."
-	},
-	"spotlight": {
-		"title": "Explore the marketplace",
-		"detail": "View details",
-		"previous": "Previous capability",
-		"next": "Next capability",
-		"position": "{{current}} / {{total}}"
 	}
 }

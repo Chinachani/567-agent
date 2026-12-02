@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen } from "@testing-library/react";
+import type { PluginAgentToolRegistration } from "@vetta-org/plugin-sdk";
 import type { ComponentType } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 const boundary = vi.hoisted(() => ({ launcherLoaded: vi.fn(), panelLoaded: vi.fn() }));
@@ -7,6 +8,26 @@ vi.mock("@vetta-org/plugin-sdk", () => ({ definePlugin: (definition: unknown) =>
 vi.mock("../src/CanvasWorkspaceLauncher", () => {
 	boundary.launcherLoaded();
 	return { CanvasWorkspaceLauncher: () => <div>Canvas chooser ready</div> };
+});
+
+it("opens the canvas from a tool in the conversation that invoked it", async () => {
+	const openActivityTab = vi.fn();
+	const registerTool = vi.fn((_tool: PluginAgentToolRegistration<{ projectDir?: string }>) => {});
+	await Reflect.apply(plugin.activate!, undefined, [
+		{
+			ui: { registerWorkspaceView: vi.fn(), registerActivityTab: vi.fn(), openActivityTab },
+			agent: { registerTool },
+			conversation: { on: vi.fn(() => ({ dispose: vi.fn() })) },
+		},
+	]);
+	const tool = registerTool.mock.calls[0][0];
+	await expect(Reflect.apply(tool.handler, undefined, [
+		{
+			session: { id: "cowart-runtime", cwd: "/workspace" },
+			trigger: { input: { projectDir: "/workspace" } },
+		},
+	])).resolves.toMatchObject({ ok: true, projectDir: "/workspace" });
+	expect(openActivityTab).toHaveBeenCalledWith("canvas", { cwd: "/workspace", width: "max", sessionId: "cowart-runtime" });
 });
 vi.mock("../src/CanvasPanel", () => {
 	boundary.panelLoaded();

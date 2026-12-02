@@ -4,6 +4,7 @@ import type { ActionApprovalBroker } from "../app-actions/approval-broker.js";
 import type { PluginActionService } from "../plugins/plugin-action-service.js";
 import { registerAbilitiesIpc } from "./abilities.js";
 import { registerActionApprovalIpc } from "./action-approval.js";
+import { registerAgentBridgeIpc } from "./agent-bridge.js";
 import { registerAgentTeamsIpc } from "./agent-teams.js";
 import { registerAppIconIpc } from "./app-icon.js";
 import { registerAppMonitorIpc } from "./app-monitor.js";
@@ -49,6 +50,7 @@ import { registerWebhookIpc } from "./webhook.js";
 
 interface IpcTeardown {
 	teardownTerminal: () => void;
+	teardownAgentBridge: () => void;
 	teardownProjectClone: () => void;
 	teardownSsh: () => void;
 	teardownProjects: () => void;
@@ -105,6 +107,7 @@ export function registerAllIpc(
 ): IpcTeardown {
 	return {
 		teardownTerminal: registerTerminalIpc(webContents),
+		teardownAgentBridge: registerAgentBridgeIpc(webContents),
 		teardownProjects: registerProjectsIpc(webContents),
 		teardownSsh: registerSshIpc(webContents),
 		teardownProjectClone: registerProjectCloneIpc(webContents),
@@ -154,6 +157,7 @@ export function registerAllIpc(
 
 export function teardownAllIpc(teardown: IpcTeardown): void {
 	teardown.teardownTerminal();
+	teardown.teardownAgentBridge();
 	teardown.teardownProjectClone();
 	teardown.teardownSsh();
 	teardown.teardownProjects();

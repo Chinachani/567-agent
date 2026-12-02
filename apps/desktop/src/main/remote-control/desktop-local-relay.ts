@@ -37,7 +37,6 @@ interface PairRoom {
 	mobile?: WebSocket;
 	desktopHello?: RemoteHello;
 	mobileHello?: RemoteHello;
-	resumeSecret?: string;
 }
 
 interface DesktopRoom {
@@ -202,6 +201,10 @@ export class DesktopLocalRelay {
 		return `https://${this.getLanIp()}:${this.port}`;
 	}
 
+	getLoopbackUrl(): string {
+		return `https://localhost:${this.port}`;
+	}
+
 	isListening(): boolean {
 		return Boolean(this.server?.listening);
 	}
@@ -217,21 +220,18 @@ export class DesktopLocalRelay {
 			room = {};
 			this.pairRooms.set(pairingId, room);
 		}
-		if (role === "mobile" && resumeSecret && room.resumeSecret !== resumeSecret) {
-			room.resumeSecret = resumeSecret;
-			if (this.credentials) this.credentials = { ...this.credentials, resumeSecret };
-			this.credentials?.onResumeSecret?.(resumeSecret);
-		}
-
 		if (role === "desktop") {
 			room.desktop?.close(4001, "Replaced");
 			room.desktop = ws;
+			room.desktopHello = undefined;
 		} else {
 			room.mobile?.close(4001, "Replaced");
 			room.mobile = ws;
+			room.mobileHello = undefined;
 		}
 
 		ws.on("message", (data) => {
+			if (room[role] !== ws) return;
 			const str = data.toString("utf8");
 			for (const line of str.split("\n").filter(Boolean)) {
 				let frame: RemoteFrame;
@@ -257,6 +257,10 @@ export class DesktopLocalRelay {
 				}
 
 				if (frame.type === "hello") {
+					if (frame.role !== role || (role === "mobile" && !this.bindMobileResume(pairingId, resumeSecret))) {
+						ws.close(4002, "Invalid remote handshake");
+						return;
+					}
 					if (role === "desktop") room!.desktopHello = frame;
 					else room!.mobileHello = frame;
 					log.info("local relay hello received", {
@@ -287,6 +291,7 @@ export class DesktopLocalRelay {
 					continue;
 				}
 
+				if (frame.type === "hello_ack" || !(role === "desktop" ? room.desktopHello : room.mobileHello)) continue;
 				const peer = role === "desktop" ? room!.mobile : room!.desktop;
 				if (peer && peer.readyState === WebSocket.OPEN) {
 					peer.send(`${line}\n`);
@@ -316,6 +321,20 @@ export class DesktopLocalRelay {
 		});
 	}
 
+	private bindMobileResume(pairingId: string, resumeSecret: string | undefined): boolean {
+		const credentials = this.credentials;
+		if (!credentials || credentials.pairingId !== pairingId || !resumeSecret) return false;
+		if (credentials.resumeSecret) return credentials.resumeSecret === resumeSecret;
+		try {
+			credentials.onResumeSecret?.(resumeSecret);
+			this.credentials = { ...credentials, resumeSecret };
+			return true;
+		} catch {
+			log.warn("local relay could not save the mobile resume credential");
+			return false;
+		}
+	}
+
 	private authorizeConnection(match: RegExpExecArray, protocols: ReadonlySet<string>): string | undefined | false {
 		const credentials = this.credentials;
 		if (!credentials || match[1] !== credentials.pairingId) return false;
@@ -323,9 +342,15 @@ export class DesktopLocalRelay {
 		const pairing = protocolValue(protocols, "vetta.pairing.");
 		if (role === "desktop" || role === "host") return pairing === credentials.desktopSecret ? undefined : false;
 		if (role === "mobile") {
-			const resume = protocolValue(protocols, "vetta.resume.");
-			if (credentials.bootstrapSecret && pairing === credentials.bootstrapSecret && resume) return resume;
 			if (credentials.resumeSecret && pairing === credentials.resumeSecret) return credentials.resumeSecret;
+			const resume = protocolValue(protocols, "vetta.resume.");
+			if (
+				!credentials.resumeSecret &&
+				credentials.bootstrapSecret &&
+				pairing === credentials.bootstrapSecret &&
+				resume
+			)
+				return resume;
 			return false;
 		}
 		if (role === "viewer" && credentials.resumeSecret && pairing === credentials.resumeSecret) {

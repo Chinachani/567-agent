@@ -5,25 +5,24 @@
 import type { McpServerConfigData, OpenMarketplaceMcpRuntimeProgress, PluginPermission } from "@preload/api";
 import { i18n } from "@shared/i18n";
 import { abilityToMarketMcpServer, downloadAbility, type MarketAbility } from "@shared/lib/api";
+import { ipcErrorMessage } from "@shared/lib/ipc-error";
 import { authTokenAtom } from "@shared/store/atoms";
 import { showToast } from "@shared/store/toast-atoms";
 import { useAtomValue } from "jotai";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import type { McpSettingsModel } from "../../settings/components/useMcpSettingsModel";
+import { createMarketMcpPreset } from "../lib/build-ability-items";
 import { type InstallOutcome, installSelectedBundleMembers } from "../lib/install-bundle-members";
 import type {
 	AbilityItem,
 	AbilityOperation,
 	AbilityOperationProgress,
+	BulkUpdateState,
 	BundleAbility,
 	McpAbility,
 	PluginAbility,
 	PluginChangeSet,
 } from "../types";
-
-function errorMessage(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
-}
 
 /**
  * Reloading a plugin can tear down the renderer-side bridge while the IPC
@@ -36,7 +35,7 @@ export function isPluginLifecycleAbortError(error: unknown): boolean {
 	if (typeof error === "object" && error !== null && "name" in error) {
 		if ((error as { name?: unknown }).name === "AbortError") return true;
 	}
-	return errorMessage(error).toLowerCase().includes("operation was aborted");
+	return ipcErrorMessage(error).toLowerCase().includes("operation was aborted");
 }
 
 function changeSet<T extends string>(previous: readonly T[], next: readonly T[]): PluginChangeSet<T> {
@@ -59,6 +58,9 @@ export interface AbilityActions {
 	operationProgressById: ReadonlyMap<string, AbilityOperationProgress>;
 	error: string | null;
 	install: (item: AbilityItem) => void;
+	updateAll: (items: AbilityItem[]) => void;
+	resumeBulkUpdate: () => void;
+	bulkUpdate: BulkUpdateState | null;
 	installBundleMembers: (bundle: BundleAbility, members: AbilityItem[]) => void;
 	uninstall: (item: AbilityItem) => void;
 	toggle: (item: AbilityItem) => void;
@@ -107,6 +109,10 @@ export function useAbilityActions({
 	const [permissionPromptSlug, setPermissionPromptSlug] = useState<string | null>(null);
 	const [pendingPluginSetup, setPendingPluginSetup] = useState<PluginAbility | null>(null);
 	const [setupPromptId, setSetupPromptId] = useState<string | null>(null);
+	const [bulkUpdate, setBulkUpdate] = useState<BulkUpdateState | null>(null);
+	const bulkQueueRef = useRef<AbilityItem[]>([]);
+	const bulkNextIndexRef = useRef(0);
+	const bulkRunningRef = useRef(false);
 
 	const reloadPluginAndConfirm = useCallback(async (item: PluginAbility): Promise<void> => {
 		try {
@@ -125,13 +131,11 @@ export function useAbilityActions({
 	}, []);
 
 	const run = useCallback(
-		(
+		<T>(
 			id: string,
 			initialOperation: AbilityOperation,
-			operation: (
-				setOperation: (next: AbilityOperation, progress?: AbilityOperationProgress) => void,
-			) => Promise<void>,
-		): Promise<void> => {
+			operation: (setOperation: (next: AbilityOperation, progress?: AbilityOperationProgress) => void) => Promise<T>,
+		): Promise<T> => {
 			setOperationById((prev) => new Map(prev).set(id, initialOperation));
 			setOperationProgressById((prev) => {
 				const next = new Map(prev);
@@ -150,7 +154,7 @@ export function useAbilityActions({
 			};
 			const task = operation(setOperation)
 				.catch((err: unknown) => {
-					setError(errorMessage(err));
+					setError(ipcErrorMessage(err));
 					throw err;
 				})
 				.finally(async () => {
@@ -158,7 +162,7 @@ export function useAbilityActions({
 					try {
 						await refreshLocal();
 					} catch (err: unknown) {
-						setError(errorMessage(err));
+						setError(ipcErrorMessage(err));
 					}
 					setOperationById((prev) => {
 						const next = new Map(prev);
@@ -198,7 +202,7 @@ export function useAbilityActions({
 		[token],
 	);
 
-	const finishPluginInstall = useCallback(async (item: PluginAbility): Promise<void> => {
+	const finishPluginInstall = useCallback(async (item: PluginAbility): Promise<InstallOutcome> => {
 		if (item.installed) {
 			const installedPlugin = (await window.agent567.plugins.listAll?.())?.find((plugin) => plugin.id === item.slug);
 			if (installedPlugin) {
@@ -220,7 +224,7 @@ export function useAbilityActions({
 						setupMode: "update",
 					});
 					setPermissionPromptSlug(item.slug);
-					return;
+					return "needs-setup";
 				}
 			}
 		}
@@ -232,7 +236,7 @@ export function useAbilityActions({
 					version: item.version,
 				}),
 			});
-			return;
+			return "installed";
 		}
 		const installedPlugin = (await window.agent567.plugins.listAll?.())?.find((plugin) => plugin.id === item.slug);
 		if (installedPlugin) {
@@ -250,6 +254,7 @@ export function useAbilityActions({
 			});
 		}
 		setPermissionPromptSlug(item.slug);
+		return "needs-setup";
 	}, []);
 
 	const installPlugin = useCallback(
@@ -258,16 +263,14 @@ export function useAbilityActions({
 				if (!item.installed) setOperation?.("checkingSource");
 				await window.agent567.abilities.installOpenAbility("plugin", item.slug, item.origin.sourceId);
 				setOperation?.("installing");
-				await finishPluginInstall(item);
-				return "installed";
+				return finishPluginInstall(item);
 			}
 			const buffer = await downloadAbility("plugin", item.slug, token);
 			await window.agent567.plugins.installFromArchive(buffer, {
 				source: "remote",
 				expectedSha256: item.sha256,
 			});
-			await finishPluginInstall(item);
-			return "installed";
+			return finishPluginInstall(item);
 		},
 		[finishPluginInstall, token],
 	);
@@ -300,26 +303,28 @@ export function useAbilityActions({
 						runtimeName: item.serverName,
 					}
 				: undefined;
-			let preparedServer: McpServerConfigData | undefined;
-			if (market && item.origin?.kind === "github-marketplace") {
+			let preset = item.preset;
+			if (market && installOptions && item.origin?.kind === "github-marketplace") {
+				const origin = item.origin;
 				const unsubscribe =
 					window.agent567.abilities.onMcpRuntimeProgress?.((progress: OpenMarketplaceMcpRuntimeProgress) => {
-						if (progress.sourceId !== item.origin?.sourceId || progress.slug !== item.slug) return;
+						if (progress.sourceId !== origin.sourceId || progress.slug !== item.slug) return;
 						setOperation?.("installing", progress);
 					}) ?? (() => undefined);
 				try {
-					preparedServer = await window.agent567.abilities.prepareOpenMcpAbility(item.slug, item.origin.sourceId);
+					const prepared = await window.agent567.abilities.prepareOpenMcpAbility(item.slug, origin.sourceId);
+					preset = createMarketMcpPreset(market, item.serverName, prepared);
+					installOptions.abilityVersion = prepared.version;
+					installOptions.configVersion = prepared.configVersion;
+					installOptions.origin = { ...origin, marketplaceVersion: prepared.marketplaceVersion };
 				} finally {
 					unsubscribe();
 				}
 			}
-			if (item.preset) {
-				const result = await mcp.onAddBuiltinServer(
-					preparedServer ? { ...item.preset, config: preparedServer } : item.preset,
-					installOptions,
-				);
+			if (preset) {
+				const result = await mcp.onAddBuiltinServer(preset, installOptions);
 				// 装完就把「还要在对话里扫码/登录一次」摆到用户面前，否则只剩一个待配置角标。
-				if (result === "installed" && item.preset.postInstallSetup) setSetupPromptId(item.id);
+				if (result === "installed" && preset.postInstallSetup) setSetupPromptId(item.id);
 				return result;
 			}
 			if (market) {
@@ -328,7 +333,6 @@ export function useAbilityActions({
 					{
 						...server,
 						name: item.serverName,
-						...(preparedServer ? { config: preparedServer } : {}),
 					},
 					installOptions,
 				);
@@ -402,6 +406,77 @@ export function useAbilityActions({
 		},
 		[installOne, run],
 	);
+
+	const processBulkUpdate = useCallback(async (): Promise<void> => {
+		if (bulkRunningRef.current) return;
+		const queue = bulkQueueRef.current;
+		if (queue.length === 0) return;
+		bulkRunningRef.current = true;
+		let completed = bulkUpdate?.completed ?? 0;
+		let failed = bulkUpdate?.failed ?? 0;
+		try {
+			setBulkUpdate({ phase: "running", completed, total: queue.length, failed });
+			for (let index = bulkNextIndexRef.current; index < queue.length; index += 1) {
+				const item = queue[index];
+				if (!item) continue;
+				bulkNextIndexRef.current = index + 1;
+				setBulkUpdate({ phase: "running", completed, total: queue.length, currentId: item.id, failed });
+				try {
+					const outcome = await run(item.id, "updating", (setOperation) => installOne(item, setOperation));
+					if (outcome === "needs-setup") {
+						setBulkUpdate({
+							phase: "paused",
+							completed,
+							total: queue.length,
+							currentId: item.id,
+							pausedOn: item.id,
+							failed,
+						});
+						return;
+					}
+					if (outcome === "installed") completed += 1;
+				} catch {
+					failed += 1;
+				}
+				setBulkUpdate({ phase: "running", completed, total: queue.length, failed });
+			}
+			bulkQueueRef.current = [];
+			bulkNextIndexRef.current = 0;
+			setBulkUpdate(null);
+			if (failed > 0) {
+				setError(i18n.t("abilities:error.bulkUpdateFailed", { count: failed }));
+			} else {
+				showToast({ variant: "success", message: i18n.t("abilities:message.bulkUpdated", { count: completed }) });
+			}
+		} finally {
+			bulkRunningRef.current = false;
+		}
+	}, [bulkUpdate?.completed, bulkUpdate?.failed, installOne, run]);
+
+	const updateAll = useCallback(
+		(items: AbilityItem[]) => {
+			if (bulkRunningRef.current) return;
+			const queue = Array.from(
+				new Map(
+					items
+						.filter((item) => item.installed && item.needsUpdate && !item.readonly && item.type !== "bundle")
+						.map((item) => [item.id, item]),
+				).values(),
+			);
+			if (queue.length === 0) return;
+			bulkQueueRef.current = queue;
+			bulkNextIndexRef.current = 0;
+			setError(null);
+			setBulkUpdate({ phase: "running", completed: 0, total: queue.length, failed: 0 });
+			void processBulkUpdate();
+		},
+		[processBulkUpdate],
+	);
+
+	const resumeBulkUpdate = useCallback(() => {
+		if (bulkUpdate?.phase !== "paused") return;
+		void processBulkUpdate();
+	}, [bulkUpdate?.phase, processBulkUpdate]);
 
 	const uninstall = useCallback(
 		(item: AbilityItem) => {
@@ -518,7 +593,7 @@ export function useAbilityActions({
 			void file
 				.arrayBuffer()
 				.then((buffer) => window.agent567.skills.importCustom(buffer))
-				.catch((err: unknown) => setError(errorMessage(err)))
+				.catch((err: unknown) => setError(ipcErrorMessage(err)))
 				.finally(() => {
 					setImporting(false);
 					refresh();
@@ -537,7 +612,7 @@ export function useAbilityActions({
 				.then((plugin) => {
 					setPermissionPromptSlug(plugin.id);
 				})
-				.catch((err: unknown) => setError(errorMessage(err)))
+				.catch((err: unknown) => setError(ipcErrorMessage(err)))
 				.finally(() => {
 					setImporting(false);
 					refresh();
@@ -559,6 +634,9 @@ export function useAbilityActions({
 		operationProgressById,
 		error,
 		install,
+		updateAll,
+		resumeBulkUpdate,
+		bulkUpdate,
 		installBundleMembers,
 		uninstall,
 		toggle,

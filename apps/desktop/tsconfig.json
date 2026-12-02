@@ -95,6 +95,8 @@
 			"@567agent/runtime-telemetry": ["../../packages/runtime-telemetry/src/index.ts"],
 			"@567agent/runtime-telemetry/langfuse": ["../../packages/runtime-telemetry/src/langfuse.ts"],
 			"@567agent/runtime-telemetry/*": ["../../packages/runtime-telemetry/src/*"],
+			"@567agent/agent-bridge": ["../../packages/agent-bridge/src/index.ts"],
+			"@567agent/agent-bridge/node": ["../../packages/agent-bridge/src/node/index.ts"],
 			"@567agent/action-rpc": ["../../packages/action-rpc/src/index.ts"],
 			"@567agent/action-rpc/*": ["../../packages/action-rpc/src/*"],
 			"@567agent/remote-control": ["../../packages/remote-control/src/index.ts"],

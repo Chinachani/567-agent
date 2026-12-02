@@ -103,24 +103,33 @@ class DirectoryAgentTeamRepository implements AgentTeamFileRepository {
 	 * 清理排在对齐之后：被扩展接管的角色那时才盖上提供方的戳，据此才放得过它们。
 	 */
 	private async installPresets(document: AgentTeamDocument, index: AgentTeamStorageIndex): Promise<AgentTeamDocument> {
-		const reconciled = reconcilePluginAgentPresets({
-			document,
-			agents: agentBlueprintRegistry.listPluginAgents(),
-			teams: agentBlueprintRegistry.listPluginTeams(),
-			declarations: agentBlueprintRegistry.listPluginPresetDeclarations(),
-		});
-		const retired = index.hostPresetsRetired ? undefined : dropRetiredHostPresets(reconciled?.document ?? document);
-		if (!reconciled && !retired && index.hostPresetsRetired) return document;
-
-		this.storageIndex = { ...index, hostPresetsRetired: true };
-		const next = retired ?? reconciled?.document;
-		if (!next) {
-			// 只需要记下「清理过了」这一笔，文档本身没变。
-			await atomicWriteJSONAsync(join(this.root, INDEX_FILE), this.storageIndex);
+		let reconciled: ReturnType<typeof reconcilePluginAgentPresets>;
+		let retired: ReturnType<typeof dropRetiredHostPresets>;
+		let parsed: AgentTeamDocument | undefined;
+		try {
+			reconciled = reconcilePluginAgentPresets({
+				document,
+				agents: agentBlueprintRegistry.listPluginAgents(),
+				teams: agentBlueprintRegistry.listPluginTeams(),
+				declarations: agentBlueprintRegistry.listPluginPresetDeclarations(),
+			});
+			retired = index.hostPresetsRetired ? undefined : dropRetiredHostPresets(reconciled?.document ?? document);
+			const next = retired ?? reconciled?.document;
+			if (next) parsed = parseAgentTeamDocument(next, this.extensions);
+		} catch {
+			log.warn("agent preset reconciliation failed; keeping stored teams");
 			return document;
 		}
-		const parsed = parseAgentTeamDocument(next, this.extensions);
-		await this.write(parsed);
+
+		const retiredIndex = { ...index, hostPresetsRetired: true as const };
+		if (!parsed) {
+			if (index.hostPresetsRetired) return document;
+			// 只需要记下「清理过了」这一笔，文档本身没变。
+			await atomicWriteJSONAsync(join(this.root, INDEX_FILE), retiredIndex);
+			this.storageIndex = retiredIndex;
+			return document;
+		}
+		await this.writeDocument(parsed, retiredIndex);
 		log.info("agent presets installed", {
 			agents: reconciled?.installedAgentIds.length ?? 0,
 			teams: reconciled?.installedTeamIds.length ?? 0,
@@ -134,6 +143,10 @@ class DirectoryAgentTeamRepository implements AgentTeamFileRepository {
 	async write(document: AgentTeamDocument): Promise<void> {
 		await mkdir(this.root, { recursive: true });
 		const currentIndex = this.storageIndex ?? (await migrateAgentTeamStorage(this.root)).index;
+		await this.writeDocument(document, currentIndex);
+	}
+
+	private async writeDocument(document: AgentTeamDocument, currentIndex: AgentTeamStorageIndex): Promise<void> {
 		const agentDirectories: Record<string, string> = {};
 		for (const agent of document.agents) {
 			const directory = currentIndex.agents[agent.id] ?? createAgentTeamStorageKey(agent.name, agent.id);

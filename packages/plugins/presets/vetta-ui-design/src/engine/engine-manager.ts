@@ -16,6 +16,7 @@ import type {
 	PluginContext,
 } from "@vetta-org/plugin-sdk";
 import { resolveDesignDataRoot } from "../data-root";
+import { createServerHolds } from "./server-holds";
 import { designPackageJson, needsDependencyInstall, PACKAGE_FILE } from "../vetd/design-package";
 import { sanitizeDesignName } from "../vetd/scaffold";
 import { ENGINE_FILES, engineFilesHash } from "./engine-files";
@@ -110,7 +111,6 @@ const homeByMachine = new Map<string, string>();
 const migrationByMachine = new Map<string, Promise<void>>();
 const ensureByMachine = new Map<string, Promise<string>>();
 const servers = new Map<string, EngineServer>();
-const starts = new Map<string, { controller: AbortController; promise: Promise<EngineServer> }>();
 
 function engineBaseDir(home: string): string {
 	return `${home}/plugin-data/vetta-ui-design/design-engine`;
@@ -138,10 +138,11 @@ export async function engineRootDir(ctx: PluginContext, route = ""): Promise<str
 	const machine = machineOf(route);
 	let migration = migrationByMachine.get(machine);
 	if (!migration) {
-		migration = migrateLegacyEngine(ctx, undefined, home, route).catch((error: unknown) => {
-			migrationByMachine.delete(machine);
+		const pending = migrateLegacyEngine(ctx, undefined, home, route).catch((error: unknown) => {
+			if (migrationByMachine.get(machine) === pending) migrationByMachine.delete(machine);
 			throw error;
 		});
+		migration = pending;
 		migrationByMachine.set(machine, migration);
 	}
 	await migration;
@@ -370,7 +371,7 @@ export function ensureEngine(
 	};
 	const pending = run().catch((error: unknown) => {
 		// Failed attempts must not poison later retries.
-		ensureByMachine.delete(machine);
+		if (ensureByMachine.get(machine) === pending) ensureByMachine.delete(machine);
 		throw error;
 	});
 	ensureByMachine.set(machine, pending);
@@ -506,10 +507,10 @@ async function startDesignServerInner(
 				throw new Error(describeSpawnExit(exit));
 			}),
 		]);
+		assertActive();
 	} catch (error) {
 		const status = await handle.status().catch(() => null);
-		if (servers.get(designDir) === server) servers.delete(designDir);
-		await handle.stop();
+		if (servers.get(designDir) === server) await shutDownDesignServer(designDir);
 		const tail = status?.recentOutput.split("\n").filter(Boolean).slice(-5).join("\n") ?? "";
 		throw new Error(`${error instanceof Error ? error.message : String(error)}${tail ? `\n${tail}` : ""}`);
 	} finally {
@@ -519,31 +520,60 @@ async function startDesignServerInner(
 	return server;
 }
 
+/**
+ * 引擎的两类使用者：画布（startDesignServer / stopDesignServer）与无画布执行的工具
+ * （leaseDesignServer）。登记规则见 server-holds。
+ */
+export const LEASED_SERVER_IDLE_MS = 60_000;
+
+const holds = createServerHolds<EngineServer>({
+	shutDown: (designDir) => shutDownDesignServer(designDir),
+	idleMs: LEASED_SERVER_IDLE_MS,
+});
+
 export function startDesignServer(
 	ctx: PluginContext,
 	designDir: string,
 	onProgress: (progress: EngineProgress) => void,
 ): Promise<EngineServer> {
-	const pending = starts.get(designDir);
-	if (pending) return pending.promise;
-	const controller = new AbortController();
-	const attempt = { controller, promise: startDesignServerInner(ctx, designDir, onProgress, controller.signal) };
-	starts.set(designDir, attempt);
-	const clear = (): void => {
-		if (starts.get(designDir) === attempt) starts.delete(designDir);
-	};
-	void attempt.promise.then(clear, clear);
-	return attempt.promise;
+	return holds.holdForCanvas(designDir, (registerCancel) => {
+		const controller = new AbortController();
+		const signal = controller.signal;
+		registerCancel(() => controller.abort());
+		return startDesignServerInner(ctx, designDir, onProgress, signal);
+	});
+}
+
+export interface DesignServerLease {
+	readonly port: number;
+	/** 重复调用无副作用。最后一个使用者释放后，服务器闲置 {@link LEASED_SERVER_IDLE_MS} 再停。 */
+	release(): void;
+}
+
+/** 不挂画布地用一次引擎（后台会话的截图、导出）。用完必须 release。 */
+export async function leaseDesignServer(
+	ctx: PluginContext,
+	designDir: string,
+	onProgress: (progress: EngineProgress) => void = () => {},
+): Promise<DesignServerLease> {
+	const lease = await holds.lease(designDir, (registerCancel) => {
+		const controller = new AbortController();
+		registerCancel(() => controller.abort());
+		return startDesignServerInner(ctx, designDir, onProgress, controller.signal);
+	});
+	return { port: lease.server.port, release: lease.release };
 }
 
 export function getDesignServer(designDir: string): EngineServer | null {
 	return servers.get(designDir) ?? null;
 }
 
+/** 画布不再用这份设计。还有工具在租用时服务器留着，由最后一次 release 收尾。 */
 export async function stopDesignServer(designDir: string): Promise<void> {
-	const pending = starts.get(designDir);
-	starts.delete(designDir);
-	pending?.controller.abort();
+	await holds.releaseCanvas(designDir);
+}
+
+async function shutDownDesignServer(designDir: string): Promise<void> {
 	const server = servers.get(designDir);
 	if (!server) return;
 	servers.delete(designDir);
@@ -551,9 +581,11 @@ export async function stopDesignServer(designDir: string): Promise<void> {
 }
 
 export async function stopAllDesignServers(): Promise<void> {
-	await Promise.all(
-		[...new Set([...starts.keys(), ...servers.keys()])].map((designDir) => stopDesignServer(designDir)),
-	);
+	holds.clear();
+	homeByMachine.clear();
+	migrationByMachine.clear();
+	ensureByMachine.clear();
+	await Promise.all([...servers.keys()].map((designDir) => shutDownDesignServer(designDir)));
 }
 
 /** One-shot production build of a design (for export snapshots). */

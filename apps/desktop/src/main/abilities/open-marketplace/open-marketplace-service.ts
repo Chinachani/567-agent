@@ -8,10 +8,11 @@ import type {
 	OpenMarketplaceAbility,
 	OpenMarketplaceDetail,
 	OpenMarketplaceDiscoverySearch,
+	OpenMarketplaceMcpConnection,
 	OpenMarketplaceMcpRuntimeProgress,
+	OpenMarketplacePreparedMcp,
 	OpenMarketplaceSnapshot,
 } from "../../../preload/api-types/abilities.js";
-import type { McpServerConfigData } from "../../../preload/api-types/mcp.js";
 import type { McpDiscoveryQuery, McpDiscoveryReference } from "../../../shared/mcp-discovery.js";
 import type { AgentPresetPackage } from "../../agent-teams/plugin-agent-presets.js";
 import { getApplicationCacheService } from "../../cache/application-cache-service.js";
@@ -126,7 +127,7 @@ type PrepareMcpAbility = (
 	ability: Extract<MarketplaceManifest["abilities"][number], { type: "mcp" }>,
 	sourceId: string,
 	onProgress?: (progress: OpenMarketplaceMcpRuntimeProgress) => void,
-) => Promise<McpServerConfigData>;
+) => Promise<OpenMarketplaceMcpConnection>;
 /** 返回 undefined 表示该能力没有声明安装后步骤。 */
 type ReadMcpSetupStatus = (
 	snapshotRoot: string,
@@ -635,7 +636,7 @@ export class OpenMarketplaceService {
 	async prepareMcp(
 		slug: string,
 		onProgress?: (progress: OpenMarketplaceMcpRuntimeProgress) => void,
-	): Promise<McpServerConfigData> {
+	): Promise<OpenMarketplacePreparedMcp> {
 		await this.ensureSnapshotFresh();
 		const active = await this.readActiveMarketplace();
 		if (!active) throw new Error("No validated open marketplace snapshot is available");
@@ -647,9 +648,15 @@ export class OpenMarketplaceService {
 		const prepareMcp =
 			this.prepareMcpAbilityOverride ??
 			(await import("./open-marketplace-production.js")).prepareOpenMarketplaceMcpInDesktop;
-		return onProgress
+		const connection = await (onProgress
 			? prepareMcp(active.snapshotRoot, ability, this.sourceId, onProgress)
-			: prepareMcp(active.snapshotRoot, ability, this.sourceId);
+			: prepareMcp(active.snapshotRoot, ability, this.sourceId));
+		return {
+			...connection,
+			version: ability.version,
+			configVersion: ability.configVersion,
+			marketplaceVersion: active.manifest.marketplaceVersion,
+		};
 	}
 
 	/**

@@ -33,6 +33,7 @@ export interface CreateAgentRpcFixtureOptions {
 
 export interface StartAgentRpcOptions {
 	readonly enableHostBridge?: boolean;
+	readonly selectFixtureModel?: boolean;
 	readonly scenario?: "cli" | "im-claw";
 	readonly extraArgs?: readonly string[];
 	readonly env?: Readonly<Record<string, string>>;
@@ -147,10 +148,7 @@ export function startAgentRpc(
 				...(scenario ? ["--scenario", scenario] : []),
 				"--session-dir",
 				fixture.conversationDir,
-				"--provider",
-				"test",
-				"--model",
-				"test-model",
+				...(options.selectFixtureModel === false ? [] : ["--provider", "test", "--model", "test-model"]),
 				"--offline",
 				"--no-extensions",
 				"--no-skills",

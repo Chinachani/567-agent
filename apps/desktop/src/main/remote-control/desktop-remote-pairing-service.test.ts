@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { DesktopRemotePairingService } from "./desktop-remote-pairing-service.js";
 
 const mocks = vi.hoisted(() => ({
 	config: {} as Record<string, unknown>,
@@ -15,6 +16,9 @@ vi.mock("../config/desktop-config-store.js", () => ({
 	updateDesktopConfig: mocks.updateDesktopConfig,
 }));
 vi.mock("../credentials/desktop-credential-vault.js", () => ({ getDesktopCredentialVault: vi.fn() }));
+vi.mock("../conversations/session-draft-store.js", () => ({
+	getDesktopSessionDraftStore: () => ({ clearAppliedTransfers: vi.fn() }),
+}));
 vi.mock("./desktop-local-relay.js", () => ({ getDesktopLocalRelay: () => mocks.localRelay }));
 vi.mock("./desktop-local-relay-certificate.js", () => ({
 	createDesktopLocalRelayCertificate: mocks.createDesktopRemoteCertificate,
@@ -46,10 +50,10 @@ describe("DesktopRemotePairingService.restore", () => {
 	});
 
 	it("revoking the pairing while the system input dialog is open cannot revive input or its saved configuration", async () => {
-		const { DesktopRemotePairingService } = await import("./desktop-remote-pairing-service.js");
 		mocks.localRelay = {
 			getLanIp: () => "192.168.1.20",
 			getLanUrl: () => "https://192.168.1.20:18789",
+			getLoopbackUrl: () => "https://localhost:18789",
 			start: vi.fn(),
 			stop: vi.fn(),
 		};
@@ -85,7 +89,6 @@ describe("DesktopRemotePairingService.restore", () => {
 	});
 
 	it("reports undecryptable saved credentials without an unhandled rejection or deleting them", async () => {
-		const { DesktopRemotePairingService } = await import("./desktop-remote-pairing-service.js");
 		const vault = {
 			isAvailable: vi.fn(() => true),
 			get: vi.fn(() => {
@@ -112,10 +115,10 @@ describe("DesktopRemotePairingService.restore", () => {
 	});
 
 	it("connects to both cloud and certificate-pinned LAN relay routes", async () => {
-		const { DesktopRemotePairingService } = await import("./desktop-remote-pairing-service.js");
 		mocks.localRelay = {
 			getLanIp: () => "192.168.1.20",
 			getLanUrl: () => "https://192.168.1.20:18789",
+			getLoopbackUrl: () => "https://localhost:18789",
 			start: vi.fn(),
 			stop: vi.fn(),
 		};
@@ -147,7 +150,7 @@ describe("DesktopRemotePairingService.restore", () => {
 		const accessOptions = mocks.startDesktopRemoteAccess.mock.calls[0]?.[0];
 		expect(accessOptions.controlTargets).toHaveLength(2);
 		expect(accessOptions.controlTargets[0].target).toContain("wss://relay.example/v1/relay/");
-		expect(accessOptions.controlTargets[1].target).toContain("wss://192.168.1.20:18789/v1/relay/");
+		expect(accessOptions.controlTargets[1].target).toContain("wss://localhost:18789/v1/relay/");
 		expect(accessOptions.controlTargets[1].webSocketCaCertificate).toBe("local-cert");
 		const hostOptions = mocks.startDesktopRemoteDesktopHost.mock.calls[0]?.[0];
 		expect(hostOptions.signalingTargets).toHaveLength(2);
@@ -156,12 +159,15 @@ describe("DesktopRemotePairingService.restore", () => {
 	});
 
 	it("persists a newly created pairing so a new service can restore it", async () => {
-		const { DesktopRemotePairingService } = await import("./desktop-remote-pairing-service.js");
+		let lanIp = "192.168.1.20";
+		const start = vi.fn();
+		const stop = vi.fn();
 		mocks.localRelay = {
-			getLanIp: () => "192.168.1.20",
-			getLanUrl: () => "https://192.168.1.20:18789",
-			start: vi.fn(),
-			stop: vi.fn(),
+			getLanIp: () => lanIp,
+			getLanUrl: () => `https://${lanIp}:18789`,
+			getLoopbackUrl: () => "https://localhost:18789",
+			start,
+			stop,
 		};
 		mocks.createDesktopRemoteCertificate.mockResolvedValue({
 			certificate: "local-cert",
@@ -184,6 +190,26 @@ describe("DesktopRemotePairingService.restore", () => {
 		};
 		const creator = new DesktopRemotePairingService(options, vault);
 		const created = await creator.create();
+		const initialInvite = new URL(created.inviteUri!);
+		expect(initialInvite.searchParams.has("bootstrap")).toBe(true);
+		const desktopSecret = storedCredentials.get("desktop-secret");
+		const { onResumeSecret } = start.mock.calls[0][1];
+		onResumeSecret("phone-resume-secret");
+		lanIp = "192.168.1.38";
+		const stops = stop.mock.calls.length;
+		const refreshed = await creator.create();
+		const updateInvite = new URL(refreshed.inviteUri!);
+		expect(refreshed).toMatchObject({ pairingId: created.pairingId, inviteResumeOnly: true });
+		expect(updateInvite.searchParams.get("lan")).toBe("https://192.168.1.38:18789");
+		expect(updateInvite.searchParams.get("lanFingerprint")).toBe(initialInvite.searchParams.get("lanFingerprint"));
+		expect(updateInvite.searchParams.has("bootstrap")).toBe(false);
+		expect(updateInvite.searchParams.has("resume")).toBe(false);
+		expect(storedCredentials.get("desktop-secret")).toBe(desktopSecret);
+		expect(storedCredentials.get("mobile-resume-secret")).toBe("phone-resume-secret");
+		expect(stop).toHaveBeenCalledTimes(stops);
+		await expect(creator.create("https://another-relay.example")).rejects.toMatchObject({
+			code: "relay_change_requires_revoke",
+		});
 
 		expect(await mocks.readDesktopConfig()).toMatchObject({
 			remoteControl: {
@@ -197,5 +223,8 @@ describe("DesktopRemotePairingService.restore", () => {
 		const restored = new DesktopRemotePairingService(options, vault);
 		await restored.restore();
 		expect(restored.getState()).toMatchObject({ status: "ready", pairingId: created.pairingId });
+		expect(start.mock.lastCall?.[1]).toMatchObject({ resumeSecret: "phone-resume-secret" });
+		const restoredInvite = await restored.create();
+		expect(restoredInvite.inviteUri).toBe(refreshed.inviteUri);
 	});
 });

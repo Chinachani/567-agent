@@ -1,6 +1,7 @@
 import type { InstalledPlugin } from "@preload/api";
 import type { PluginOfficialApi } from "@vetta-org/plugin-sdk";
 import { createOfficialAgentApi } from "./plugin-official-agent";
+import { createOfficialAgentBridgeApi } from "./plugin-official-agent-bridge";
 import { createOfficialAppearanceApi } from "./plugin-official-appearance";
 import { createOfficialBatchTasksApi } from "./plugin-official-batch-tasks";
 import { createOfficialDialogApi } from "./plugin-official-dialog";
@@ -28,6 +29,7 @@ export function createPluginOfficialApi(plugin: InstalledPlugin, capabilitySessi
 	};
 
 	return {
+		agentBridge: createOfficialAgentBridgeApi(assertOfficial),
 		marketplace: {
 			search: async ({ query, type, limit }) => {
 				assertOfficial();

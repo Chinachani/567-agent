@@ -194,13 +194,16 @@ export const setActivityPanelTabDraggingAtom = atom(null, (get, set, dragging: b
  * Team 的工作空间 id 与 cwd 不同。插件写入前用本表把 cwd 翻成真正的工作空间键，
  * 表里没有时退回 cwd（既有普通对话记录因此原样可用）。
  */
-export const mountedActivityWorkspacesAtom = atom<readonly { readonly id: string; readonly cwd: string | null }[]>([]);
+export interface MountedActivityWorkspace {
+	readonly id: string;
+	readonly cwd: string | null;
+	readonly runtimeIds?: readonly string[];
+}
+
+export const mountedActivityWorkspacesAtom = atom<readonly MountedActivityWorkspace[]>([]);
 
 /** cwd → 已挂载工作空间键；没有对应面板时返回 cwd 本身。 */
-export function resolveActivityWorkspaceKey(
-	mounted: readonly { readonly id: string; readonly cwd: string | null }[],
-	cwd: string,
-): string {
+export function resolveActivityWorkspaceKey(mounted: readonly MountedActivityWorkspace[], cwd: string): string {
 	return mounted.find((workspace) => workspace.cwd === cwd)?.id ?? cwd;
 }
 

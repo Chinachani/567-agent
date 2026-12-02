@@ -83,8 +83,8 @@ export default definePlugin({
 					},
 				},
 			},
-			handler: async ({ trigger }) => {
-				ctx.ui.openActivityTab(TAB_ID, { width: "max" });
+			handler: async ({ session, trigger }) => {
+				ctx.ui.openActivityTab(TAB_ID, { width: "max", cwd: session.cwd, sessionId: session.id });
 				const projectDir = trigger.input?.projectDir?.trim() || null;
 				return {
 					ok: true,

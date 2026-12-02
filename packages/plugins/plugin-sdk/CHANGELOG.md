@@ -4,6 +4,8 @@ All notable changes to `@vetta-org/plugin-sdk` are documented in this file.
 
 ## [Unreleased]
 
+- 567 Agent Plugin API 2.11 支持按 `sessionId` 延迟打开活动标签和调整宽度，后台工具的请求在目标会话挂载后生效。`ui.isSessionInView(sessionId)` 可判断普通会话或团队成员是否正显示在视图里。
+- Plugin API 2.10 增加宿主托管的 `providers.agentBridge` 清单合同，供 Codex 与 DeepSeek Harness 外置插件注册到共享的跨 Agent 页面。插件只声明版本化适配器，协议进程、SSH 与会话权限仍由 Desktop 管理。
 - SDK 0.3.10 随 567 Agent 1.6 提供 Plugin API 2.9：顶栏动作、会话底部面板、受权终端入口、文件状态/图标主题、递归文件筛选和 ModelPicker。旧清单仍可加载，新权限需声明对应 API 版本。
 - 官方自动化 API 使用结构化时间和运行会话；保留旧 cron 输入转换，读取结果统一新版。新会话继承用户权限，已有会话不提权，历史 scene 不可重新执行。
 - 文件另存为须由用户确认路径，目录监听随插件释放；远程 action 仅在明确 opt-in 的 read 操作开放，写入及执行审批不绕过。

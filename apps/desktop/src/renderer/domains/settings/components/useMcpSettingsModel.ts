@@ -14,6 +14,7 @@ import {
 	type BuiltinMcpPreset,
 	buildBuiltinMcpServerConfig,
 	existingSecretValues,
+	hasRequiredMcpValues,
 	isBuiltinMcpServer,
 	matchBuiltinMcpPreset,
 	presetRequiresSecrets,
@@ -462,10 +463,14 @@ export function useMcpSettingsModel(options?: McpSettingsModelOptions): McpSetti
 	const confirmSecretsDialog = useCallback(
 		async (values: Record<string, string>) => {
 			if (!secretsDialogPreset) return;
+			if (!hasRequiredMcpValues(secretsDialogPreset, values)) {
+				setSecretsDialogError(t("mcpPresets.requiredConnectionParams"));
+				return;
+			}
 			await writeBuiltinPreset(secretsDialogPreset, values, pendingAbilityInstallRef.current);
 			pendingAbilityInstallRef.current = undefined;
 		},
-		[secretsDialogPreset, writeBuiltinPreset],
+		[secretsDialogPreset, t, writeBuiltinPreset],
 	);
 
 	const saveBuiltinParameters = useCallback(

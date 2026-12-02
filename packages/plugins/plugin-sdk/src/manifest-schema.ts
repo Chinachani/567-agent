@@ -143,9 +143,44 @@ export const PluginServiceProviderManifestSchema = Type.Object(
 	{ additionalProperties: false },
 );
 
+/** A host-owned external-agent adapter exposed by an installable plugin. */
+export const PluginAgentBridgeProviderManifestSchema = Type.Object(
+	{
+		id: Type.Union([
+			Type.Literal("codex"),
+			Type.Literal("dsh"),
+			Type.Literal("pi"),
+			Type.Literal("claude"),
+			Type.Literal("opencode"),
+			Type.Literal("antigravity"),
+		]),
+		adapter: Type.Union([
+			Type.Literal("codex-app-server-v1"),
+			Type.Literal("dsh-sdk-jsonrpc-v1"),
+			Type.Literal("pi-rpc-v1"),
+			Type.Literal("claude-stream-json-v1"),
+			Type.Literal("opencode-acp-v1"),
+			Type.Literal("antigravity-acp-v1"),
+		]),
+		label: Type.String({ pattern: NON_WHITESPACE_PATTERN }),
+		capabilities: Type.Array(
+			Type.Union([
+				Type.Literal("catalog"),
+				Type.Literal("groups"),
+				Type.Literal("resume"),
+				Type.Literal("prompt"),
+				Type.Literal("status"),
+			]),
+			{ minItems: 1, maxItems: 16 },
+		),
+	},
+	{ additionalProperties: false },
+);
+
 export const PluginProvidersManifestSchema = Type.Object(
 	{
 		cli: Type.Optional(Type.Array(PluginCliProviderManifestSchema, { minItems: 1, maxItems: 16 })),
+		agentBridge: Type.Optional(Type.Array(PluginAgentBridgeProviderManifestSchema, { minItems: 1, maxItems: 4 })),
 		services: Type.Optional(Type.Array(PluginServiceProviderManifestSchema, { minItems: 1, maxItems: 8 })),
 	},
 	{ additionalProperties: false },
@@ -455,6 +490,7 @@ export type PluginAgentTeamMemberManifest = Static<typeof PluginAgentTeamMemberM
 export type PluginSkillPresentation = Static<typeof PluginSkillPresentationSchema>;
 export type PluginSkillPresentationRule = Static<typeof PluginSkillPresentationRuleSchema>;
 export type PluginCliProviderManifest = Static<typeof PluginCliProviderManifestSchema>;
+export type PluginAgentBridgeProviderManifest = Static<typeof PluginAgentBridgeProviderManifestSchema>;
 export type PluginServiceArtifact = Static<typeof PluginServiceArtifactSchema>;
 export type PluginServicePlatform = Static<typeof PluginServicePlatformSchema>;
 export type PluginServiceProviderManifest = Static<typeof PluginServiceProviderManifestSchema>;

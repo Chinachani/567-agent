@@ -169,8 +169,7 @@ export function MessageListView({
 						<MessageFeed.Footer>
 							<div className="pb-16">{children}</div>
 						</MessageFeed.Footer>
-						{/* 悬浮在会话区域左缘，不占消息列宽度；窄于 52rem 时消息列铺满整个会话区，
-						    目录会压住气泡，直接整条隐藏。 */}
+						{/* 窄窗口只在会话左缘保留打开提问目录的按钮。 */}
 						{viewportPhase === "expanded" ? <MessageFeedLayout.LeftRail>
 							<MessageFeedLayout.RailContent>
 								<MessageTimeline

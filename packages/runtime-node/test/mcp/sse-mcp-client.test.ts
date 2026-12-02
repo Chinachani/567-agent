@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createMcpClient, HttpMcpClient, type McpHttpServerConfig } from "../../src/mcp/index.js";
 import { createMcpSdkTransport } from "../../src/mcp/transports/http/sdk-session-adapter.js";
 
@@ -16,6 +16,7 @@ const initializeParams = {
 /** 旧式 HTTP+SSE 服务器：GET /sse 开事件流，客户端把 JSON-RPC 请求 POST 到它下发的 /messages 端点。 */
 async function startLegacySseServer(options: { requireToken?: string } = {}) {
 	const transports = new Map<string, SSEServerTransport>();
+	const sessions = new Set<Server>();
 	const seenAuthorization: Array<string | undefined> = [];
 	const http: HttpServer = createServer((request, response) => {
 		void handle(request, response);
@@ -31,7 +32,10 @@ async function startLegacySseServer(options: { requireToken?: string } = {}) {
 			const transport = new SSEServerTransport("/messages", response);
 			transports.set(transport.sessionId, transport);
 			response.on("close", () => transports.delete(transport.sessionId));
-			const server = new Server({ name: "legacy-sse-server", version: "9.9.9" }, { capabilities: { tools: {} } });
+			const server = new Server(
+				{ name: "legacy-sse-server", version: "9.9.9" },
+				{ capabilities: { tools: { listChanged: true } } },
+			);
 			server.setRequestHandler(ListToolsRequestSchema, async () => ({
 				tools: [{ name: "echo", inputSchema: { type: "object", properties: { text: { type: "string" } } } }],
 			}));
@@ -39,6 +43,8 @@ async function startLegacySseServer(options: { requireToken?: string } = {}) {
 				content: [{ type: "text", text: `echo:${String(call.params.arguments?.text)}` }],
 			}));
 			await server.connect(transport);
+			sessions.add(server);
+			response.on("close", () => sessions.delete(server));
 			return;
 		}
 		if (request.method === "POST" && url.pathname === "/messages") {
@@ -57,6 +63,7 @@ async function startLegacySseServer(options: { requireToken?: string } = {}) {
 	return {
 		url: `http://127.0.0.1:${port}/sse`,
 		seenAuthorization,
+		notifyToolChange: () => Promise.all([...sessions].map((server) => server.sendToolListChanged())),
 		close: () =>
 			new Promise<void>((resolve) => {
 				for (const transport of transports.values()) void transport.close();
@@ -86,6 +93,17 @@ describe("SSE MCP client", () => {
 		expect(initialized.serverInfo.name).toBe("legacy-sse-server");
 		expect(tools.tools.map((tool) => tool.name)).toEqual(["echo"]);
 		expect(result.content).toEqual([{ type: "text", text: "echo:hi" }]);
+	});
+
+	it("receives a legacy tool list change over the real SDK SSE adapter", async () => {
+		const server = await startLegacySseServer();
+		cleanup.push(server.close);
+		const onToolListChanged = vi.fn();
+		const client = createMcpClient("legacy", { type: "sse", url: server.url }, { onToolListChanged });
+		cleanup.push(() => client.close());
+		await client.initialize(initializeParams);
+		await server.notifyToolChange();
+		await vi.waitFor(() => expect(onToolListChanged).toHaveBeenCalledOnce());
 	});
 
 	it("sends configured headers on both the event stream and the message posts", async () => {

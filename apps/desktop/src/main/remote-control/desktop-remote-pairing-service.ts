@@ -28,6 +28,12 @@ const CREDENTIAL_OWNER = "desktop";
 const CREDENTIAL_NAME = "desktop-secret";
 const LOCAL_RELAY_CERT_CREDENTIAL = "local-relay-tls";
 const MOBILE_RESUME_CREDENTIAL = "mobile-resume-secret";
+const MOBILE_BOOTSTRAP_CREDENTIAL = "mobile-bootstrap-secret";
+
+interface SavedMobileBootstrap {
+	readonly secret: string;
+	readonly claimed: boolean;
+}
 
 export interface DesktopRemotePairingServiceOptions {
 	readonly appRoot: string;
@@ -42,6 +48,7 @@ export interface DesktopRemotePairingState {
 	readonly relayBaseUrl?: string;
 	readonly pairingId?: string;
 	readonly inviteUri?: string;
+	readonly inviteResumeOnly?: boolean;
 	readonly autoShareScreen: boolean;
 	readonly inputEnabled: boolean;
 	readonly inputPermissionEnabled?: boolean;
@@ -66,6 +73,8 @@ export class DesktopRemotePairingService {
 	private certificateChangedForUpgrade = false;
 	private connectionState: RemoteConnectionState = "idle";
 	private inputRequest = 0;
+	private bootstrap: SavedMobileBootstrap | undefined;
+	private creating: Promise<DesktopRemotePairingState> | undefined;
 
 	constructor(
 		private readonly options: DesktopRemotePairingServiceOptions,
@@ -133,6 +142,9 @@ export class DesktopRemotePairingService {
 			const localRelay = getDesktopLocalRelay();
 			const lanIp = localRelay.getLanIp();
 			this.localRelayCertificate = await this.getLocalRelayCertificate(lanIp);
+			const resumeSecret = this.readMobileResumeSecret();
+			this.bootstrap = this.readMobileBootstrap();
+			if (resumeSecret) this.markBootstrapClaimed();
 			this.state = {
 				...this.state,
 				pairingWarnings: [
@@ -143,16 +155,17 @@ export class DesktopRemotePairingService {
 			await localRelay.start(this.localRelayCertificate, {
 				pairingId: remote.pairingId,
 				desktopSecret: secret,
-				resumeSecret: this.readMobileResumeSecret(),
-				onResumeSecret: (resumeSecret) => this.storeMobileResumeSecret(resumeSecret),
+				resumeSecret,
+				bootstrapSecret: this.bootstrap?.secret,
+				onResumeSecret: (resume) => this.storeMobileResumeSecret(resume),
 			});
-			const activeUrl = localRelay.getLanUrl();
+			const activeUrl = localRelay.getLoopbackUrl();
 			await this.startActive(
 				activeUrl,
 				remote.pairingId,
 				secret,
 				remote.inputEnabled === true,
-				undefined,
+				this.bootstrap?.secret,
 				this.localRelayCertificate,
 				relay,
 				remote.autoShareScreen === true,
@@ -188,10 +201,35 @@ export class DesktopRemotePairingService {
 	}
 
 	async create(relayBaseUrl?: string): Promise<DesktopRemotePairingState> {
-		const relay = normalizeRelayBaseUrl(relayBaseUrl ?? this.options.defaultRelayBaseUrl);
+		if (this.creating) return this.creating;
+		const task = this.createOrRefresh(relayBaseUrl);
+		this.creating = task;
+		try {
+			return await task;
+		} finally {
+			if (this.creating === task) this.creating = undefined;
+		}
+	}
+
+	private async createOrRefresh(relayBaseUrl?: string): Promise<DesktopRemotePairingState> {
+		const relay = normalizeRelayBaseUrl(relayBaseUrl ?? this.state.relayBaseUrl ?? this.options.defaultRelayBaseUrl);
 		if (!relay) throw new RemotePairingError("invalid_relay_url", "Invalid remote relay URL");
 		if (!this.vault.isAvailable())
 			throw new RemotePairingError("secure_storage_unavailable", "Secure credential storage is unavailable");
+		if (!this.state.pairingId) {
+			const saved = (await readDesktopConfig()).remoteControl;
+			if (saved?.pairingId && this.readDesktopSecret()) await this.restore();
+		}
+		if (this.state.pairingId) {
+			if (this.state.relayBaseUrl !== relay) {
+				throw new RemotePairingError(
+					"relay_change_requires_revoke",
+					"Revoke the existing pairing before changing relays",
+				);
+			}
+			if (!this.localRelayCertificate) throw new Error("Desktop pairing could not be restored");
+			return this.refreshInvite();
+		}
 		const localRelay = getDesktopLocalRelay();
 		const lanIp = localRelay.getLanIp();
 		this.certificateChangedForUpgrade = false;
@@ -207,6 +245,7 @@ export class DesktopRemotePairingService {
 			desktopSecret,
 			{ kind: "remote-desktop", consumer: "desktop" },
 		);
+		this.storeMobileBootstrap({ secret: bootstrapSecret, claimed: false });
 		// Keep the local relay identity stable across pairing resets. Mobile clients
 		// pin this certificate fingerprint; rotating it here strands saved pairings.
 		this.localRelayCertificate = certificate;
@@ -216,10 +255,18 @@ export class DesktopRemotePairingService {
 			bootstrapSecret,
 			onResumeSecret: (resumeSecret) => this.storeMobileResumeSecret(resumeSecret),
 		});
-		const lanUrl = localRelay.getLanUrl();
+		const loopbackUrl = localRelay.getLoopbackUrl();
 		await this.persistRemoteConfig({ relayBaseUrl: relay, pairingId, inputEnabled: false });
+		this.state = {
+			status: "ready",
+			relayBaseUrl: relay,
+			pairingId,
+			autoShareScreen: false,
+			inputEnabled: false,
+			inputSupported: false,
+		};
 		await this.startActive(
-			lanUrl,
+			loopbackUrl,
 			pairingId,
 			desktopSecret,
 			false,
@@ -229,12 +276,7 @@ export class DesktopRemotePairingService {
 			false,
 		);
 		this.state = {
-			status: "ready",
-			relayBaseUrl: relay,
-			pairingId,
-			inviteUri: buildInviteUri(relay, pairingId, bootstrapSecret, lanUrl, this.localRelayCertificate.fingerprint),
-			autoShareScreen: false,
-			inputEnabled: false,
+			...this.state,
 			inputSupported: this.host?.inputSupported === true,
 			inputPointerMode: this.host?.inputPointerMode,
 			inputSupportReason: this.host?.inputSupportReason,
@@ -244,6 +286,27 @@ export class DesktopRemotePairingService {
 			],
 		};
 		log.info("remote pairing created", { pairingId, host: hostname() });
+		return this.refreshInvite();
+	}
+
+	private refreshInvite(): DesktopRemotePairingState {
+		const { pairingId, relayBaseUrl } = this.state;
+		if (!pairingId || !relayBaseUrl || !this.localRelayCertificate) throw new Error("Desktop pairing is unavailable");
+		const bootstrap = this.bootstrap?.claimed === false ? this.bootstrap.secret : undefined;
+		this.state = {
+			...this.state,
+			status: this.connectionState === "online" ? "connected" : "ready",
+			error: undefined,
+			errorCode: undefined,
+			inviteResumeOnly: bootstrap === undefined,
+			inviteUri: buildInviteUri(
+				relayBaseUrl,
+				pairingId,
+				bootstrap,
+				getDesktopLocalRelay().getLanUrl(),
+				this.localRelayCertificate.fingerprint,
+			),
+		};
 		return this.getState();
 	}
 
@@ -326,6 +389,12 @@ export class DesktopRemotePairingService {
 		this.host = undefined;
 		this.connectionState = "idle";
 		this.vault.remove({ namespace: CREDENTIAL_NAMESPACE, ownerId: CREDENTIAL_OWNER, name: MOBILE_RESUME_CREDENTIAL });
+		this.vault.remove({
+			namespace: CREDENTIAL_NAMESPACE,
+			ownerId: CREDENTIAL_OWNER,
+			name: MOBILE_BOOTSTRAP_CREDENTIAL,
+		});
+		this.bootstrap = undefined;
 		if (clearCredential)
 			this.vault.remove({ namespace: CREDENTIAL_NAMESPACE, ownerId: CREDENTIAL_OWNER, name: CREDENTIAL_NAME });
 		await updateDesktopConfig((config) => (config.remoteControl ? { ...config, remoteControl: undefined } : config));
@@ -376,7 +445,9 @@ export class DesktopRemotePairingService {
 			pairingId,
 			controlTargets,
 			conversationCwd: this.options.conversationCwd,
-			onStateChange: (state) => this.handleConnectionState(state),
+			onStateChange: (state) => {
+				if (this.state.pairingId === pairingId) this.handleConnectionState(state);
+			},
 		});
 		this.host = await startDesktopRemoteDesktopHost({
 			signalingTargets,
@@ -424,7 +495,9 @@ export class DesktopRemotePairingService {
 	private handleConnectionState(state: RemoteConnectionState): void {
 		this.connectionState = state;
 		if (state === "online") {
+			this.markBootstrapClaimed();
 			this.state = { ...this.state, status: "connected", error: undefined, errorCode: undefined };
+			if (this.state.inviteUri) this.refreshInvite();
 			return;
 		}
 		if (state === "connecting" || state === "reconnecting" || state === "recovering") {
@@ -493,12 +566,47 @@ export class DesktopRemotePairingService {
 		return this.readCredential(MOBILE_RESUME_CREDENTIAL);
 	}
 
+	private readMobileBootstrap(): SavedMobileBootstrap | undefined {
+		const saved = this.readCredential(MOBILE_BOOTSTRAP_CREDENTIAL);
+		if (!saved) return undefined;
+		const value = JSON.parse(saved) as Partial<SavedMobileBootstrap> | null;
+		if (
+			typeof value?.claimed !== "boolean" ||
+			typeof value.secret !== "string" ||
+			!/^[A-Za-z0-9_-]{32,256}$/.test(value.secret)
+		) {
+			throw new RemotePairingError("credentials_unreadable", "Saved mobile bootstrap credential is malformed");
+		}
+		return { secret: value.secret, claimed: value.claimed };
+	}
+
+	private storeMobileBootstrap(bootstrap: SavedMobileBootstrap): void {
+		this.vault.put(
+			{ namespace: CREDENTIAL_NAMESPACE, ownerId: CREDENTIAL_OWNER, name: MOBILE_BOOTSTRAP_CREDENTIAL },
+			JSON.stringify(bootstrap),
+			{ kind: "remote-mobile-bootstrap", consumer: "desktop" },
+		);
+		this.bootstrap = bootstrap;
+	}
+
+	private markBootstrapClaimed(): void {
+		if (!this.bootstrap || this.bootstrap.claimed) return;
+		const claimed = { ...this.bootstrap, claimed: true };
+		this.bootstrap = claimed;
+		try {
+			this.storeMobileBootstrap(claimed);
+		} catch {
+			log.warn("Could not save claimed status for the mobile bootstrap");
+		}
+	}
+
 	private storeMobileResumeSecret(secret: string): void {
 		this.vault.put(
 			{ namespace: CREDENTIAL_NAMESPACE, ownerId: CREDENTIAL_OWNER, name: MOBILE_RESUME_CREDENTIAL },
 			secret,
 			{ kind: "remote-mobile-resume", consumer: "desktop-local-relay" },
 		);
+		this.markBootstrapClaimed();
 	}
 }
 
@@ -524,7 +632,7 @@ function toWebSocketBaseUrl(value: string): string {
 function buildInviteUri(
 	relay: string,
 	pairingId: string,
-	bootstrap: string,
+	bootstrap?: string,
 	lanUrl?: string,
 	lanFingerprint?: string,
 ): string {
@@ -532,7 +640,7 @@ function buildInviteUri(
 	const params = new URLSearchParams({
 		relay: webRelay,
 		pairingId,
-		bootstrap,
+		...(bootstrap ? { bootstrap } : {}),
 		...(lanUrl ? { lan: lanUrl } : {}),
 		...(lanFingerprint ? { lanFingerprint } : {}),
 	});

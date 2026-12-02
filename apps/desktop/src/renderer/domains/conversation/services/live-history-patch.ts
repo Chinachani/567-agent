@@ -91,12 +91,17 @@ export function patchLiveMessagesWithCanonical(
 
 		if (canonicalItem.kind !== "agent") return null;
 		const entryId = canonicalItem.entryId ?? liveItem.entryId;
+		const additionalEntryIds = canonicalItem.additionalEntryIds;
+		const sameAdditionalEntries =
+			liveItem.additionalEntryIds?.length === additionalEntryIds?.length &&
+			(additionalEntryIds?.every((id, index) => id === liveItem.additionalEntryIds?.[index]) ?? true);
 		const startedAt = liveItem.startedAt ?? canonicalItem.startedAt;
 		const endedAt = liveItem.endedAt ?? canonicalItem.endedAt;
 		const durationSeconds = liveItem.durationSeconds ?? canonicalItem.durationSeconds;
 		const usages = liveItem.usages ?? canonicalItem.usages;
 		if (
 			liveItem.entryId === entryId &&
+			sameAdditionalEntries &&
 			liveItem.startedAt === startedAt &&
 			liveItem.endedAt === endedAt &&
 			liveItem.durationSeconds === durationSeconds &&
@@ -109,6 +114,7 @@ export function patchLiveMessagesWithCanonical(
 			withStableRenderKey({
 				...liveItem,
 				entryId,
+				additionalEntryIds,
 				startedAt,
 				endedAt,
 				durationSeconds,

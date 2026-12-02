@@ -56,6 +56,7 @@ export function SessionMessageList(props: MessageListProps & { onSend?: (overrid
 					<SessionSelection>
 						<MessageList
 							{...props}
+							searchFocusRuntimeId={session?.runtimeId}
 							initialTargetKey={target?.entryId}
 							onInitialTargetHandled={clearPendingTarget}
 						>

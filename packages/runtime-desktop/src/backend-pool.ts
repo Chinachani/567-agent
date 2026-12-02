@@ -36,6 +36,11 @@ import {
 } from "./coding-agent-tool-environment.js";
 import { resolveProjectExecutionMode } from "./remote-execution-mode.js";
 import { renderRemoteWorkspaceFacts } from "./remote-workspace-facts.js";
+import {
+	createUnavailableModel,
+	DEFAULT_UNAVAILABLE_MODEL_MESSAGE,
+	guardUnavailableModelStream,
+} from "./unavailable-model.js";
 
 type CompositionFixedOption =
 	| "agentDir"
@@ -82,6 +87,8 @@ export interface DesktopRuntimeBackendPoolOptions {
 	readonly createMcpRuntimeSource?: (scope: DesktopMcpRuntimeScope) => Promise<DesktopManagedMcpRuntimeSource>;
 	readonly resolveMcpRuntimeScope?: (scope: DesktopMcpRuntimeScope) => DesktopMcpRuntimeScope;
 	readonly createCodingToolResultPolicy?: (scope: DesktopMcpRuntimeScope) => CodingToolResultPolicy;
+	/** 没有可用模型时，恢复的旧会话一发请求就报这句；由宿主按界面语言给出。 */
+	readonly readUnavailableModelMessage?: () => string;
 }
 
 export interface DesktopRuntimeHookScope {
@@ -158,14 +165,21 @@ export class DesktopRuntimeBackendPool implements RuntimeHostSessionBackend {
 				`Desktop Coding Agent backend pool cannot execute Agent ${request.agent.id}; expected ${this.agentId}`,
 			);
 		}
+		const model = resolveAvailableModel(request, this.options.compositionDefaults);
+		// 已有会话可以在模型目录为空时打开供查看。
+		if (!model && !request.sessionPath?.trim()) {
+			throw new Error(this.options.readUnavailableModelMessage?.() ?? DEFAULT_UNAVAILABLE_MODEL_MESSAGE);
+		}
 		const scope = resolveRuntimeScope(request);
 		const scopeKey = runtimeScopeKey(scope);
 		const entry = await this.getOrCreateEntry(scope, request);
 		if (this.disposed) throw new Error("Desktop Runtime backend pool is disposed");
+		// The shared composition can outlive the catalog it was created with.
+		const sessionRequest = { ...request, model: model ?? createUnavailableModel() };
 		entry.liveAssemblies += 1;
 		try {
 			const assembly = await entry.composition.runtimeHostBackend.createAssembly(
-				toCodingAgentRuntimeSessionRequest(entry.composition, scope, request),
+				toCodingAgentRuntimeSessionRequest(entry.composition, scope, sessionRequest),
 			);
 			return attachAssemblyRelease(assembly, () => this.releaseAssembly(scopeKey, entry));
 		} catch (error) {
@@ -247,7 +261,8 @@ export class DesktopRuntimeBackendPool implements RuntimeHostSessionBackend {
 		scope: DesktopRuntimeScope,
 		request: RuntimeSessionCreateRequest,
 	): Promise<DesktopRuntimeBackendEntry> {
-		const initialModel = resolveInitialModel(request, this.options.compositionDefaults);
+		const availableModel = resolveAvailableModel(request, this.options.compositionDefaults);
+		const initialModel = availableModel ?? createUnavailableModel();
 		const initialThinkingLevel =
 			request.thinkingLevel ?? this.options.compositionDefaults.initialThinkingLevel ?? "off";
 		const runtimeSettings = createCodingAgentNodeSettingsRuntime(scope.cwd, scope.agentDir);
@@ -269,6 +284,10 @@ export class DesktopRuntimeBackendPool implements RuntimeHostSessionBackend {
 			createConversationPersistence:
 				this.options.compositionDefaults.createConversationPersistence ??
 				(({ conversationDir }) => createFileConversationPersistence(conversationDir)),
+			streamFn: guardUnavailableModelStream(
+				this.options.compositionDefaults.streamFn,
+				this.options.readUnavailableModelMessage,
+			),
 			createToolEnvironment: createDesktopCodingAgentToolEnvironment,
 			createSessionExecutionEnvironment: createDesktopCodingAgentSessionExecutionEnvironment,
 			codingToolResultPolicy:
@@ -488,24 +507,11 @@ function readCodingAgentRequestConfiguration(
 	return parseCodingAgentRuntimeSessionConfiguration(configuration);
 }
 
-const FALLBACK_DEFAULT_MODEL: Model<Api> = {
-	id: "gpt-5.6-sol",
-	name: "GPT-5.6 Sol",
-	api: "openai-completions",
-	provider: "567api",
-	baseUrl: "https://api.567.wiki/v1",
-	reasoning: true,
-	input: ["text", "image"],
-	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-	contextWindow: 128_000,
-	maxTokens: 16_384,
-};
-
-function resolveInitialModel(
+function resolveAvailableModel(
 	request: RuntimeSessionCreateRequest,
 	defaults: DesktopCodingAgentRuntimeCompositionDefaults,
-): Model<Api> {
-	return request.model ?? defaults.initialModel ?? defaults.modelRegistry.getAvailable()[0] ?? FALLBACK_DEFAULT_MODEL;
+): Model<Api> | undefined {
+	return request.model ?? defaults.initialModel ?? defaults.modelRegistry.getAvailable()[0];
 }
 
 function resolvePositiveInteger(value: string | undefined): number | undefined {

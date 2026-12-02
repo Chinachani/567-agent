@@ -10,6 +10,7 @@ import {
 	RouterProvider,
 } from "@tanstack/react-router";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import i18n from "i18next";
 import { createStore, Provider } from "jotai";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -135,5 +136,40 @@ describe("SettingsPage browser integration", () => {
 		expect(router.state.location.search).toEqual({ section: "general-browser-connection" });
 		expect(await screen.findByRole("heading", { level: 2, name: "连接当前浏览器" })).toBeTruthy();
 		expect(screen.queryByRole("heading", { level: 1, name: "浏览器操作" })).toBeNull();
+	});
+
+	it("opens session details and returns to the list within the existing External Session Bridge settings entry", async () => {
+		const store = createStore();
+		store.set(pluginWorkspaceViewsAtom, []);
+		Object.assign(window.agent567, {
+			agentBridge: {
+				sources: vi.fn(async () => ({
+					clients: [{ id: "codex", label: "Codex" }],
+					hosts: [],
+					projects: [{ path: "/local", hostId: null }],
+				})),
+				catalog: vi.fn(async () => ({
+					sessions: [{ selectionId: "selection-a", displayId: "thread-a", title: "项目交接" }],
+				})),
+				saved: vi.fn(async () => []),
+				status: vi.fn(async () => null),
+			},
+		});
+
+		const user = userEvent.setup();
+		const { router, loaded } = renderSettingsAt("/settings/extensions?view=agent-bridge", store);
+		await loaded;
+
+		expect(await screen.findByRole("heading", { level: 1, name: "外部会话桥接" })).toBeTruthy();
+		await screen.findByRole("option", { name: "/local" });
+		await user.selectOptions(screen.getByRole("combobox", { name: "项目" }), "/local");
+		await user.click(await screen.findByRole("button", { name: /项目交接/ }));
+		expect(screen.getByRole("heading", { level: 1, name: "项目交接" })).toBeTruthy();
+		expect(screen.queryByRole("region", { name: "会话" })).toBeNull();
+		await user.click(screen.getByRole("button", { name: "返回会话列表" }));
+		expect(screen.getByRole("button", { name: /项目交接/ })).toBeTruthy();
+		expect(screen.queryByRole("region", { name: "会话投递" })).toBeNull();
+		expect(router.state.location.pathname).toBe("/settings/extensions");
+		expect(router.state.location.search).toEqual({ view: "agent-bridge" });
 	});
 });

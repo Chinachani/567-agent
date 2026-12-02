@@ -1,4 +1,4 @@
-import type { SidebarProps } from "../domains/project/components/sidebar/types";
+import type { openSessionFnRef } from "@shared/store/atoms";
 
 export interface RootLayoutActions {
 	closeOverlay: () => void;
@@ -11,7 +11,7 @@ export interface RootLayoutModel {
 	actions: RootLayoutActions;
 	settingsMode: boolean;
 	narrow: boolean;
-	onOpenSession: SidebarProps["onOpenSession"];
+	onOpenSession: NonNullable<typeof openSessionFnRef.current>;
 	overlayOpen: boolean;
 	routePending: boolean;
 	sidebarCollapsed: boolean;

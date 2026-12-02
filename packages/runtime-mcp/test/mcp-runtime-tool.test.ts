@@ -179,6 +179,68 @@ describe("MCP Runtime Tool result policy", () => {
 		});
 	});
 
+	it("makes structured-only MCP results readable through both model tool policies", async () => {
+		const result: McpToolCallResult = {
+			content: [{ type: "resource_link", uri: "https://example.test/report", name: "report" }],
+			structuredContent: { count: 0, complete: false },
+			_meta: { dashboard: "private app state" },
+		};
+		const store = new RecordingArtifactStore();
+		const projected = {
+			content: [
+				{ type: "text", text: "Resource link: report (https://example.test/report)" },
+				{ type: "text", text: '{"count":0,"complete":false}' },
+			],
+			details: result,
+		};
+		await expect(execute(result, store, 1_000)).resolves.toEqual(projected);
+		await expect(executeMcpToolCall(createClient(result), TOOL, {})).resolves.toEqual(projected);
+		expect(store.requests).toEqual([]);
+	});
+
+	it("stores large structured results without exposing MCP App metadata through the model's file reference", async () => {
+		const result: McpToolCallResult = {
+			content: [{ type: "text", text: " ", _meta: { dashboard: "private block state" } }],
+			structuredContent: { value: `开头${"中".repeat(100)}结尾` },
+			_meta: { dashboard: "private app state" },
+		};
+		const store = new RecordingArtifactStore();
+		const projected = await execute(result, store, 100);
+		const text = projected.content[0]?.type === "text" ? projected.content[0].text : "";
+		expect(text).toContain("开头");
+		expect(text).toContain("结尾");
+		expect(text).toContain("artifact://mcp-result/1");
+		expect(text).not.toContain("�");
+		expect(JSON.parse(store.requests[0]?.data ?? "")).toEqual({
+			content: [{ type: "text", text: " " }],
+			structuredContent: result.structuredContent,
+		});
+		expect(projected.details).toMatchObject({ offloaded: true, textTruncated: true });
+	});
+
+	it("keeps a bounded UTF-8 preview and the original details when structured result storage fails", async () => {
+		const result: McpToolCallResult = { content: [], structuredContent: { value: "中".repeat(100) } };
+		const projected = await execute(result, new RecordingArtifactStore(true), 80);
+		const text = projected.content[0]?.type === "text" ? projected.content[0].text : "";
+		expect(text).toContain("中");
+		expect(text).toContain("truncated");
+		expect(text).not.toContain("�");
+		expect(new TextEncoder().encode(text).length).toBeLessThanOrEqual(80);
+		expect(projected.details).toEqual(result);
+	});
+
+	it("bounds persisted tool details when only the App metadata exceeds the inline limit", async () => {
+		const store = new RecordingArtifactStore();
+		const result: McpToolCallResult = {
+			content: [],
+			structuredContent: false,
+			_meta: { dashboard: "x".repeat(500) },
+		};
+		const projected = await execute(result, store, 100);
+		expect(projected.details).toMatchObject({ offloaded: true });
+		expect(JSON.parse(store.requests[0]?.data ?? "")).toEqual({ content: [], structuredContent: false });
+	});
+
 	it("uses an explicit preserve policy for the compatible direct execution entry", async () => {
 		const result: McpToolCallResult = { content: [{ type: "text", text: "direct result" }] };
 

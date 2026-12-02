@@ -4,14 +4,18 @@
 			"id": "open-vetta",
 			"repository": "openvetta/open-vetta",
 			"ref": "main",
-			"pinned": "3a0c1477e1b95aba90761cd3e7388027c560dd2a",
+			"pinned": "8c8c39a55c709fd43ab72c367ce070fdc5d35634",
 			"purpose": "OpenVetta compatibility upstream",
 			"highValuePaths": [
 				"packages/ai/src/",
 				"packages/runtime-core/",
+				"packages/runtime-mcp/",
+				"packages/runtime-node/src/mcp/",
 				"packages/coding-agent/",
+				"packages/plugins/",
 				"apps/desktop/src/",
-				"apps/cli-host/src/"
+				"apps/cli-host/src/",
+				"apps/im-gateway/"
 			]
 		},
 		{
@@ -40,6 +44,31 @@
 				"scripts/architecture/",
 				"apps/zcode-cli/tools/provider-regression/",
 				"apps/zcode-cli/tools/prompt-trajectory/"
+			]
+		},
+		{
+			"id": "kettu",
+			"repository": "KettuAI/Kettu",
+			"ref": "main",
+			"pinned": "daffe16cf3e4e81280c708ec1a1e2c7722f9034d",
+			"purpose": "External agent protocols, session catalogs, and delivery recovery audit upstream",
+			"highValuePaths": ["src/agent-host/", "src/main/", "src/terminal-host/", "src/shared/", "docs/"]
+		},
+		{
+			"id": "magpie",
+			"repository": "yetone/magpie",
+			"ref": "main",
+			"pinned": "0d898421d44e556b4162046aae2bfd199f90055d",
+			"purpose": "Local agent session discovery, message details, and usage pricing audit upstream",
+			"highValuePaths": [
+				"internal/sessions/",
+				"internal/agent/opencode_discover.go",
+				"internal/gui/assets/plugins/sessions/",
+				"internal/gui/assets/plugins/usage/",
+				"internal/catalog/",
+				"internal/usage/",
+				"docs/reference.md",
+				"docs/session-relocation.md"
 			]
 		}
 	]

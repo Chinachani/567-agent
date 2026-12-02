@@ -349,6 +349,10 @@ export function presetRequiresSecrets(preset: BuiltinMcpPreset): boolean {
 	return preset.secrets?.some((field) => field.required) ?? false;
 }
 
+export function hasRequiredMcpValues(preset: BuiltinMcpPreset, values: Record<string, string>): boolean {
+	return preset.secrets?.every((field) => !field.required || Boolean(values[field.envKey]?.trim())) ?? true;
+}
+
 /**
  * 添加后首次使用走浏览器登录，无需先填 Key。
  * （有 setup 说明、且没有必填密钥）

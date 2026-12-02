@@ -174,6 +174,7 @@ export class DesktopRemoteConnector {
 		private readonly connection: RemoteConnection,
 		private readonly operations: DesktopRemoteOperations,
 		private readonly promptRecovery = new RemotePromptRecovery(),
+		private readonly pairingId?: string,
 	) {}
 
 	private deviceStatusTimer?: ReturnType<typeof setInterval>;
@@ -661,46 +662,71 @@ export class DesktopRemoteConnector {
 				return { installed: true };
 			}
 			case "session.prompt": {
-				const sessionId = request.sessionId
-					? (await this.operations.openSession(request.sessionId)).sessionId
-					: (await this.operations.createSession()).sessionId;
 				const turnId = readClientTurnId(request) ?? request.requestId;
 				const fingerprint = this.promptRecovery.fingerprint(request.payload);
-				if (this.promptRecovery.has(turnId, sessionId, fingerprint)) {
-					log.info("remote prompt replay acknowledged", { sessionId, turnId, requestId: request.requestId });
+				const owner = this.promptReceiptOwner();
+				const generation = this.connectionGeneration;
+				return await this.promptRecovery.serializeAdmission(turnId, async () => {
+					if (generation !== this.connectionGeneration)
+						throw new Error("Remote connection stopped before admission");
+					const priorSessionId = this.promptRecovery.findSession(turnId, fingerprint, request.sessionId, owner);
+					if (priorSessionId) {
+						await this.operations.openSession(priorSessionId);
+						log.info("remote prompt replay acknowledged", {
+							sessionId: priorSessionId,
+							turnId,
+							requestId: request.requestId,
+						});
+						return { accepted: true, sessionId: priorSessionId, turnId };
+					}
+					const attachmentIds = readPromptAttachmentIds(request);
+					const retryPreviousTurn = readRetryPreviousTurn(request);
+					const retryTargetMessageId = retryPreviousTurn ? readRetryTargetMessageId(request) : undefined;
+					const text = readPromptText(request, attachmentIds.length > 0);
+					const sessionId = request.sessionId
+						? (await this.operations.openSession(request.sessionId)).sessionId
+						: (await this.operations.createSession()).sessionId;
+					if (generation !== this.connectionGeneration)
+						throw new Error("Remote connection stopped before admission");
+					const staged = this.takeStagedPromptAttachments(sessionId, attachmentIds);
+					this.promptRecovery.start(turnId, sessionId, fingerprint, owner);
+					log.info("remote prompt submitted", {
+						sessionId,
+						turnId,
+						requestId: request.requestId,
+						retryPreviousTurn,
+					});
+					void this.runPrompt(sessionId, text, retryPreviousTurn, retryTargetMessageId, staged, turnId)
+						.catch(async (error: unknown) => {
+							const failure = toRemoteError(error);
+							log.warn("remote prompt failed", { sessionId, turnId, code: failure.code });
+							this.promptRecovery.fail(turnId, failure);
+							if (this.connection.getSnapshot().state === "online") {
+								await this.connection.emitEvent(
+									"session.state",
+									{ state: "error", code: failure.code, message: failure.message },
+									sessionId,
+								);
+							}
+						})
+						.catch(() => undefined);
 					return { accepted: true, sessionId, turnId };
-				}
-				const attachmentIds = readPromptAttachmentIds(request);
-				const staged = this.takeStagedPromptAttachments(sessionId, attachmentIds);
-				const text = readPromptText(request, staged.length > 0);
-				const retryPreviousTurn = readRetryPreviousTurn(request);
-				const retryTargetMessageId = retryPreviousTurn ? readRetryTargetMessageId(request) : undefined;
-				this.promptRecovery.start(turnId, sessionId, fingerprint);
-				log.info("remote prompt submitted", { sessionId, turnId, requestId: request.requestId, retryPreviousTurn });
-				void this.runPrompt(sessionId, text, retryPreviousTurn, retryTargetMessageId, staged, turnId)
-					.catch(async (error: unknown) => {
-						const failure = toRemoteError(error);
-						log.warn("remote prompt failed", { sessionId, turnId, code: failure.code });
-						this.promptRecovery.fail(turnId, failure);
-						if (this.connection.getSnapshot().state === "online") {
-							const remoteError = toRemoteError(error);
-							await this.connection.emitEvent(
-								"session.state",
-								{ state: "error", code: remoteError.code, message: remoteError.message },
-								sessionId,
-							);
-						}
-					})
-					.catch(() => undefined);
-				return { accepted: true, sessionId, turnId };
+				});
 			}
 			case "session.turn.read": {
-				const sessionId = requireSessionId(request);
 				const turnId = readClientTurnId(request);
 				if (!turnId) throw new Error("Recovery turn identifier is required");
-				await this.operations.openSession(sessionId);
+				const owner = this.promptReceiptOwner();
+				const sessionId = request.sessionId ?? this.promptRecovery.findOwnedSession(turnId, owner);
+				if (sessionId) await this.operations.openSession(sessionId);
+				const receipt = sessionId ? this.promptRecovery.read(turnId, sessionId, owner) : { found: false };
+				// Legacy phones take a successful `found: false` response as permission to resend.
+				if (!receipt.found && (!isRecord(request.payload) || request.payload.supportsUncertainReceipt !== true)) {
+					throw new RemoteOperationError("not_found", mainT("remote.turnStatusUncertain"), true);
+				}
 				return {
-					...this.promptRecovery.read(turnId, sessionId),
+					...receipt,
+					...(sessionId && request.sessionId === undefined ? { sessionId } : {}),
 					eventCursor: this.connection.getOutboundEventCursor(),
 				};
 			}
@@ -730,6 +756,11 @@ export class DesktopRemoteConnector {
 			case "diagnostics.snapshot":
 				return await this.operations.diagnostics();
 		}
+	}
+
+	private promptReceiptOwner(): string | undefined {
+		const peerDeviceId = this.connection.getSnapshot().peerDeviceId;
+		return peerDeviceId ? JSON.stringify([this.pairingId ?? null, peerDeviceId]) : undefined;
 	}
 
 	private requireMigrationTransferSupport(): void {

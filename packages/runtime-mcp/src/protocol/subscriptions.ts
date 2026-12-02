@@ -1,6 +1,7 @@
 import type { JsonRpcNotification } from "./types.js";
 
 export const MCP_SUBSCRIPTION_ID_META_KEY = "io.modelcontextprotocol/subscriptionId" as const;
+export const MCP_TOOL_LIST_CHANGED = "notifications/tools/list_changed" as const;
 
 export interface McpSubscriptionFilter {
 	readonly toolsListChanged?: boolean;

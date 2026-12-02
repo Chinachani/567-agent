@@ -130,7 +130,7 @@ describe("ExtensionsSettingsView", () => {
 
 	it("shows the plugin name in the description slot when the view has no description", () => {
 		const { container } = render(
-			<ExtensionsSettingsView model={{ labels: LABELS, entries: [entry({ pluginName: "Browser" })] }} />,
+		<ExtensionsSettingsView model={{ labels: LABELS, entries: [entry({ pluginName: "Browser" })] }} />,
 		);
 
 		expect(container.querySelector(".line-clamp-2")?.textContent).toBe("Browser");

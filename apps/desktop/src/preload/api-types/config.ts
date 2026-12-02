@@ -47,6 +47,10 @@ export interface DesktopConfigData {
 	debugMode?: boolean;
 	/** 系统通知总开关（「通用设置」）。缺省视为开启。 */
 	notificationsEnabled?: boolean;
+	/** 是否允许跨端调控向外部 Agent 会话发送消息。缺省关闭。 */
+	agentBridgeSendEnabled?: boolean;
+	/** 是否在桌面显示外部 Agent 的逐次工具审批。缺省关闭。 */
+	agentBridgeApprovalEnabled?: boolean;
 	/** 实验性功能开关分组（「Agent配置 → 扩展功能」）。缺省视为全部开启。 */
 	experimental?: {
 		/** Vetta CLI 提示词开关。仅对桌面端对话会话生效，缺省开。 */

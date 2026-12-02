@@ -10,7 +10,7 @@ import { isModelInferenceApi, MODEL_INFERENCE_API_SET_CHANNEL } from "../../shar
 import { readAgentSettingsDocument, updateAgentSettingsDocument } from "../agent-settings/settings-document-store.js";
 import { getBrowserTargets, prepareBrowserTarget } from "../browser/browser-targets.js";
 import { DEFAULT_SERVER_URL } from "../constants.js";
-import { getDesktopModelSettingsService } from "../models/model-settings-host.js";
+import { getDesktopModelSettingsService, startModelsConfigWatcher } from "../models/model-settings-host.js";
 import {
 	listPresetProviders,
 	refreshPresetCatalog,
@@ -114,6 +114,7 @@ export function registerSettingsIpc(owner: WebContents): () => void {
 	// 启动时同步一次已启用预设服务商的模型列表,之后每 12 小时一次。
 	// 即便用户从不打开设置页,ModelSelector 也能拿到上游最新模型。失败静默(保留本地快照)。
 	const stopPresetAutoSync = startPresetModelsAutoSync();
+	const stopModelsConfigWatcher = startModelsConfigWatcher();
 
 	return () => {
 		ipcMain.removeHandler(BROWSER_TARGETS_CHANNEL);
@@ -121,6 +122,7 @@ export function registerSettingsIpc(owner: WebContents): () => void {
 		ipcMain.removeHandler(MODEL_INFERENCE_API_SET_CHANNEL);
 		ipcMain.removeHandler(MODEL_CONTEXT_SET_CHANNEL);
 		stopPresetAutoSync();
+		stopModelsConfigWatcher();
 		ipcMain.removeHandler("vetta:models:sync-adopted");
 		ipcMain.removeHandler("vetta:settings:get-server-url");
 		ipcMain.removeHandler("vetta:models:list-presets");

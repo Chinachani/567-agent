@@ -44,6 +44,7 @@ import { RuntimeHostSessionLifecycle } from "./runtime-host-session-lifecycle.js
 import { RuntimeHostSessionOperations } from "./runtime-host-session-operations.js";
 import { RuntimeHostSessionRequestFactory } from "./runtime-host-session-request-factory.js";
 import type {
+	PositionedDialogueMessage,
 	RuntimeContextCompactionRequest,
 	RuntimeContextCompactionResult,
 	RuntimeContextCompactionState,
@@ -162,6 +163,7 @@ export class RuntimeHost implements SessionFacade {
 		this.sessionLifecycle = new RuntimeHostSessionLifecycle({
 			directory: this.sessionDirectory,
 			normalizeSessionPath: (path) => this.normalizePath(path),
+			resolveSessionPath: options.resolveSessionPath,
 			events: this.sessionEvents,
 			queueSidecar: this.queueSidecar,
 			backend: this.agentBackends,
@@ -568,6 +570,10 @@ export class RuntimeHost implements SessionFacade {
 
 	getMessages(sessionId: string): Message[] {
 		return this.sessionOperations.getMessages(sessionId);
+	}
+
+	getDialogueMessagePage(sessionId: string, offset: number, limit: number): readonly PositionedDialogueMessage[] {
+		return this.sessionOperations.getDialogueMessagePage(sessionId, offset, limit);
 	}
 
 	getFullHistory(sessionId: string): HistoryEntry[] {

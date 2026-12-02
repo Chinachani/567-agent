@@ -1,3 +1,5 @@
+import type { PluginContext } from "@vetta-org/plugin-sdk";
+
 export const CONTENT_WORKSPACE_TAB_ID = "workspace";
 export const CONTENT_TOOL_SCOPE_USE = ["conversation", "project"] as const;
 
@@ -18,4 +20,13 @@ export const CONTENT_REVISION_PROPERTY = {
 
 export function resolveContentProjectCwd(input: ContentProjectInput, sessionCwd: string): string {
 	return input.projectDir?.trim() || sessionCwd;
+}
+
+export interface ContentToolSession {
+	readonly id: string;
+	readonly cwd: string;
+}
+
+export function openContentWorkspaceTab(ctx: PluginContext, session: ContentToolSession): void {
+	ctx.ui.openActivityTab(CONTENT_WORKSPACE_TAB_ID, { width: "max", cwd: session.cwd, sessionId: session.id });
 }

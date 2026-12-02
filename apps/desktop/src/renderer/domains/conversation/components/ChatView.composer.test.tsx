@@ -70,6 +70,10 @@ describe("DefaultChatComposer", () => {
 		expect(reopen).toHaveBeenCalledWith(pending.cwd, pending.sessionPath);
 		expect(screen.getByRole("status").textContent).toContain("正在打开会话…");
 
+		act(() => store.set(pendingSessionOpenAtom, { ...pending, focusEntryId: "search-hit", error: "Could not load history" }));
+		await user.click(screen.getByRole("button", { name: "重新打开" }));
+		expect(reopen).toHaveBeenLastCalledWith(pending.cwd, pending.sessionPath, undefined, { focusEntryId: "search-hit" });
+
 		act(() => store.set(pendingSessionOpenAtom, null));
 		expect(screen.queryByRole("status")).toBeNull();
 		expect(screen.queryByRole("alert")).toBeNull();

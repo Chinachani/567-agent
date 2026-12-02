@@ -132,3 +132,38 @@ it("opens with an unreadable route without silently selecting a new API origin, 
 	await getApi567RouteStore().select("germany");
 	expect(catalog.find("567api", "model")?.baseUrl).toBe("https://api.567.wiki/v1");
 });
+
+it("keeps the loaded model across an incomplete edit and applies the next valid one", async () => {
+	vi.resetModules();
+	state.home = mkdtempSync(join(tmpdir(), "567-model-edit-"));
+	const path = join(state.home, "models.json");
+	const writeModel = (model: string) => {
+		writeFileSync(
+			path,
+			JSON.stringify({
+				providers: {
+					local: {
+						baseUrl: "http://127.0.0.1:1/v1",
+						api: "openai-completions",
+						models: [{ id: model }],
+					},
+				},
+			}),
+		);
+	};
+	writeModel("first-model");
+	const auth = createCodingAgentAuthRuntime(new NodeTransactionalTextStorage(join(state.home, "auth.json")));
+	const { createDesktopModelRuntime } = await import("./desktop-model-runtime.js");
+	const catalog = createDesktopModelRuntime(auth, path);
+	expect(catalog.find("local", "first-model")).toBeDefined();
+	writeFileSync(path, '{"providers":{');
+	catalog.refresh();
+	expect(catalog.find("local", "first-model")).toBeDefined();
+	writeModel("second-model");
+	catalog.refresh();
+	expect(catalog.find("local", "first-model")).toBeUndefined();
+	expect(catalog.find("local", "second-model")).toBeDefined();
+	rmSync(path);
+	catalog.refresh();
+	expect(catalog.find("local", "second-model")).toBeUndefined();
+});

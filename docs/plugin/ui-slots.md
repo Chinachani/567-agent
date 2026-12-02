@@ -393,14 +393,16 @@ function StatsPanel() {
 ### openActivityTab
 
 ```ts
-ctx.ui.openActivityTab(tabId, options?: { width?: number | "max"; cwd?: string });
+ctx.ui.openActivityTab(tabId, options?: { width?: number | "max"; cwd?: string; sessionId?: string });
 ```
 
 编程方式 attach（如需）并激活本插件某个 tab；`width: "max"` 尽量拉满（宿主仍 clamp）。载荷经插件自己的内存状态传递。缺省作用于宿主当前显示的会话；tool handler 与后台任务应传入触发会话的 `cwd`，避免异步执行期间用户切换前台后串写到别的项目。
 
 ```ts
-ctx.ui.openActivityTab("preview", { width: "max", cwd: session.cwd });
+ctx.ui.openActivityTab("preview", { width: "max", cwd: session.cwd, sessionId: session.id });
 ```
+
+`sessionId` 使用工具 handler 的 `session.id`，需要 567 Agent Plugin API `^2.11.0`。宿主等目标会话挂载后再添加并打开 tab。`ctx.ui.setActivityPanelWidth(width, { sessionId })` 可以为同一请求指定宽度，`ctx.ui.isSessionInView?.(sessionId)` 可以查询该会话当前是否可见。
 
 `width` **只在该 tab 首次 attach 时生效**：tab 已 attach 的重复调用（含 reload/热更新导致的 `activate()` 重放）只做激活，不会覆盖用户手动拖出的面板宽度。
 

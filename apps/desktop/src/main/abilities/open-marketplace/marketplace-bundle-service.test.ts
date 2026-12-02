@@ -100,7 +100,7 @@ it("keeps installed identities and disabled state when top-level entries become 
 			});
 		},
 		prepareMcpAbility: async (snapshot, ability) =>
-			readOpenMarketplaceMcpPackage(join(snapshot, ability.source.path), ability).server,
+			readOpenMarketplaceMcpPackage(join(snapshot, ability.source.path), ability),
 	});
 	expect((await service.refresh()).abilities.every((ability) => ability.listed)).toBe(true);
 	await service.install("skill", "guide");
@@ -125,7 +125,7 @@ it("keeps installed identities and disabled state when top-level entries become 
 		"github:test-source:skill:guide",
 		"github:test-source:skill:guide",
 	]);
-	expect(await service.prepareMcp("search")).toMatchObject({ command: "uvx", args: ["example"] });
+	expect(await service.prepareMcp("search")).toMatchObject({ server: { command: "uvx", args: ["example"] } });
 	const restarted = new OpenMarketplaceService({
 		rootDir: join(root, "cache"),
 		appVersion: "0.5.49",

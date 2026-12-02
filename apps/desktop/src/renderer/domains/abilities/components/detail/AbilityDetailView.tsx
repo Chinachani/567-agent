@@ -129,9 +129,9 @@ export function AbilityDetailView({
 				/>
 			</DetailDrawerEnter>
 
-			{model.detailErrors.length > 0 ? (
-				<div className="rounded-lg bg-muted/60 px-3 py-2 text-[12px] text-muted-foreground/70">
-					{t("error.partial", { error: model.detailErrors.join(" / ") })}
+			{model.operationError ? (
+				<div role="alert" className="rounded-lg bg-destructive/10 px-3 py-2 text-[12px] text-destructive">
+					{t("error.operationFailed", { error: model.operationError })}
 				</div>
 			) : null}
 

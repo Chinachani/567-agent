@@ -1,5 +1,9 @@
 package org.agent567.android.domain.conversation
 
+import org.agent567.android.domain.remote.PairedDesktopTarget
+import org.agent567.android.domain.remote.PairingRoute
+import org.agent567.android.domain.remote.pairingConnectionAttempts
+
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -109,6 +113,21 @@ interface RemoteConversationGateway {
         return false
     }
 
+    suspend fun connectPaired(
+        targets: List<PairedDesktopTarget>,
+        mobileDeviceId: String,
+        resumeFirst: Boolean,
+        onAuthenticated: suspend (PairingRoute) -> Unit,
+    ): Boolean {
+        for (attempt in pairingConnectionAttempts(targets, resumeFirst)) {
+            if (connect(attempt.target)) {
+                onAuthenticated(attempt.route)
+                return true
+            }
+        }
+        return false
+    }
+
     /** Wake an existing reconnect loop without replacing active requests or resending prompts. */
     fun retryConnection(): Boolean = false
 
@@ -189,11 +208,11 @@ interface RemoteConversationGateway {
         remoteTurnId: String? = null,
     ): Flow<ChatStreamEvent> = stream(localSessionId, deviceId, remoteSessionId, messages, retryPreviousTurn)
 
-    /** Reads one previously submitted turn without submitting the prompt again. */
+    /** Reads one previously submitted turn by ID, with an optional Desktop session ID. */
     fun recoverRemoteTurn(
         localSessionId: String,
         deviceId: String,
-        remoteSessionId: String,
+        remoteSessionId: String?,
         turnId: String,
     ): Flow<ChatStreamEvent> = flow {
         throw RemoteConversationException("当前电脑端不支持任务断线恢复，请更新电脑端后再试")
@@ -247,4 +266,8 @@ object UnavailableRemoteConversationGateway : RemoteConversationGateway {
 
 open class RemoteConversationException(message: String) : IllegalStateException(message)
 
-class RemoteTurnNotFoundException(message: String) : RemoteConversationException(message)
+/** A missing snapshot does not establish whether the prompt ran or finished. */
+class RemoteTurnUnresolvedException(
+    val accepted: Boolean = false,
+    val remoteSessionId: String? = null,
+) : RemoteConversationException("Remote turn outcome is unknown")

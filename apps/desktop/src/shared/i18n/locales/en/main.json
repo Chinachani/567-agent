@@ -1,4 +1,45 @@
 {
+	"agentBridge": {
+		"archiveReadOnly": "Saved history for this client is read-only. Enable the extension and select the session again to send messages.",
+		"catalogExpired": "Catalog page expired. Refresh the session list.",
+		"projectRequired": "Register this directory as a project in 567 Agent first",
+		"projectHostMismatch": "The project is not on the selected host",
+		"hostRemoved": "The SSH host is no longer configured",
+		"invalidProjectPath": "The project's working directory must be absolute",
+		"selectionExpired": "Session selection expired. Refresh the session list.",
+		"sessionScopeMismatch": "This session belongs to another project or host",
+		"sessionBusy": "This session already has a turn in progress",
+		"requestInputMismatch": "This delivery ID belongs to a different message. Use a new ID for a new message.",
+		"capacity": "Wait for one of the active external agent turns to finish",
+		"checkOriginal": "Check the original session before sending another message",
+		"projectMoved": "The project directory changed. Refresh the session list.",
+		"clientCwdMismatch": "The client opened the session in another project directory",
+		"piFileMismatch": "Pi opened a different session file. Refresh the list.",
+		"sessionMoved": "The client session has moved or changed. Refresh the list.",
+		"acpCheckUnavailable": "A delivery check is unavailable for this session.",
+		"acpDeliveryMissing": "This delivery could not be found in the selected session.",
+		"hostChanged": "The SSH host configuration changed. Refresh the session list.",
+		"sessionSettingsUnavailable": "Could not read the remote client session directory settings",
+		"localCatalogUnavailable": "Could not read the local session database. Check that the CLI and desktop client are up to date and that the database is readable.",
+		"acpListUnavailable": "This client does not list sessions over ACP, and no local sessions were found for this project. Update the client or choose the original project.",
+		"acpRemoteListUnavailable": "The client on the SSH host does not list sessions over ACP. Update the CLI on that host and try again.",
+		"antigravityDesktop": "Antigravity Desktop (read-only)",
+		"antigravityInsiders": "Antigravity Insiders (read-only)",
+		"desktopHistoryUnavailable": "Antigravity Desktop has no readable history for this session.",
+		"desktopSessionReadOnly": "This session belongs to Antigravity Desktop. Continue it in the original client.",
+		"localClientMissing": "Could not find {{command}} on this computer. Install its CLI and add it to your login shell’s PATH, or choose the CLI file from Settings → Extensions → External Session Bridge and refresh the list.",
+		"sshFrameTooLarge": "Remote agent sent an oversized stdio frame",
+		"sshDisconnected": "SSH connection to the external agent was interrupted",
+		"sshClientMissing": "Cannot find {{command}} on the remote login PATH",
+		"sshClientClosed": "Remote agent stdin is closed",
+		"writerConflict": "Codex is using this session in another client. Finish its current turn or close that session, then retry.",
+		"clientUnavailable": "The External Session Bridge client {{client}} is not available on this computer.",
+		"sendDisabled": "External message authorization is off. Enable it in Settings → Extensions → External Session Bridge first.",
+		"forkUnsupported": "Only Codex sessions can create a branch controlled by 567 Agent.",
+		"savedLocalOnly": "Saved sessions are available for local clients only.",
+		"codexSessionUnavailable": "The current Codex account cannot find this session in the project. Check the signed-in account and refresh the list.",
+		"historyUnsupported": "Reading history is not supported for this client yet."
+	},
 	"ssh": {
 		"pickPrivateKey": "Select an SSH private key",
 		"privateKeyErrors": {
@@ -79,6 +120,7 @@
 	},
 	"remote": {
 		"conversationProject": "Conversations",
+		"turnStatusUncertain": "This send could not be verified. Check the conversation on your computer or check the send status again.",
 		"modelConnectionInterrupted": "The computer lost its connection to the model service. Your message is saved. Check the computer network or retry later."
 	},
 	"pet": {
@@ -128,6 +170,9 @@
 	},
 	"markdown": {
 		"previewTitle": "HTML preview · closes after 30 seconds"
+	},
+	"runtime": {
+		"noAvailableModel": "No model is available, so this conversation can't continue yet. Add a model provider in Settings, then try again."
 	},
 	"api567": {
 		"loginEncryptionFailed": "Could not verify the server login encryption settings. Please try again later."
@@ -210,6 +255,9 @@
 		"target-exists": "A directory with this name already exists. Choose another location.",
 		"clone-failed": "Clone failed. Check the repository address, connection and Git credentials, then try again.",
 		"cancelled": "Clone cancelled."
+	},
+	"marketplace": {
+		"mcpMissingAuthSetup": "This MCP requires authentication, but its package is missing the setup instructions. Refresh the marketplace and try again. If the problem persists, contact the source maintainer."
 	},
 	"mcpPreview": {
 		"notFound": "MCP server not found.",

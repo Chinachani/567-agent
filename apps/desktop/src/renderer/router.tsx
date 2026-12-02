@@ -84,8 +84,23 @@ const abilitiesRoute = createRoute({
 	validateSearch: (search: Record<string, unknown>) => ({
 		...(typeof search.detail === "string" ? { detail: search.detail } : {}),
 		...(typeof search.q === "string" && search.q ? { q: search.q } : {}),
-		...(search.scope === "mine" || search.scope === "discover" ? { scope: search.scope } : {}),
+		...(search.scope === "mine" || search.scope === "discover" || search.scope === "updates"
+			? { scope: search.scope }
+			: {}),
 	}),
+});
+
+const agentBridgeRoute = createRoute({
+	getParentRoute: () => rootRoute,
+	path: "/agent-bridge",
+	beforeLoad: () => {
+		throw redirect({
+			to: "/settings/$tab",
+			params: { tab: "extensions" },
+			search: { view: "agent-bridge" },
+			replace: true,
+		});
+	},
 });
 
 const agentCenterRoute = createRoute({
@@ -305,6 +320,7 @@ const routeTree = rootRoute.addChildren([
 	automationRoute,
 	batchTasksRoute,
 	agentCenterRoute,
+	agentBridgeRoute,
 	teamListRedirectRoute,
 	teamChatRoute,
 	teamNewSessionRoute,

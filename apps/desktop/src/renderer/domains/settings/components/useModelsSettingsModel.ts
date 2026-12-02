@@ -1,5 +1,6 @@
 import { api567StatusAtom } from "@domains/api567";
 import type { ModelsConfigData } from "@preload/api.js";
+import { waitForCommittedPaint } from "@shared/lib/committed-paint";
 import { confirmDialogAtom } from "@shared/store/atoms";
 import { localModelsConfigAtom, modelCatalog } from "@shared/store/model-catalog";
 import { showToast } from "@shared/store/toast-atoms";
@@ -62,6 +63,8 @@ export interface ModelsSettingsModel {
 	editingModel: EditingModelState | null;
 	modelForm: ModelFormState;
 	saving: boolean;
+	modelSyncPending: boolean;
+	onSyncLatestModels: () => Promise<void>;
 	fetchingModelsFor: string | null;
 	fetchedModels: FetchedModelsState | null;
 	setProviderForm: React.Dispatch<React.SetStateAction<ProviderFormState>>;
@@ -155,6 +158,7 @@ export function useModelsSettingsModel(): ModelsSettingsModel {
 	const { t } = useTranslation("settings");
 	const setConfirm = useSetAtom(confirmDialogAtom);
 	const savingRef = useRef(false);
+	const modelSyncPendingRef = useRef(false);
 	// 与所有模型选择器共用同一份本地配置：这里保存后，已挂载的 popover 立刻同步。
 	const config = useAtomValue(localModelsConfigAtom);
 	const api567Status = useAtomValue(api567StatusAtom);
@@ -166,6 +170,7 @@ export function useModelsSettingsModel(): ModelsSettingsModel {
 	const [editingModel, setEditingModel] = useState<EditingModelState | null>(null);
 	const [modelForm, setModelForm] = useState<ModelFormState>({ ...emptyModel });
 	const [saving, setSaving] = useState(false);
+	const [modelSyncPending, setModelSyncPending] = useState(false);
 	const [fetchingModelsFor, setFetchingModelsFor] = useState<string | null>(null);
 	const [fetchedModels, setFetchedModels] = useState<FetchedModelsState | null>(null);
 
@@ -173,6 +178,31 @@ export function useModelsSettingsModel(): ModelsSettingsModel {
 		void modelCatalog.revalidate({ sources: ["local"] });
 		void window.agent567?.api567?.refreshGroupsInBackground?.().catch(() => undefined);
 	}, []);
+
+	const syncLatestModels = useCallback(async () => {
+		if (modelSyncPendingRef.current) return;
+		modelSyncPendingRef.current = true;
+		setModelSyncPending(true);
+		try {
+			await waitForCommittedPaint();
+			const { catalogSynced, groups } = await window.agent567.api567.syncLatestModels();
+			if (groups !== "skipped") await modelCatalog.revalidate({ force: true, sources: ["local"] });
+			const result = catalogSynced
+				? ({ synced: "allSynced", failed: "groupsFailed", skipped: "catalogSynced" } as const)[groups]
+				: groups === "synced"
+					? "catalogFailed"
+					: "failed";
+			showToast({
+				variant: catalogSynced && groups !== "failed" ? "success" : "error",
+				message: t(`modelSettings.sync.${result}`),
+			});
+		} catch {
+			showToast({ variant: "error", message: t("modelSettings.sync.failed") });
+		} finally {
+			modelSyncPendingRef.current = false;
+			setModelSyncPending(false);
+		}
+	}, [t]);
 
 	const saveConfig = useCallback(
 		async (newConfig: ModelsConfigUpdate): Promise<boolean> => {
@@ -560,6 +590,8 @@ export function useModelsSettingsModel(): ModelsSettingsModel {
 		editingModel,
 		modelForm,
 		saving,
+		modelSyncPending,
+		onSyncLatestModels: syncLatestModels,
 		fetchingModelsFor,
 		fetchedModels,
 		setProviderForm,

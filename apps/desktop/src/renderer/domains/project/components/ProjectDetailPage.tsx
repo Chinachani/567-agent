@@ -57,10 +57,13 @@ export function ProjectDetailPage(): JSX.Element {
 					textareaRef={model.textareaRef}
 				>
 					{!model.isRemote && (
-						<>
-							{!model.isBatch && !model.isPersonal && <ManagedWorktreesDialog key={model.cwd} cwd={model.cwd} />}
-							<ProjectCollaborationView key={model.cwd} {...model.collaboration} />
-						</>
+							<ProjectCollaborationView
+								key={model.cwd}
+								{...model.collaboration}
+								worktreeAction={
+									!model.isBatch && !model.isPersonal ? <ManagedWorktreesDialog cwd={model.cwd} /> : undefined
+								}
+							/>
 					)}
 				</ProjectDetailPageView>
 				<CurrentScenarioActivityPanel

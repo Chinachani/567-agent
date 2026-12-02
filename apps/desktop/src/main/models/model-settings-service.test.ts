@@ -494,3 +494,27 @@ it("refreshes only matching enabled presets and preserves concurrent settings an
 	});
 	expect(credentials.get("openai-credential")).toBe("second-key");
 });
+
+describe("ModelSettingsService.reloadAfterExternalChange", () => {
+	it("refreshes runtime and notifies only changed providers without writing config", async () => {
+		const refreshRegistry = vi.fn(async () => {});
+		const writeConfig = vi.fn(async () => {});
+		const onConfigChanged = vi.fn();
+		const onProviderAccessChanged = vi.fn();
+		const service = new ModelSettingsService({
+			readConfig: async () => ({ providers: {} }),
+			writeConfig,
+			refreshRegistry,
+			credentials: createCredentialStore(),
+			onConfigChanged,
+			onProviderAccessChanged,
+		});
+
+		await service.reloadAfterExternalChange(["magpie"]);
+
+		expect(refreshRegistry).toHaveBeenCalledOnce();
+		expect(onConfigChanged).toHaveBeenCalledWith(["magpie"]);
+		expect(onProviderAccessChanged).toHaveBeenCalledWith(["magpie"]);
+		expect(writeConfig).not.toHaveBeenCalled();
+	});
+});

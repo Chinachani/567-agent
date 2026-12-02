@@ -14,6 +14,8 @@ import { UsageMetricsCards } from "./UsageMetricsCards";
 import { UsageTimeChart } from "./UsageTimeChart";
 import { UsageTokenBreakdown } from "./UsageTokenBreakdown";
 
+const loadLocalCallDetail = (id: string) => window.agent567.api567.getLocalUsageCallDetail(id);
+
 export function UsageLogPage(): JSX.Element {
 	const { t } = useTranslation("settings");
 	const router = useRouter();
@@ -215,6 +217,7 @@ export function UsageLogPage(): JSX.Element {
 					currentPage={currentPage}
 					totalPages={totalPages}
 					onPageChange={setCurrentPage}
+					loadDetail={loadLocalCallDetail}
 				/>
 			</div>
 		</div>

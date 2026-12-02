@@ -15,9 +15,14 @@ import javax.net.ssl.X509TrustManager
 actual fun platformHttpClientEngine(): HttpClientEngineFactory<*> = OkHttp
 
 actual fun platformWebSocketHttpClient(): HttpClient = HttpClient(OkHttp) {
+    followRedirects = false
     install(WebSockets)
     engine {
-        config { pingInterval(20, TimeUnit.SECONDS) }
+        config {
+            // A pairing subprotocol carries a credential scoped to this relay.
+            followRedirects(false)
+            pingInterval(20, TimeUnit.SECONDS)
+        }
     }
 }
 
@@ -40,9 +45,11 @@ actual fun pinnedWebSocketHttpClient(certificateFingerprint: String): HttpClient
     }
     val sslContext = SSLContext.getInstance("TLS").apply { init(null, arrayOf(trustManager), null) }
     return HttpClient(OkHttp) {
+        followRedirects = false
         install(WebSockets)
         engine {
             config {
+                followRedirects(false)
                 sslSocketFactory(sslContext.socketFactory, trustManager)
                 hostnameVerifier(HostnameVerifier { _, session ->
                     val certificate = session.peerCertificates.firstOrNull() as? X509Certificate

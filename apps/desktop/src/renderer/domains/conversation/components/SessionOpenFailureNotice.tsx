@@ -22,9 +22,11 @@ export function SessionOpenFailureNotice(): JSX.Element | null {
 	const retry = (): void => {
 		const current = getDefaultStore().get(pendingSessionOpenAtom);
 		if (!current?.error) return;
-		void readSessionManagerFn(openSessionFnRef, "openSession")?.(current.cwd, current.sessionPath).catch(
-			(error: unknown) => console.error("[SessionOpenFailureNotice] retry failed", error),
-		);
+		const openSession = readSessionManagerFn(openSessionFnRef, "openSession");
+		const opening = current.focusEntryId
+			? openSession?.(current.cwd, current.sessionPath, undefined, { focusEntryId: current.focusEntryId })
+			: openSession?.(current.cwd, current.sessionPath);
+		void opening?.catch((error: unknown) => console.error("[SessionOpenFailureNotice] retry failed", error));
 	};
 	return (
 		<div className="px-2 sm:px-4">

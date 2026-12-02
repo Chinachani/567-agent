@@ -49,8 +49,7 @@ export const MessageTimelineNavigation = forwardRef<
 		<nav
 			ref={forwardedRef}
 			className={cn(
-				"flex w-5 flex-col items-start gap-1 transition-opacity",
-				"data-[state=closed]:opacity-60 data-[state=closed]:hover:opacity-100",
+				"flex w-6 flex-col items-center gap-1",
 				className,
 			)}
 			{...props}
@@ -70,29 +69,29 @@ export const MessageTimelineTrigger = forwardRef<HTMLButtonElement, MessageTimel
 				ref={forwardedRef}
 				type={asChild ? undefined : (type ?? "button")}
 				className={cn(
-					"-ml-[2px] flex h-5 w-5 items-center justify-center rounded-md text-muted-foreground/60 transition-colors",
+					"flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors",
 					"hover:bg-accent/60 hover:text-foreground focus-visible:bg-accent/60 focus-visible:outline-none",
 					"data-[state=open]:bg-accent data-[state=open]:text-foreground",
 					className,
 				)}
 				{...props}
 			>
-				{children ?? <span className="icon-[solar--inbox-archive-outline] h-3 w-3" aria-hidden />}
+				{children ?? <span className="icon-[solar--list-linear] size-3.5" aria-hidden />}
 			</Comp>
 		);
 	},
 );
 
-const TICK_STEP_PX = 8;
-const TICK_PAD_PX = 4;
-const MAX_RAIL_HEIGHT_PX = 200;
+const TICK_STEP_PX = 16;
+const TICK_PAD_PX = 8;
+const MAX_RAIL_HEIGHT_PX = 176;
 
 export const MessageTimelineRail = forwardRef<
 	HTMLDivElement,
 	MessageTimelinePrimitiveProps & { readonly count: number }
 >(function MessageTimelineRail({ asChild = false, className, count, style, ...props }, forwardedRef) {
 	const Comp = asChild ? Slot.Root : "div";
-	const last = Math.max(1, count - 1);
+	const last = Math.max(0, count - 1);
 	const innerHeight = Math.min(last * TICK_STEP_PX, MAX_RAIL_HEIGHT_PX);
 	return (
 		<Comp
@@ -115,10 +114,10 @@ export const MessageTimelineTick = forwardRef<HTMLButtonElement, MessageTimeline
 		forwardedRef,
 	) {
 		const Comp = asChild ? Slot.Root : "button";
-		const last = Math.max(1, count - 1);
+		const last = Math.max(0, count - 1);
 		const innerHeight = Math.min(last * TICK_STEP_PX, MAX_RAIL_HEIGHT_PX);
 		const positionStyle = {
-			top: TICK_PAD_PX + (index / last) * innerHeight,
+			top: TICK_PAD_PX + (index / Math.max(1, last)) * innerHeight,
 			...style,
 		} satisfies CSSProperties;
 		return (
@@ -126,7 +125,7 @@ export const MessageTimelineTick = forwardRef<HTMLButtonElement, MessageTimeline
 				ref={forwardedRef}
 				type={asChild ? undefined : (type ?? "button")}
 				className={cn(
-					"group absolute left-1/2 z-0 flex h-3 w-full -translate-x-1/2 -translate-y-1/2 items-center justify-start pl-1 hover:z-20 focus-visible:z-20",
+					"group absolute left-0 flex h-4 w-full -translate-y-1/2 items-center justify-center rounded-md focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring focus-visible:outline-none",
 					className,
 				)}
 				style={positionStyle}
@@ -134,9 +133,10 @@ export const MessageTimelineTick = forwardRef<HTMLButtonElement, MessageTimeline
 			>
 				<span
 					className={cn(
-						"h-0.5 rounded-full transition-[width,background-color] duration-150",
-						"w-2 bg-muted-foreground/50 group-hover:w-6 group-hover:bg-muted-foreground/80 group-focus-visible:w-6 group-focus-visible:bg-muted-foreground/80",
-						"group-aria-[current=location]:w-3 group-aria-[current=location]:bg-primary group-hover:group-aria-[current=location]:w-7 group-focus-visible:group-aria-[current=location]:w-7",
+						"size-1.5 rounded-full bg-muted-foreground/40 motion-safe:transition-colors motion-safe:duration-150",
+						"group-data-[kind=date]:h-3 group-data-[kind=date]:w-1.5",
+						"group-hover:bg-foreground/80 group-focus-visible:bg-foreground/80",
+						"group-aria-[current=location]:bg-foreground group-aria-expanded:bg-foreground",
 					)}
 					aria-hidden
 				/>
@@ -152,15 +152,15 @@ export const MessageTimelineTickPreview = createSpanPrimitive(
 );
 export const MessageTimelinePanelPositioner = createPrimitive(
 	"MessageTimeline.PanelPositioner",
-	"absolute top-1/2 left-full z-30 ml-1.5 -translate-y-1/2",
+	"pointer-events-none absolute inset-y-0 left-full z-30 ml-1.5 flex items-center @max-[52rem]:items-start",
 );
 export const MessageTimelinePanel = createPrimitive(
 	"MessageTimeline.Panel",
-	"flex h-72 w-64 flex-col overflow-hidden rounded-xl border border-border/50 bg-popover shadow-md",
+	"pointer-events-auto flex h-72 max-h-full w-64 max-w-[calc(100cqw-2.5rem)] flex-col overflow-hidden rounded-xl border border-border/50 bg-popover shadow-md",
 );
 export const MessageTimelinePanelHeader = createPrimitive(
 	"MessageTimeline.PanelHeader",
-	"px-3 pt-2.5 pb-2",
+	"shrink-0 px-3 pt-2.5 pb-2",
 );
 export const MessageTimelinePanelHeading = createPrimitive(
 	"MessageTimeline.PanelHeading",
@@ -181,7 +181,7 @@ export const MessageTimelineTitle = forwardRef<
 });
 export const MessageTimelineCount = createSpanPrimitive(
 	"MessageTimeline.Count",
-	"text-[11px] text-muted-foreground/50",
+	"shrink-0 text-[11px] text-muted-foreground/50",
 );
 export const MessageTimelineBody = createPrimitive(
 	"MessageTimeline.Body",
@@ -200,7 +200,7 @@ export const MessageTimelineClose = forwardRef<HTMLButtonElement, MessageTimelin
 				ref={forwardedRef}
 				type={asChild ? undefined : (type ?? "button")}
 				className={cn(
-					"flex h-5 w-5 items-center justify-center rounded-md text-muted-foreground/60 transition-colors hover:bg-accent/60 hover:text-foreground",
+					"flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-muted-foreground/60 transition-colors hover:bg-accent/60 hover:text-foreground",
 					className,
 				)}
 				{...props}

@@ -1,6 +1,6 @@
 import type { TFunction } from "i18next";
 import { describe, expect, it } from "vitest";
-import type { PluginAbility, SkillAbility } from "../types";
+import type { AbilityItem, PluginAbility, SkillAbility } from "../types";
 import { filterAbilityCatalog, queryAbilityCatalog } from "./ability-catalog-query";
 import { buildMcpAbilities } from "./build-ability-items";
 
@@ -84,6 +84,15 @@ describe("queryAbilityCatalog", () => {
 		).toEqual([items[1].slug]);
 		expect(filterAbilityCatalog(items, { scope: "discover", keyword: "sqlite", types: ["plugin"] })).toEqual([]);
 	});
+	it("ignores description-only matches for short keywords", () => {
+		const items = [
+			ability(1, { slug: "grok-search", title: "Grok Search" }),
+			ability(2, { title: "Task Scheduler", searchTerms: ["Runs background jobs", "后台任务"] }),
+		];
+		expect(filterAbilityCatalog(items, { scope: "discover", keyword: " GrO " })).toEqual([items[0]]);
+		expect(filterAbilityCatalog(items, { scope: "discover", keyword: "background" })).toEqual([items[1]]);
+		expect(filterAbilityCatalog(items, { scope: "discover", keyword: "后台" })).toEqual([items[1]]);
+	});
 	it("paginates the in-memory catalog without changing the source", () => {
 		const items = Array.from({ length: 125 }, (_, index) => ability(index));
 
@@ -115,7 +124,7 @@ describe("queryAbilityCatalog", () => {
 		expect(page.items.filter((item) => !item.isBuiltin)).toHaveLength(60);
 	});
 
-	it("limits personal scope to universal skills and manually installed abilities, excluding market abilities and builtins", () => {
+	it("lists installed abilities from every source in personal scope", () => {
 		const installedMarket = ability(1, { installed: true, title: "A Installed Market", fromMarket: true });
 		const uninstalledMarket = ability(2, { installed: false, title: "B Uninstalled Market", fromMarket: true });
 		const genericAgentSkill = ability(3, {
@@ -189,11 +198,13 @@ describe("queryAbilityCatalog", () => {
 
 		const personalPage = queryAbilityCatalog(allAbilities, { scope: "mine", page: 1, pageSize: 60 });
 
-		// 个人：只展示通用 skill 和手动安装的能力（含本地插件、自定义 skill，排除市场能力与内置能力）
 		expect(personalPage.items.map((item) => item.id)).toEqual([
+			installedMarket.id,
 			genericAgentSkill.id,
 			customImportedSkill.id,
 			manualPlugin.id,
+			marketPlugin.id,
+			builtinSkill.id,
 		]);
 
 		const publicPage = queryAbilityCatalog(allAbilities, { scope: "discover", page: 1, pageSize: 60 });
@@ -205,6 +216,24 @@ describe("queryAbilityCatalog", () => {
 			marketPlugin.id,
 			builtinSkill.id,
 		]);
+	});
+
+	it("shows only installed concrete abilities with updates in the updates scope", () => {
+		const available = ability(1, { installed: true, needsUpdate: true });
+		const current = ability(2, { installed: true, needsUpdate: false });
+		const pending = ability(3, { installed: false, needsUpdate: true });
+		const bundle = {
+			...ability(4, { installed: true, needsUpdate: true }),
+			type: "bundle",
+		} as unknown as AbilityItem;
+
+		const page = queryAbilityCatalog([available, current, pending, bundle], {
+			scope: "updates",
+			page: 1,
+			pageSize: 60,
+		});
+
+		expect(page.items.map((item) => item.id)).toEqual([available.id]);
 	});
 
 	it("filters locally by keyword, category, type and source", () => {

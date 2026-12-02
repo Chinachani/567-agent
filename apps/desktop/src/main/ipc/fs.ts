@@ -465,6 +465,7 @@ export function registerFsIpc(owner: WebContents): () => void {
 				throw new Error("Custom update source requires a valid HTTPS proxy URL");
 			}
 			return {
+				...current,
 				projects: patch.projects ?? current.projects,
 				archivedProjects: patch.archivedProjects ?? current.archivedProjects,
 				workspacePath: patch.workspacePath ?? current.workspacePath,
@@ -482,6 +483,14 @@ export function registerFsIpc(owner: WebContents): () => void {
 				agent567AppPath: patch.agent567AppPath ?? patch.vettaAppPath ?? current.agent567AppPath,
 				agent567CliAppPath: patch.agent567CliAppPath ?? patch.vettaCliAppPath ?? current.agent567CliAppPath,
 				notificationsEnabled: patch.notificationsEnabled ?? current.notificationsEnabled,
+				agentBridgeSendEnabled:
+					patch.agentBridgeSendEnabled !== undefined
+						? patch.agentBridgeSendEnabled === true
+						: current.agentBridgeSendEnabled === true,
+				agentBridgeApprovalEnabled:
+					patch.agentBridgeApprovalEnabled !== undefined
+						? patch.agentBridgeApprovalEnabled === true
+						: current.agentBridgeApprovalEnabled === true,
 				language: patch.language ?? current.language,
 				experimental:
 					patch.experimental !== undefined

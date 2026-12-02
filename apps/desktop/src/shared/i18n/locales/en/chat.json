@@ -761,6 +761,8 @@
 			"searchPlaceholder": "Search questions",
 			"noResults": "No matching questions",
 			"jumpTo": "Jump to {{preview}}",
+			"dayDetails": "{{timeRange}} · {{count}} questions",
+			"viewDay": "View {{count}} questions from {{date}}",
 			"emptyUser": "(No text)"
 		},
 		"tokenUsage": {

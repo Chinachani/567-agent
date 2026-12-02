@@ -15,6 +15,8 @@ export interface RuntimeMcpClientFactoryOptions {
 	readonly timeout?: number;
 	readonly httpAuthProviderFactory?: McpHttpAuthProviderFactory;
 	readonly interactionHandlers?: McpServerInteractionHandlers;
+	/** Indicates a legacy server's tool list changed on this connection. */
+	readonly onToolListChanged?: () => void;
 	/** Host-owned diagnostic sink; implementations must not include secrets or payloads. */
 	readonly onDiagnostic?: (message: string) => void;
 }

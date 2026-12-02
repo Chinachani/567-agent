@@ -4,10 +4,12 @@ import "./style.css";
 import { SCREENSHOT_CARD_TYPE, SCREENSHOT_TOOL_NAME, screenshotCardDescriptor } from "./cards/screenshot-card";
 import {
 	getCanvasController,
+	getDisplayedConversation,
 	notifyAgentToolArgs,
 	notifyAgentToolEnd,
 	notifyAgentToolStart,
 	notifyFrameSettled,
+	setDisplayedConversation,
 	setPendingDesignPath,
 } from "./canvas/design-runtime";
 import { refreshDesignCatalog } from "./design-systems/index";
@@ -20,6 +22,7 @@ import { setPluginCtx } from "./plugin-context";
 import { CANVAS_TAB_ID, GALLERY_VIEW_ID } from "./tab-ids";
 import { registerDesignTools } from "./tools";
 import { openCanvasAfterWarmup } from "./vetd/auto-open";
+import { sessionDesignOf } from "./vetd/design-target";
 import { setDesignPresence } from "./vetd/design-presence";
 import { registerToolGate } from "./vetd/tool-gate";
 import { pickDesignPaths } from "./vetd/discover";
@@ -131,7 +134,7 @@ export default definePlugin({
 					void openCanvasAfterWarmup(
 						loadCanvasTab,
 						() => active !== candidate,
-						() => ctx.ui.openActivityTab(CANVAS_TAB_ID, { cwd, width: "max" }),
+						() => ctx.ui.openActivityTab(CANVAS_TAB_ID, { cwd, width: "max", sessionId: id ?? undefined }),
 					);
 				});
 		};
@@ -186,6 +189,11 @@ export default definePlugin({
 		const conversationSubscription = ctx.conversation.on((event) => {
 			if (event.type === "conversation-changed") {
 				const { cwd, id } = event.conversation;
+				// 新会话页等还没有会话（或项目）的页面：没有哪个会话在前台，工具都不该认画布。
+				setDisplayedConversation(id && cwd ? { id, cwd } : null);
+				// 画布跟着会话走：切到一个在做别的设计的会话时，画布换到那份。
+				const ownDesign = id ? sessionDesignOf(id) : null;
+				if (ownDesign && cwd) setPendingDesignPath(ownDesign, cwd);
 				if (!active || active.cwd !== cwd || active.id !== id) active = { cwd, id, opening: false, scan: 0 };
 				revealTabForCwd(active);
 				return;

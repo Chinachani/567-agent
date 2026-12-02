@@ -1,7 +1,13 @@
 // Regression cases from the isolated lifecycle and concurrency audit.
 import { expect, it, vi } from "vitest";
 import { engineFilesHash } from "../src/engine/engine-files";
-import { startDesignServer, stopDesignServer, getDesignServer } from "../src/engine/engine-manager";
+import {
+	getDesignServer,
+	leaseDesignServer,
+	startDesignServer,
+	stopAllDesignServers,
+	stopDesignServer,
+} from "../src/engine/engine-manager";
 function deferred() {
 	let resolve!: () => void;
 	const promise = new Promise<void>((r) => {
@@ -54,19 +60,15 @@ it("closing a design during startup must not leave a late server running", async
 		await stopDesignServer(route);
 		gate.resolve();
 		await outcome;
-		console.log("late-design-server", {
-			running,
-			stopCalls: stop.mock.calls.length,
-			registered: !!getDesignServer(route),
-		});
 		expect(running).toBe(false);
+		expect(getDesignServer(route)).toBeNull();
 	} finally {
 		await stopDesignServer(route);
 		vi.unstubAllGlobals();
 	}
 });
 
-it("a cancelled late spawn cannot replace or stop a reopened design server", async () => {
+it.each(["canvas close", "plugin unload"])("a late spawn after %s cannot replace the reopened server", async (trigger) => {
 	const gate = deferred(),
 		entered = deferred();
 	const route = "ssh://isolated-reopen/home/test/design.vetd";
@@ -105,10 +107,13 @@ it("a cancelled late spawn cannot replace or stop a reopened design server", asy
 		vi.fn(async () => ({ ok: true })),
 	);
 	try {
-		const old = startDesignServer(ctx as never, route, () => {});
+		const old = trigger === "canvas close"
+			? startDesignServer(ctx as never, route, () => {})
+			: leaseDesignServer(ctx as never, route);
 		await entered.promise;
 		const rejected = expect(old).rejects.toThrow("cancelled");
-		await stopDesignServer(route);
+		if (trigger === "canvas close") await stopDesignServer(route);
+		else await stopAllDesignServers();
 		const reopened = await startDesignServer(ctx as never, route, () => {});
 		gate.resolve();
 		await rejected;
@@ -118,6 +123,57 @@ it("a cancelled late spawn cannot replace or stop a reopened design server", asy
 	} finally {
 		gate.resolve();
 		await stopDesignServer(route);
+		vi.unstubAllGlobals();
+	}
+});
+
+it("keeps the shared startup alive for a screenshot when its canvas is closed", async () => {
+	const gate = deferred();
+	const entered = deferred();
+	const route = "ssh://isolated-lease/home/test/design.vetd";
+	const handle = {
+		port: 59996,
+		status: async () => ({ running: true, pid: 1, recentOutput: "" }),
+		stop: vi.fn(async () => {}),
+		onExit: () => ({ dispose() {} }),
+	};
+	const spawn = vi.fn(async () => {
+		entered.resolve();
+		await gate.promise;
+		return handle;
+	});
+	const ctx = {
+		command: {
+			run: async (_file: string, args: string[]) => ({
+				stdout: args[0] === "-p" ? "/lease-data" : JSON.stringify({ hash: engineFilesHash(), vite: true }),
+				stderr: "",
+				exitCode: 0,
+			}),
+			spawn,
+		},
+		fs: {
+			readFile: async () => {
+				throw new Error("no optional package.json");
+			},
+		},
+	};
+	vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true })));
+	try {
+		const canvas = startDesignServer(ctx as never, route, () => {});
+		await entered.promise;
+		const screenshot = leaseDesignServer(ctx as never, route);
+		await stopDesignServer(route);
+		gate.resolve();
+		const [server, lease] = await Promise.all([canvas, screenshot]);
+		expect(spawn).toHaveBeenCalledOnce();
+		expect(lease.port).toBe(server.port);
+		expect(handle.stop).not.toHaveBeenCalled();
+		await stopAllDesignServers();
+		lease.release();
+		expect(handle.stop).toHaveBeenCalledOnce();
+	} finally {
+		gate.resolve();
+		await stopAllDesignServers();
 		vi.unstubAllGlobals();
 	}
 });

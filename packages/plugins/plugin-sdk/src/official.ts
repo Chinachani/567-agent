@@ -1,5 +1,6 @@
 // Legacy scene unions remain source-compatible for existing plugins. The host no longer lists or executes scenes.
 import type { PluginPermission } from "./permissions.js";
+import type { PluginExternalAgentApi } from "./external-agent.js";
 
 export interface PluginOfficialGeneralSettings {
 	workspacePath: string;
@@ -526,6 +527,7 @@ export interface PluginOfficialNavigationOpenInput {
 
 /** 仅宿主验证为官方来源的插件可以调用；普通插件调用时由宿主拒绝。 */
 export interface PluginOfficialApi {
+	agentBridge: PluginExternalAgentApi;
 	marketplace: {
 		/** 搜索桌面端当前已加载的能力市场快照；不会自行扫描目录或访问网络。 */
 		search(input: {

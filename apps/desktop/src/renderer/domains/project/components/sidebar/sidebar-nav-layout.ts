@@ -2,8 +2,7 @@
  * 侧边栏导航布局（置顶区 / 收纳区）的纯逻辑。
  *
  * 术语：
- * - **置顶区（pinned）**：侧边栏左上方常驻的导航项。「新会话」永远锁在第一位，
- *   其余位置由用户排布，含「新会话」在内**最多 {@link MAX_PINNED_NAV_ITEMS} 个**。
+ * - **置顶区（pinned）**：侧边栏左上方常驻的导航项。「新会话」永远锁在第一位。
  * - **收纳区（more）**：「更多」弹出菜单里的次要入口，顺序同样可拖拽；
  *   「更多选项」锁在这一区的末位，不可拖动也不可置顶。
  *
@@ -23,7 +22,7 @@ export const EXTENSIONS_NAV_KEY = "/settings/extensions";
 /** 位置锁死、不参与用户排布的 key。 */
 const LOCKED_NAV_KEYS: readonly string[] = [NEW_SESSION_NAV_KEY, EXTENSIONS_NAV_KEY];
 
-/** 置顶区容量上限（含「新会话」）。 */
+/** 置顶区容量上限（包含「新会话」）。 */
 export const MAX_PINNED_NAV_ITEMS = 5;
 
 export const SIDEBAR_NAV_LAYOUT_STORAGE_KEY = "vetta-sidebar-nav-layout";
@@ -47,7 +46,7 @@ const NAV_LAYOUT_MIGRATIONS: readonly {
 ];
 
 export interface SidebarNavLayout {
-	/** 置顶区 key 顺序（不含「新会话」——它由渲染层强制置顶）。 */
+	/** 置顶区 key 顺序（不含固定入口）。 */
 	readonly pinned: readonly string[];
 	/** 收纳区 key 顺序（不含锁定末位的「更多选项」）。 */
 	readonly more: readonly string[];
@@ -107,7 +106,7 @@ export function resolveSidebarNavLayout(
 		placed.add(key);
 	}
 
-	// 「新会话」占一格，用户可自由排布的置顶位是 MAX - 1。
+	// 「新会话」占一格，保留用户已有的置顶项。
 	const capacity = Math.max(0, MAX_PINNED_NAV_ITEMS - 1);
 	const overflow = pinned.splice(capacity);
 	// 「更多选项」不进布局存储，渲染时按目录有无补在收纳区末位。
@@ -167,7 +166,7 @@ export function reorderNavKeys(
 	let toIndex = toKey === null ? keys.length - 1 : keys.indexOf(toKey);
 	if (toIndex < 0 || toIndex === fromIndex) return resolved;
 	// 「新会话」锁死首位：任何想插到它前面的拖拽都落到它后面。
-	if (region === "pinned" && toIndex === 0) toIndex = 1;
+	if (region === "pinned") toIndex = Math.max(1, toIndex);
 	// 「更多选项」锁死收纳区末位：任何想落到它之后的拖拽都停在它之前。
 	if (region === "more") toIndex = Math.min(toIndex, moreCapacity(keys) - 1);
 	if (toIndex === fromIndex) return resolved;
@@ -204,10 +203,10 @@ export function moveNavKeyToRegion(
 	return { pinned, more };
 }
 
-/** 落盘形态（去掉两个恒定锁位：置顶首位的「新会话」、收纳末位的「更多选项」）。 */
+/** 落盘形态只存可排布的置顶入口及收纳项。 */
 export function toStoredSidebarNavLayout(resolved: ResolvedSidebarNavLayout): SidebarNavLayout {
 	return {
-		pinned: withoutKey(resolved.pinned, NEW_SESSION_NAV_KEY),
+		pinned: dedupe(resolved.pinned),
 		more: withoutKey(resolved.more, EXTENSIONS_NAV_KEY),
 	};
 }

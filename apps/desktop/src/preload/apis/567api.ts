@@ -7,6 +7,7 @@ export function create567Api(ipc: IpcRenderer): { api567: Api567Api } {
 		api567: {
 			getBilledUsage: () => ipc.invoke("agent567:usage:billed"),
 			getLocalUsageLog: () => ipc.invoke("agent567:usage:local"),
+			getLocalUsageCallDetail: (id) => ipc.invoke("agent567:usage:local-detail", id),
 			probeServiceRoute: (route, requestId) => ipc.invoke("agent567:service-route:probe", route, requestId),
 			refreshServiceRoutes: (force) => ipc.invoke("agent567:service-route:refresh", force === true),
 			selectServiceRoute: (route, requestId) => ipc.invoke("agent567:service-route:select", route, requestId),
@@ -30,6 +31,7 @@ export function create567Api(ipc: IpcRenderer): { api567: Api567Api } {
 			bindToken: (token) => ipc.invoke("vetta:567api:login-access-token", token),
 			refreshQuota: (force?: boolean) => ipc.invoke("vetta:567api:refresh-quota", force),
 			refreshGroups: () => ipc.invoke("vetta:567api:refresh-groups"),
+			syncLatestModels: () => ipc.invoke("vetta:567api:sync-latest-models"),
 			refreshGroupsInBackground: (options?: boolean | { force?: boolean; startup?: boolean }) =>
 				ipc.invoke("vetta:567api:refresh-background", options),
 			logout: () => ipc.invoke("vetta:567api:logout"),

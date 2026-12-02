@@ -2,6 +2,7 @@ import { PresetProvidersSectionView } from "./PresetProvidersSectionView";
 import type { PresetProvidersSectionModel } from "./usePresetProvidersSectionModel";
 import { useTranslation } from "react-i18next";
 import { SettingsPageShellView } from "@vetta-org/theme-ui/settings";
+import { Button } from "@shared/components/ui/button";
 import { SettingsAiAssist } from "../ai-assist";
 import { Api567GroupsSection } from "./Api567GroupsSection";
 import { ModelContextSettings } from "./ModelContextSettings";
@@ -34,7 +35,23 @@ export function ModelsSettingsView({
 	return (
 		<SettingsPageShellView
 			title={model.config ? t("modelSettings.title") : t("modelsTitle")}
-			headerAction={model.config ? <SettingsAiAssist tabId="models" /> : undefined}
+			headerAction={
+				model.config ? (
+					<div className="flex flex-wrap items-center gap-2">
+						<Button
+							type="button"
+							variant="outline"
+							size="sm"
+							disabled={model.modelSyncPending}
+							onClick={() => void model.onSyncLatestModels()}
+						>
+							<span aria-hidden className={`icon-[solar--refresh-linear] size-3.5 ${model.modelSyncPending ? "motion-safe:animate-spin" : ""}`} />
+							{model.modelSyncPending ? <span role="status">{t("modelSettings.sync.pending")}</span> : t("modelSettings.sync.button")}
+						</Button>
+						<SettingsAiAssist tabId="models" />
+					</div>
+				) : undefined
+			}
 			loading={!model.config}
 			loadingLabel={t("loading")}
 			footer={

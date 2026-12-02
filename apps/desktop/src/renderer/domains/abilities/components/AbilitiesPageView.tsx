@@ -1,17 +1,14 @@
-import { AbilitySpotlight } from "./AbilitySpotlight";
 import { DiscoveryFiltersView, DiscoverySearchStatusView, FilterSelectField } from "@vetta-org/theme-ui/skills";
 import { WorkspacePageHeader } from "@vetta-org/theme-ui/shared";
 import { SegmentedControl } from "@vetta-org/theme-ui/shared";
 import { Button, Popover, PopoverContent, PopoverTrigger } from "@vetta-org/ui";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { CapabilitiesTour } from "@shared/tour";
-import { showToast } from "@shared/store/toast-atoms";
 import { SettingsAiAssist } from "../../settings/ai-assist";
 import { resolveCategoryLabel } from "../lib/ability-presentation";
 import {
 	ABILITY_CATEGORY_CONNECTORS,
-	ABILITY_CATEGORY_INSTALLED,
 	ABILITY_CATEGORY_UNCATEGORIZED,
 	ABILITY_CATEGORY_VETTA_BUILTIN,
 	ENABLE_ABILITY_CATEGORIES,
@@ -40,6 +37,16 @@ export function AbilitiesPageView({
 	categorized = ENABLE_ABILITY_CATEGORIES,
 }: AbilitiesPageViewProps): JSX.Element {
 	const { t, i18n } = useTranslation("abilities");
+	const { discovery } = model;
+	const isPublic = model.scope === "discover" || model.scope === "public";
+	const isUpdates = model.scope === "updates";
+	const bulkRunning = model.bulkUpdate?.phase === "running";
+	const bulkPaused = model.bulkUpdate?.phase === "paused";
+	const updatesEmptyTitle = model.refreshing
+		? t("updates.checking")
+		: model.loadError
+			? t("updates.incomplete")
+			: t("empty.updates");
 	const skillFileInputRef = useRef<HTMLInputElement>(null);
 	const pluginFileInputRef = useRef<HTMLInputElement>(null);
 	const [sourcesDialogOpen, setSourcesDialogOpen] = useState(false);
@@ -63,7 +70,6 @@ export function AbilitiesPageView({
 		}),
 		[],
 	);
-	const wasRefreshing = useRef(model.refreshing);
 	const hasActiveFilter = Boolean(
 		model.searchQuery ||
 			model.typeFilter ||
@@ -75,37 +81,6 @@ export function AbilitiesPageView({
 	const activeFilterCount =
 		[model.typeFilter, model.category, model.reviewFilter !== "all", model.tagFilter].filter(Boolean).length +
 		Object.values(model.discovery?.filters ?? {}).filter((values) => values?.length).length;
-
-	useEffect(() => {
-		if (wasRefreshing.current && !model.refreshing) {
-			const statuses = model.marketplaceCatalog.snapshots
-				.map((snapshot) => snapshot.discovery)
-				.filter((status): status is NonNullable<typeof status> => Boolean(status));
-			if (statuses.length > 0) {
-				const loaded = statuses.reduce((sum, status) => sum + status.loaded, 0);
-				const total = statuses.reduce((sum, status) => sum + status.total, 0);
-				const incomplete = statuses.some((status) => status.failedShards > 0 || status.error);
-				const paged = statuses.some((status) => status.protocol === 2);
-				showToast({
-					variant: incomplete ? "warning" : "success",
-					title: t(paged ? "discoveryV2.indexTitle" : "discovery.toastTitle"),
-					message: t(
-						paged
-							? incomplete
-								? "discoveryV2.indexIncomplete"
-								: "discoveryV2.indexed"
-							: incomplete
-								? "discovery.toastIncomplete"
-								: "discovery.toastLoaded",
-						{ loaded, total },
-					),
-					durationMs: incomplete ? 0 : 4500,
-					...(incomplete ? { action: { label: t("actions.refresh"), onClick: model.refresh } } : {}),
-				});
-			}
-		}
-		wasRefreshing.current = model.refreshing;
-	}, [model.marketplaceCatalog.snapshots, model.refresh, model.refreshing, t]);
 
 	return (
 		<div className="relative flex h-full w-full min-w-0 flex-1 flex-col overflow-hidden">
@@ -143,12 +118,14 @@ export function AbilitiesPageView({
 									<span className="icon-[mdi--github] h-3.5 w-3.5" />
 									{t("sources.trigger")}
 								</Button>
-								<Button variant="ghost" size="sm" disabled={model.refreshing} onClick={model.refresh}>
-									<span
-										className={`icon-[solar--refresh-linear] h-3.5 w-3.5 ${model.refreshing ? "animate-spin" : ""}`}
-									/>
-									{t("actions.refresh")}
-								</Button>
+								{!isUpdates && (
+									<Button variant="ghost" size="sm" disabled={model.refreshing} onClick={model.refresh}>
+										<span
+											className={`icon-[solar--refresh-linear] h-3.5 w-3.5 ${model.refreshing ? "animate-spin" : ""}`}
+										/>
+										{t("actions.refresh")}
+									</Button>
+								)}
 								<SettingsAiAssist tabId="mcp" />
 							</>
 						}
@@ -156,8 +133,50 @@ export function AbilitiesPageView({
 					/>
 
 					<AbilitiesBanner />
-					{(model.scope === "discover" || model.scope === "public") && !hasActiveFilter && (
-						<AbilitySpotlight items={model.allItems} />
+					{isUpdates && (
+						<section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-3">
+							<div className="min-w-0">
+								<div className="flex items-center gap-2">
+									<h2 className="text-[13px] font-semibold text-foreground">{t("updates.title")}</h2>
+									{model.updateItems.length > 0 && (
+											<span className="text-[11px] text-muted-foreground">
+											{t("updates.count", { count: model.updateItems.length })}
+											</span>
+									)}
+								</div>
+								<p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
+									{model.bulkUpdate?.phase === "paused"
+										? t("updates.paused")
+										: model.bulkUpdate
+											? t("updates.updating", {
+													completed: model.bulkUpdate.completed,
+													total: model.bulkUpdate.total,
+												})
+											: t("updates.description")}
+								</p>
+							</div>
+							<div className="flex flex-wrap items-center gap-2">
+								<Button
+									size="sm"
+									variant="outline"
+									disabled={model.refreshing || bulkRunning || bulkPaused}
+									onClick={model.refresh}
+									aria-busy={model.refreshing}
+								>
+									<span className={`icon-[solar--refresh-linear] h-3.5 w-3.5 ${model.refreshing ? "animate-spin" : ""}`} />
+									{model.refreshing ? t("updates.checking") : t("updates.check")}
+								</Button>
+								<Button
+									size="sm"
+									variant="secondary"
+									disabled={model.refreshing || bulkRunning || (!bulkPaused && model.updateItems.length === 0)}
+									onClick={bulkPaused ? model.resumeBulkUpdate : model.updateAll}
+									aria-busy={bulkRunning}
+								>
+									{bulkPaused ? t("updates.continue") : t("updates.updateAll")}
+								</Button>
+							</div>
+						</section>
 					)}
 				</div>
 
@@ -214,12 +233,7 @@ export function AbilitiesPageView({
 											label={t("filter.category")}
 											value={model.category}
 											allLabel={t("filter.allCategories")}
-											options={[
-												{
-													value: ABILITY_CATEGORY_INSTALLED,
-													label: t("filter.installed", { count: model.installedCount }),
-												},
-												...model.categories.map((group) => ({
+											options={model.categories.map((group) => ({
 													value: group.category,
 													label:
 														group.category === ABILITY_CATEGORY_UNCATEGORIZED
@@ -233,8 +247,7 @@ export function AbilitiesPageView({
 																			group.categoryI18n,
 																			i18n.language,
 																		),
-												})),
-											]}
+											}))}
 											onValueChange={model.setCategory}
 										/>
 										<FilterSelectField
@@ -253,7 +266,7 @@ export function AbilitiesPageView({
 											options={model.availableTags.map((tag) => ({ value: tag, label: tag }))}
 											onValueChange={model.setTagFilter}
 										/>
-										{model.discovery && (
+											{isPublic && model.discovery && (
 											<DiscoveryFiltersView
 												title={t("discoveryV2.filtersTitle")}
 												allLabel={t("discoveryV2.all")}
@@ -323,6 +336,11 @@ export function AbilitiesPageView({
 									items={[
 										{ key: "discover" as AbilityScope, label: t("scope.discover") },
 										{ key: "mine" as AbilityScope, label: t("scope.mine") },
+									{
+										key: "updates" as AbilityScope,
+										label: t("scope.updates"),
+										badge: model.updateItems.length,
+									},
 									]}
 									value={model.scope}
 									onChange={model.setScope}
@@ -333,10 +351,15 @@ export function AbilitiesPageView({
 				</div>
 
 				<div className={`${ABILITIES_PAGE_CONTENT} flex flex-col gap-5 pb-8 pt-3`}>
-					{model.errors.length > 0 && (
+					{model.loadError && (
 						<div className="flex items-start gap-2 rounded-lg bg-muted/60 px-3 py-2 text-[12px] text-muted-foreground/70">
 							<span className="icon-[solar--info-circle-linear] mt-0.5 h-3.5 w-3.5 shrink-0" />
-							<span>{t("error.partial", { error: model.errors.join(" / ") })}</span>
+							<span>{t("error.partial", { error: model.loadError })}</span>
+						</div>
+					)}
+					{model.operationError && (
+						<div role="alert" className="rounded-lg bg-destructive/10 px-3 py-2 text-[12px] text-destructive">
+							{t("error.operationFailed", { error: model.operationError })}
 						</div>
 					)}
 					<div data-tour="capabilities-list">
@@ -352,12 +375,14 @@ export function AbilitiesPageView({
 									<p className="text-[13px] font-semibold text-foreground">
 										{hasActiveFilter
 											? t("empty.noMatch")
-											: model.scope === "discover" || (model.scope as string) === "public"
+											: isPublic
 												? t("empty.discover")
-												: t("empty.mine")}
+												: isUpdates
+												? updatesEmptyTitle
+													: t("empty.mine")}
 									</p>
 									<p className="mt-1 text-[11px] text-muted-foreground">
-										{hasActiveFilter ? t("empty.noMatchHint") : t("empty.hint")}
+										{hasActiveFilter ? t("empty.noMatchHint") : isUpdates ? t("empty.updatesHint") : t("empty.hint")}
 									</p>
 								</div>
 							</div>
@@ -418,58 +443,55 @@ export function AbilitiesPageView({
 							</div>
 						)}
 					</div>
-					{model.discovery?.active && (
+					{discovery?.active && (
 						<section className="flex flex-col gap-3" aria-label={t("discoveryV2.title")}>
 							<h2 className="text-[13px] font-semibold">{t("discoveryV2.title")}</h2>
 							<DiscoverySearchStatusView
 								label={t(
-									model.discovery.running
+									discovery.requestedPage || discovery.complete
+										? "discoveryV2.complete"
+										: discovery.running
 										? "discoveryV2.searching"
-										: model.discovery.complete
-											? "discoveryV2.complete"
-											: model.discovery.cancelled
+											: discovery.cancelled
 												? "discoveryV2.cancelled"
 												: "discoveryV2.partial",
-									{ count: model.discovery.matched },
+									{ count: discovery.matched },
 								)}
-								description={[
-									t("discoveryV2.progress", {
-										scanned: model.discovery.scanned,
-										total: model.discovery.total,
-									}),
-									model.discovery.failed ? t("discoveryV2.failed", { count: model.discovery.failed }) : "",
-								]
-									.filter(Boolean)
-									.join(" · ")}
-								pageLabel={t("discoveryV2.page", { page: model.discovery.offset / 60 + 1 })}
-								running={model.discovery.running}
-								canRetry={!model.discovery.running && !model.discovery.complete}
-								canPrevious={model.discovery.offset > 0}
-								canNext={model.discovery.hasNext}
+								description={
+									discovery.requestedPage
+										? t(
+												discovery.running
+													? "discoveryV2.loadingPage"
+													: discovery.cancelled
+														? "discoveryV2.cancelledPage"
+														: "discoveryV2.failedPage",
+												{ page: discovery.requestedPage },
+											)
+										: discovery.complete
+											? ""
+											: t("discoveryV2.progress", { scanned: discovery.scanned, total: discovery.total })
+								}
+								pageLabel={t("discoveryV2.page", { page: discovery.pageNumber })}
+								running={discovery.running}
+								canRetry={!discovery.running && !discovery.complete}
+								canPrevious={discovery.pageNumber > 1}
+								canNext={discovery.hasNext}
 								labels={{
-									cancel: t("discoveryV2.cancel"),
-									retry: t("discoveryV2.retry"),
+									cancel: t(discovery.requestedPage ? "actions.cancel" : "discoveryV2.cancel"),
+									retry: discovery.requestedPage
+										? t("discoveryV2.retryPage", { page: discovery.requestedPage })
+										: t("discoveryV2.retry"),
 									previous: t("discoveryV2.previous"),
 									next: t("discoveryV2.next"),
 								}}
-								onCancel={model.discovery.cancel}
-								onRetry={model.discovery.retry}
-								onPrevious={model.discovery.previous}
-								onNext={model.discovery.next}
+								onCancel={discovery.cancel}
+								onRetry={discovery.retry}
+								onPrevious={discovery.previous}
+								onNext={discovery.next}
 							/>
-							{model.marketplaceCatalog.snapshots
-								.filter(
-									(snapshot) =>
-										snapshot.discovery?.protocol === 2 && snapshot.discovery.legacy?.status === "frozen",
-								)
-								.map((snapshot) => (
-									<p key={snapshot.sourceId} className="text-[11px] text-muted-foreground">
-										{t("discoveryV2.frozen", { version: snapshot.discovery?.legacy?.catalogVersion })}
-									</p>
-								))}
-							{model.discovery.items.length > 0 ? (
+							{discovery.items.length > 0 ? (
 								<div className={ABILITY_CARD_GRID}>
-									{model.discovery.items.map((item) => (
+									{discovery.items.map((item) => (
 										<AbilityCard
 											key={item.id}
 											item={item}
@@ -480,7 +502,7 @@ export function AbilitiesPageView({
 								</div>
 							) : (
 								<p className="py-6 text-center text-[12px] text-muted-foreground">
-									{t(model.discovery.complete ? "discoveryV2.emptyComplete" : "discoveryV2.emptyPending")}
+									{t(discovery.complete ? "discoveryV2.emptyComplete" : "discoveryV2.emptyPending")}
 								</p>
 							)}
 						</section>

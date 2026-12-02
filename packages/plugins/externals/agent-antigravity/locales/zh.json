@@ -1,0 +1,4 @@
+{
+	"plugin.name": "Antigravity 会话接入",
+	"plugin.description": "从「外部会话桥接」查看本机或 SSH 主机上的 Antigravity 会话，并在授权后继续对话。"
+}

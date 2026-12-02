@@ -205,6 +205,8 @@ export async function createCliSessionAssembly(options: CliSessionAssemblyOption
 		const sessionOptions: CodingAgentRuntimeSessionOptions = {
 			sessionId: options.sessionId,
 			cwd: bootstrap.cwd,
+			// Claw can restart an existing conversation after the user explicitly changes its model.
+			...(parsed.model ? { model: options.initialModel, thinkingLevel: options.initialThinkingLevel } : {}),
 			memoryMode: parsed.memoryMode || parsed.memoryFile !== undefined,
 			memoryFile: parsed.memoryFile,
 		};

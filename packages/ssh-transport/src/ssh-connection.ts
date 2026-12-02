@@ -612,7 +612,7 @@ export class SshConnection {
 	openChannel(
 		remoteCommand: string,
 		onStdout: (chunk: Uint8Array) => void,
-		options: { readonly requestTty?: boolean } = {},
+		options: { readonly requestTty?: boolean; readonly disableForwarding?: boolean } = {},
 	): SshProcessChannel | undefined {
 		if (!this.options.runner.open) return undefined;
 		const argv = buildSshArgv(
@@ -621,10 +621,51 @@ export class SshConnection {
 				controlPath: this.options.controlPath,
 				connectTimeoutSeconds: this.options.connectTimeoutSeconds,
 				requestTty: options.requestTty,
+				disableForwarding: options.disableForwarding,
 			},
 			remoteCommand,
 		);
 		return this.options.runner.open({ argv, onStdout, env: this.options.env });
+	}
+
+	/** Start a fixed argv command using the same login PATH and owned process cleanup as exec. */
+	async openManagedChannel(
+		command: string,
+		args: readonly string[],
+		cwd: string,
+		onStdout: (chunk: Uint8Array) => void,
+	): Promise<SshProcessChannel> {
+		await this.probePlatform();
+		const token = `vetta-exec-${randomBytes(8).toString("hex")}`;
+		const argv = [command, ...args].map(quoteShellArgument).join(" ");
+		const channel = this.openChannel(
+			buildRemoteCommand(`exec ${argv}`, { cwd, processToken: token, protocolStdout: true }),
+			onStdout,
+			{ disableForwarding: true },
+		);
+		if (!channel) throw new Error("SSH transport does not support streaming commands");
+		let cleanupStarted = false;
+		let ended = false;
+		const stop = () => {
+			if (cleanupStarted) return;
+			cleanupStarted = true;
+			void this.run(buildKillCommand(token), { timeoutMs: REMOTE_KILL_TIMEOUT_MS }).catch(() => {});
+		};
+		void channel.exited.then(({ exitCode }) => {
+			ended = true;
+			if (exitCode === null || exitCode === SSH_TRANSPORT_FAILURE_EXIT_CODE) stop();
+		});
+		return {
+			write: (data) => channel.write(data),
+			end: () => channel.end(),
+			kill: () => {
+				if (!ended) {
+					stop();
+					channel.kill();
+				}
+			},
+			exited: channel.exited,
+		};
 	}
 
 	/**

@@ -162,8 +162,8 @@ export function ThinkingBlockContent({ children }: { readonly children: ReactNod
 			exportPanel={exportMode}
 			hidden={exportMode && !expanded}
 		>
-			<div className="ml-4 border-l border-border/50 pl-3 pt-1 pb-2">
-				<div className="whitespace-pre-wrap break-words text-[12px] leading-[1.6] text-muted-foreground/70">
+				<div className="ml-4 border-l border-border/50 pl-3 pt-1 pb-2">
+					<div className="max-h-[min(50vh,24rem)] overflow-y-auto overscroll-contain whitespace-pre-wrap break-words text-[12px] leading-[1.6] text-muted-foreground/70">
 					{children}
 				</div>
 			</div>

@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { getAgent567HomePath } from "@567agent/action-rpc";
+import type { LocalAgentClientId } from "@567agent/agent-bridge";
 import type { SshHost } from "@567agent/ssh-transport";
 import { atomicWriteJSON } from "@567agent/toolkit/atomic-write";
 import { type AppIconId, normalizeAppIconId } from "../../shared/app-icon.js";
@@ -12,7 +13,6 @@ import { normalizeShortcutsConfig, type ShortcutsConfig } from "../../shared/sho
 import { normalizeUiZoomFactor } from "../../shared/ui-zoom.js";
 import { normalizeUpdaterPreferences, type UpdaterPreferences } from "../../shared/updater-preferences.js";
 import { isAgentMode } from "../agent-modes/index.js";
-import { getAppLogger } from "../logger.js";
 import { sshHostStore } from "../ssh/ssh-host-store.js";
 import { migrateLegacyWorkspace } from "./legacy-workspace-migration.js";
 import { projectStatePath } from "./project-state-paths.js";
@@ -68,6 +68,12 @@ export interface DesktopConfig {
 	defaultAgentMode?: string;
 	experimental?: ExperimentalConfig;
 	imageGeneration?: ImageGenerationConfig;
+	/** User-selected local executable paths for external Agent clients. */
+	externalAgentCliPaths?: Partial<Record<LocalAgentClientId, string>>;
+	/** Allow 567 Agent to send prompts to external Agent sessions. Defaults off. */
+	agentBridgeSendEnabled?: boolean;
+	/** Present supported external tool requests for a one-time decision. Defaults off. */
+	agentBridgeApprovalEnabled?: boolean;
 	knowledgeBase?: KnowledgeBaseConfig;
 	shortcuts?: ShortcutsConfig;
 	quickPanel?: QuickPanelConfig;
@@ -128,6 +134,8 @@ const DEFAULT_CONFIG: DesktopConfig = {
 	debugMode: false,
 	notificationsEnabled: true,
 	experimental: { vettaCli: true, agentSkills: true },
+	agentBridgeSendEnabled: false,
+	agentBridgeApprovalEnabled: false,
 	imageGeneration: {},
 	shortcuts: { bindings: {} },
 	quickPanel: { trigger: "none", postSendBehavior: "foreground" },
@@ -248,6 +256,26 @@ export function normalizeImageGeneration(value: unknown): ImageGenerationConfig 
 	};
 }
 
+const EXTERNAL_AGENT_CLIENTS: readonly LocalAgentClientId[] = [
+	"dsh",
+	"pi",
+	"codex",
+	"claude",
+	"opencode",
+	"antigravity",
+];
+
+export function normalizeExternalAgentCliPaths(value: unknown): DesktopConfig["externalAgentCliPaths"] {
+	if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+	const input = value as Record<string, unknown>;
+	const paths: Partial<Record<LocalAgentClientId, string>> = {};
+	for (const client of EXTERNAL_AGENT_CLIENTS) {
+		const path = input[client];
+		if (typeof path === "string" && path.trim()) paths[client] = path.trim();
+	}
+	return Object.keys(paths).length > 0 ? paths : undefined;
+}
+
 export async function readDesktopConfig(): Promise<DesktopConfig> {
 	try {
 		const raw = await readFile(CONFIG_PATH, "utf8");
@@ -309,6 +337,9 @@ function parseDesktopConfig(parsed: Record<string, unknown>): DesktopConfig {
 		uiZoomFactor: typeof parsed.uiZoomFactor === "number" ? normalizeUiZoomFactor(parsed.uiZoomFactor) : undefined,
 		experimental: normalizeExperimental(parsed.experimental),
 		imageGeneration: normalizeImageGeneration(parsed.imageGeneration),
+		externalAgentCliPaths: normalizeExternalAgentCliPaths(parsed.externalAgentCliPaths),
+		agentBridgeSendEnabled: parsed.agentBridgeSendEnabled === true,
+		agentBridgeApprovalEnabled: parsed.agentBridgeApprovalEnabled === true,
 		knowledgeBase: normalizeKnowledgeBase(parsed.knowledgeBase),
 		shortcuts: normalizeShortcuts(parsed.shortcuts),
 		quickPanel: normalizeQuickPanel(parsed.quickPanel),
@@ -344,7 +375,9 @@ function emitConfigChanged(previous: DesktopConfig, next: DesktopConfig): void {
 		try {
 			handler(previous, next);
 		} catch (error) {
-			getAppLogger("config").warn("config change observer failed", error);
+			// Keep the config store usable by the Node-only agent-rpc entry. Loading the
+			// desktop logger here would pull Electron into that packaged subprocess.
+			console.warn("config change observer failed", error);
 		}
 	}
 }
@@ -396,6 +429,15 @@ export async function persistAgent567CliPaths(paths: {
 		if (config.agent567AppPath === paths.agent567AppPath && config.agent567CliAppPath === paths.agent567CliAppPath)
 			return config;
 		return { ...config, ...paths };
+	});
+}
+
+export async function persistExternalAgentCliPath(client: LocalAgentClientId, path: string | undefined): Promise<void> {
+	await updateDesktopConfig((config) => {
+		const current = { ...(config.externalAgentCliPaths ?? {}) };
+		if (path?.trim()) current[client] = path.trim();
+		else delete current[client];
+		return { ...config, externalAgentCliPaths: Object.keys(current).length > 0 ? current : undefined };
 	});
 }
 

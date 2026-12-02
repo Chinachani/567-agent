@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isShortAbilityKeyword, matchesAbilityNamePrefix, normalizeAbilityKeyword } from "./ability-search.js";
 
 export const MCP_DISCOVERY_CATEGORIES = [
 	"ai-agents",
@@ -87,17 +88,17 @@ export function discoveryRecordMatches(
 	},
 	query: Pick<McpDiscoveryQuery, "keyword" | "filters">,
 ): boolean {
-	const keyword = query.keyword.trim().toLowerCase();
-	if (
-		keyword &&
-		![
-			row.slug,
-			row.name,
-			row.description,
-			...Object.values(row.detail.i18n ?? {}).flatMap((value) => [value.name ?? "", value.description ?? ""]),
-		].some((text) => text.toLowerCase().includes(keyword))
-	)
-		return false;
+	const keyword = normalizeAbilityKeyword(query.keyword);
+	if (keyword) {
+		const localized = Object.values(row.detail.i18n ?? {});
+		const names = [row.slug, row.name, ...localized.map((value) => value.name ?? "")];
+		const matched = isShortAbilityKeyword(keyword)
+			? names.some((name) => matchesAbilityNamePrefix(name, keyword))
+			: [...names, row.description, ...localized.map((value) => value.description ?? "")].some((text) =>
+					text.toLowerCase().includes(keyword),
+				);
+		if (!matched) return false;
+	}
 	return MCP_DISCOVERY_FACETS.every((key) => {
 		const values = key === "tags" ? row.tags : row.mcpMetadata[key];
 		return (query.filters[key] ?? []).every((value) =>

@@ -71,10 +71,15 @@ export function createMcpToolResultPolicy(options: McpToolResultPolicyOptions): 
 	return {
 		async project(result, context) {
 			const converted = convertMcpContent(result.content);
-			const content = converted.content;
-			const serializedResult = JSON.stringify(result);
+			const structuredText = readStructuredText(result);
+			const content = appendStructuredText(converted.content, structuredText);
+			const serializedResult = serializeModelArtifact(result);
 			const resultBytes = utf8ByteLength(serializedResult);
-			if (resultBytes <= maxInlineResultBytes) return projectResult(content, result, result);
+			if (
+				resultBytes <= maxInlineResultBytes &&
+				(!hasResultMetadata(result) || utf8ByteLength(JSON.stringify(result)) <= maxInlineResultBytes)
+			)
+				return projectResult(content, result, result);
 
 			let artifact: McpToolResultArtifact;
 			try {
@@ -86,7 +91,11 @@ export function createMcpToolResultPolicy(options: McpToolResultPolicyOptions): 
 				});
 			} catch {
 				// Never discard the only copy of a tool result when auxiliary storage fails.
-				return projectResult(content, result, result);
+				return projectResult(
+					appendStructuredText(converted.content, structuredText, maxInlineResultBytes),
+					result,
+					result,
+				);
 			}
 
 			const text = content
@@ -123,7 +132,57 @@ export function createMcpToolResultPolicy(options: McpToolResultPolicyOptions): 
 }
 
 export function preserveMcpToolResult(result: McpToolCallResult): RuntimeToolResult {
-	return projectResult(convertMcpContent(result.content).content, result, result);
+	const content = appendStructuredText(
+		convertMcpContent(result.content).content,
+		readStructuredText(result),
+		DEFAULT_MCP_MAX_INLINE_RESULT_BYTES,
+	);
+	return projectResult(content, result, result);
+}
+
+function readStructuredText(result: McpToolCallResult): string | undefined {
+	if (
+		result.structuredContent === undefined ||
+		result.content.some((item) => item.type === "text" && item.text.trim().length > 0)
+	) {
+		return;
+	}
+	return JSON.stringify(result.structuredContent);
+}
+
+function appendStructuredText(
+	content: RuntimeToolResult["content"],
+	structuredText: string | undefined,
+	maxBytes?: number,
+): RuntimeToolResult["content"] {
+	if (structuredText === undefined) return content;
+	let text = structuredText;
+	if (maxBytes !== undefined && utf8ByteLength(text) > maxBytes) {
+		const notice = "\n[Structured result truncated]";
+		const head = sliceUtf8Start(text, Math.max(0, maxBytes - utf8ByteLength(notice)));
+		text = head + sliceUtf8Start(notice, maxBytes);
+	}
+	return [...content, { type: "text", text }];
+}
+
+function serializeModelArtifact(result: McpToolCallResult): string {
+	// The model can read the artifact path. MCP Apps receive the original result separately.
+	const { _meta: _resultMeta, ...publicResult } = result;
+	const content = result.content.map(({ _meta: _contentMeta, ...item }) => {
+		if (item.type !== "resource") return item;
+		const { _meta: _resourceMeta, ...resource } = item.resource;
+		return { ...item, resource };
+	});
+	return JSON.stringify({ ...publicResult, content });
+}
+
+function hasResultMetadata(result: McpToolCallResult): boolean {
+	return (
+		result._meta !== undefined ||
+		result.content.some(
+			(item) => item._meta !== undefined || (item.type === "resource" && item.resource._meta !== undefined),
+		)
+	);
 }
 
 function projectResult(

@@ -28,6 +28,7 @@
 	"dependencies": {
 		"@567agent/ai": "workspace:*",
 		"@567agent/action-rpc": "workspace:*",
+		"@567agent/agent-bridge": "workspace:*",
 		"@567agent/coding-agent": "workspace:*",
 		"@567agent/ecosystem-adapter": "workspace:*",
 		"@567agent/runtime-core": "workspace:*",
@@ -36,6 +37,7 @@
 		"@567agent/runtime-storage": "workspace:*",
 		"@567agent/runtime-subagents": "workspace:*",
 		"chalk": "^5.5.0",
+		"cross-spawn": "^7.0.6",
 		"zod": "^4.4.3"
 	},
 	"optionalDependencies": {
@@ -43,7 +45,8 @@
 	},
 	"devDependencies": {
 		"typescript": "^5.9.2",
-		"@types/node": "^22.10.5"
+		"@types/node": "^22.10.5",
+		"@types/cross-spawn": "^6.0.6"
 	},
 	"author": "567wiki <907746241@qq.com>",
 	"license": "Apache-2.0",

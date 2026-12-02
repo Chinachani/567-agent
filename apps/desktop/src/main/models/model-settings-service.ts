@@ -78,7 +78,7 @@ export interface ModelSettingsServiceOptions {
 	readonly onConfigChanged?: (providerIds: readonly string[]) => void;
 }
 
-const MODELS_CONFIG_PATH = join(getAgent567HomePath(), "agent", "models.json");
+export const MODELS_CONFIG_PATH = join(getAgent567HomePath(), "agent", "models.json");
 const DEFAULT_MODELS_CONFIG: ModelsConfig = { providers: {} };
 export const MASKED_MODEL_API_KEY = "***";
 
@@ -164,19 +164,33 @@ export function normalizeModelsConfig(
 }
 
 export function readModelsConfigSync(): ModelsConfig {
+	return readModelsConfigFileSync() ?? { providers: {} };
+}
+
+export function parseModelsConfigDocument(raw: string): ModelsConfig {
+	const parsed = JSON.parse(raw) as Partial<ModelsConfig>;
+	if (!parsed?.providers || typeof parsed.providers !== "object" || Array.isArray(parsed.providers)) {
+		throw new Error("Invalid model provider map");
+	}
+	if (parsed.defaultModel !== undefined && typeof parsed.defaultModel !== "string") {
+		throw new Error("Invalid default model");
+	}
+	if (
+		Object.values(parsed.providers).some(
+			(provider) => !provider || typeof provider !== "object" || Array.isArray(provider),
+		)
+	) {
+		throw new Error("Invalid model provider");
+	}
+	return { ...parsed, providers: parsed.providers };
+}
+
+/** An unreadable or incomplete external edit must not invalidate the loaded catalog. */
+export function readModelsConfigFileSync(path = MODELS_CONFIG_PATH): ModelsConfig | null {
 	try {
-		const raw = readFileSync(MODELS_CONFIG_PATH, "utf8");
-		const parsed = JSON.parse(raw) as Partial<ModelsConfig>;
-		return normalizeModelsConfig({
-			...DEFAULT_MODELS_CONFIG,
-			...parsed,
-			providers:
-				typeof parsed.providers === "object" && parsed.providers !== null && !Array.isArray(parsed.providers)
-					? parsed.providers
-					: {},
-		});
-	} catch {
-		return { providers: {} };
+		return normalizeModelsConfig(parseModelsConfigDocument(readFileSync(path, "utf8")));
+	} catch (error) {
+		return (error as NodeJS.ErrnoException)?.code === "ENOENT" ? DEFAULT_MODELS_CONFIG : null;
 	}
 }
 
@@ -184,8 +198,10 @@ export async function readModelsConfig(): Promise<ModelsConfig> {
 	return readModelsConfigSync();
 }
 
-export async function writeModelsConfig(config: ModelsConfig): Promise<void> {
-	atomicWriteJSON(MODELS_CONFIG_PATH, normalizeModelsConfig(config));
+export function writeModelsConfig(config: ModelsConfig): ModelsConfig {
+	const normalized = normalizeModelsConfig(config);
+	atomicWriteJSON(MODELS_CONFIG_PATH, normalized);
+	return normalized;
 }
 
 function maskSecret(value: string | undefined): string | undefined {
@@ -363,6 +379,19 @@ export class ModelSettingsService {
 			if (!next) return false;
 			await this.persist(next, current, "resolved");
 			return true;
+		});
+	}
+
+	/**
+	 * models.json 被应用外程序改过（如 Magpie 在 Agents 页接入或断开 567 Agent）之后调用：
+	 * 不写盘，只让运行时重读并通知目录和权限状态刷新。
+	 */
+	async reloadAfterExternalChange(providerIds: readonly string[]): Promise<void> {
+		await this.runMutation(async () => {
+			await this.ensureLegacyCredentialsMigrated();
+			await this.options.refreshRegistry();
+			this.notifyProviderAccessChanged(providerIds);
+			this.options.onConfigChanged?.(providerIds);
 		});
 	}
 

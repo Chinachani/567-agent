@@ -1,0 +1,4 @@
+{
+	"plugin.name": "Claude Code Session Connector",
+	"plugin.description": "Browse Claude Code sessions on this computer or an SSH host from External Session Bridge and continue them after you allow sending."
+}

@@ -8,6 +8,7 @@ import {
 	CreateMessageRequestSchema,
 	ElicitRequestSchema,
 	ListRootsRequestSchema,
+	ToolListChangedNotificationSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 import type {
 	McpCapabilities,
@@ -33,6 +34,7 @@ export interface McpHttpSdkSessionOptions {
 	readonly timeout: number;
 	readonly serverName: string;
 	readonly interactionHandlers?: McpServerInteractionHandlers;
+	readonly onToolListChanged?: () => void;
 }
 
 export interface McpHttpSdkSession {
@@ -84,6 +86,11 @@ class DefaultMcpHttpSdkSession implements McpHttpSdkSession {
 		this.transport = createMcpSdkTransport(options.transport ?? "streamable-http", options.url, options);
 		this.client = new Client(options.clientInfo, { capabilities: options.capabilities ?? {} });
 		this.registerInteractionHandlers();
+		if (options.onToolListChanged) {
+			this.client.setNotificationHandler(ToolListChangedNotificationSchema, async () =>
+				options.onToolListChanged?.(),
+			);
+		}
 	}
 
 	async connect(): Promise<void> {

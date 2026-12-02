@@ -3,6 +3,7 @@ package org.agent567.android.domain.remote
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.test.assertNotNull
 
 class PairingInviteTest {
     @Test
@@ -20,6 +21,16 @@ class PairingInviteTest {
             "wss://relay.example/v1/relay/pairing_0123456789abcdefghijklmno/mobile#pairing=resume_0123456789abcdefghijklmnopqrstuvwxyz",
             buildMobileResumeTarget(invite, "resume_0123456789abcdefghijklmnopqrstuvwxyz"),
         )
+    }
+
+    @Test
+    fun parsesResumeOnlyAddressUpdateButRejectsAnEmptyOrMalformedBootstrap() {
+        val qr = "agent567://pair?relay=https%3A%2F%2Frelay.example&pairingId=pairing_0123456789abcdefghijklmno"
+        assertNull(assertNotNull(parsePairingInvite(qr)).bootstrapSecret)
+        assertNull(parsePairingInvite("$qr&bootstrap="))
+        assertNull(parsePairingInvite("$qr&bootstrap=%ZZ"))
+        assertNull(parsePairingInvite("$qr&relay=https%3A%2F%2Fother.example"))
+        assertNull(parsePairingInvite(qr.replace("relay.example", "user%40relay.example")))
     }
 
     @Test

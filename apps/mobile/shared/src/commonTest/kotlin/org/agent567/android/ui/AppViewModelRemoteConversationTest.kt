@@ -17,6 +17,7 @@ import kotlinx.coroutines.test.setMain
 import org.agent567.android.app.AppContainer
 import org.agent567.android.app.AppPreferences
 import org.agent567.android.core.auth.InMemoryTokenStore
+import org.agent567.android.core.auth.SettingsSecretStore
 import org.agent567.android.core.model.ChatMessage
 import org.agent567.android.core.model.LlmModel
 import org.agent567.android.core.model.ChatQuestion
@@ -32,6 +33,7 @@ import org.agent567.android.domain.conversation.RemoteSessionModelCatalog
 import org.agent567.android.domain.device.ConnectChannel
 import org.agent567.android.domain.device.DesktopDevice
 import org.agent567.android.domain.device.DeviceStatus
+import org.agent567.android.domain.remote.PairingRoute
 import org.agent567.android.domain.remote.buildMobileBootstrapTarget
 import org.agent567.android.domain.remote.buildMobileResumeTarget
 import org.agent567.android.domain.remote.parsePairingInvite
@@ -50,6 +52,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -334,7 +337,7 @@ class AppViewModelRemoteConversationTest {
     fun retryingFailedDesktopTurnForwardsRetryAndTargetTurn() =
         runTest(dispatcher) {
             val gateway = FakeRemoteConversationGateway().apply {
-                streamEvents = listOf(ChatStreamEvent.Error(IllegalStateException("连接中断")))
+                streamEvents = listOf(ChatStreamEvent.State("error", detail = "电脑端模型执行失败"))
             }
             val container = container(gateway)
             val viewModel = AppViewModel(container)
@@ -640,50 +643,154 @@ class AppViewModelRemoteConversationTest {
         }
 
     @Test
-    fun savedPairingUsesResumeCredentialBeforeBootstrapFallback() =
+    fun resumeOnlyScanUpdatesLanAddressAndRestoresUsingTheSameProtectedCredential() =
         runTest(dispatcher) {
-            val gateway = FakeRemoteConversationGateway().apply { connectResults = listOf(false, true) }
-            val preferences = AppPreferences(MapSettings())
-            val inviteText =
-                "vetta://pair?relay=https%3A%2F%2Frelay.example&pairingId=pairing_0123456789abcdefghijklmno&bootstrap=secret_0123456789abcdefghijklmnopqrstuvwxyz"
-            val invite = requireNotNull(parsePairingInvite(inviteText))
-            val resume = "resume_0123456789abcdefghijklmnopqrstuvwxyz"
-            preferences.remotePairingId = invite.pairingId
-            preferences.remoteResumeSecret = resume
-            val viewModel = AppViewModel(container(gateway, preferences))
+            val settings = MapSettings()
+            val encryptedStoreFixture = MapSettings()
+            fun preferences() = AppPreferences(settings, SettingsSecretStore(encryptedStoreFixture))
+            val original = requireNotNull(parsePairingInvite(pairingQr()))
+            val gateway = FakeRemoteConversationGateway()
+            val vm = AppViewModel(container(gateway, preferences()))
             advanceUntilIdle()
 
-            viewModel.connectDesktop(inviteText)
+            vm.handlePairingInvite(pairingQr())
             advanceUntilIdle()
+            val paired = assertNotNull(preferences().pairedDesktop)
+            assertEquals(buildMobileBootstrapTarget(original.copy(relayBaseUrl = original.lanBaseUrl!!), paired.resumeSecret), gateway.connectTargets.single())
+            assertTrue(settings.keys.none { settings.getStringOrNull(it)?.contains(paired.resumeSecret) == true })
+            assertTrue(settings.keys.none { settings.getStringOrNull(it)?.contains(PAIRING_BOOTSTRAP) == true })
+            assertEquals(setOf(PairingRoute.Relay), paired.bootstrapRoutes)
 
-            assertEquals(
-                listOf(
-                    buildMobileResumeTarget(invite, resume),
-                    buildMobileBootstrapTarget(invite, resume),
-                ),
-                gateway.connectTargets,
-            )
-            assertEquals(null, viewModel.state.value.remoteError)
+            val refreshedQr = pairingQr(lanHost = "192.0.2.11", bootstrap = null)
+            val refreshed = requireNotNull(parsePairingInvite(refreshedQr))
+            vm.connectDesktop(refreshedQr)
+            advanceUntilIdle()
+            val restored = assertNotNull(preferences().pairedDesktop)
+            val refreshedLan = buildMobileResumeTarget(refreshed.copy(relayBaseUrl = refreshed.lanBaseUrl!!), paired.resumeSecret)
+            assertEquals(refreshedLan, gateway.connectTargets.last())
+            assertEquals(paired.resumeSecret, restored.resumeSecret)
+            assertEquals(paired.mobileDeviceId, restored.mobileDeviceId)
+            assertEquals(refreshed.lanBaseUrl, restored.invite.lanBaseUrl)
+            assertNull(vm.state.value.remoteError)
+
+            // A new process outside the LAN tries both resume routes before enrolling the alternate relay.
+            val restartGateway = FakeRemoteConversationGateway().apply {
+                devices.value = emptyList()
+                connectResults = listOf(false, false, true)
+            }
+            AppViewModel(container(restartGateway, preferences()))
+            advanceUntilIdle()
+            val cloud = original.copy(lanCertificateFingerprint = null)
+            assertEquals(listOf(refreshedLan, buildMobileResumeTarget(cloud, paired.resumeSecret), buildMobileBootstrapTarget(cloud, paired.resumeSecret)), restartGateway.connectTargets)
+            val afterRelay = assertNotNull(preferences().pairedDesktop)
+            assertEquals(paired.mobileDeviceId, afterRelay.mobileDeviceId)
+            assertEquals(paired.resumeSecret, afterRelay.resumeSecret)
+            assertTrue(afterRelay.bootstrapRoutes.isEmpty())
+            assertNull(afterRelay.invite.bootstrapSecret)
         }
 
     @Test
-    fun failedNewPairingDoesNotReplaceSavedResumeCredential() =
+    fun resumeOnlyScanRejectsAnUnpairedDeviceChangedTrustOrForgottenPairing() =
         runTest(dispatcher) {
-            val gateway = FakeRemoteConversationGateway().apply { connectResults = listOf(false) }
+            val gateway = FakeRemoteConversationGateway()
             val preferences = AppPreferences(MapSettings())
-            preferences.remotePairingId = "existing-pairing"
-            preferences.remoteResumeSecret = "existing-resume"
-            val viewModel = AppViewModel(container(gateway, preferences))
+            val vm = AppViewModel(container(gateway, preferences))
             advanceUntilIdle()
 
-            viewModel.connectDesktop(
-                "vetta://pair?relay=https%3A%2F%2Frelay.example&pairingId=pairing_0123456789abcdefghijklmno&bootstrap=secret_0123456789abcdefghijklmnopqrstuvwxyz",
-            )
+            vm.connectDesktop(pairingQr(bootstrap = null))
+            advanceUntilIdle()
+            assertTrue(gateway.connectTargets.isEmpty())
+            assertEquals(Str.remoteResumeInviteNeedsPairing, vm.state.value.remoteError?.message)
+            vm.handlePairingInvite(pairingQr())
+            advanceUntilIdle()
+            val paired = assertNotNull(preferences.pairedDesktop)
+
+            for (qr in listOf(pairingQr(fingerprint = "b".repeat(64), bootstrap = null), pairingQr(relay = "other.example", bootstrap = null))) {
+                vm.handlePairingInvite(qr)
+                advanceUntilIdle()
+                assertEquals(Str.remotePairingChangedHint, vm.state.value.remoteError?.message)
+                assertEquals(1, gateway.connectCalls)
+            }
+            vm.handlePairingInvite(pairingQr(id = "another_pairing_0123456789abcdefghijklmnopqrstuvwxyz", bootstrap = null))
+            advanceUntilIdle()
+            assertEquals(Str.remoteResumeInviteNeedsPairing, vm.state.value.remoteError?.message)
+            assertEquals(1, gateway.connectCalls)
+            assertEquals(paired.resumeSecret, preferences.pairedDesktop?.resumeSecret)
+
+            vm.disconnectDesktop("desktop-1")
+            advanceUntilIdle()
+            assertNull(preferences.pairedDesktop)
+            assertNull(preferences.pendingDesktopPairing)
+            vm.handlePairingInvite(pairingQr(bootstrap = null))
+            advanceUntilIdle()
+            assertEquals(1, gateway.connectCalls)
+            assertEquals(Str.remoteResumeInviteNeedsPairing, vm.state.value.remoteError?.message)
+
+            vm.handlePairingInvite(pairingQr(fingerprint = "b".repeat(64), id = LEGACY_PAIRING_ID))
+            advanceUntilIdle()
+            val reauthorized = assertNotNull(preferences.pairedDesktop)
+            assertEquals(2, gateway.connectCalls)
+            assertTrue(gateway.connectTargets.last().contains("&resume="))
+            assertTrue(reauthorized.resumeSecret != paired.resumeSecret)
+        }
+
+    @Test
+    fun legacyPairingRefreshMigratesCredentialAndPreservesItsColdStartIdentity() =
+        runTest(dispatcher) {
+            val settings = MapSettings()
+            val secrets = SettingsSecretStore(MapSettings())
+            val original = assertNotNull(parsePairingInvite(pairingQr(id = LEGACY_PAIRING_ID)))
+            settings.putString("agent567.prefs.remote_pairing_id", LEGACY_PAIRING_ID)
+            settings.putString("agent567.prefs.remote_relay_url", original.relayBaseUrl)
+            settings.putString("agent567.prefs.remote_lan_url", original.lanBaseUrl!!)
+            settings.putString("agent567.prefs.remote_lan_fingerprint", original.lanCertificateFingerprint!!)
+            secrets.put("agent567.prefs.remote_resume", LEGACY_RESUME)
+            val oldLan = original.copy(relayBaseUrl = original.lanBaseUrl)
+            val previousId = "mobile-${buildMobileResumeTarget(oldLan, LEGACY_RESUME).hashCode().toUInt().toString(16)}"
+            val gateway = FakeRemoteConversationGateway()
+            val vm = AppViewModel(container(gateway, AppPreferences(settings, secrets)))
             advanceUntilIdle()
 
-            assertEquals("existing-pairing", preferences.remotePairingId)
-            assertEquals("existing-resume", preferences.remoteResumeSecret)
-            assertEquals(Str.remoteConnectFailed, viewModel.state.value.remoteError?.title)
+            vm.handlePairingInvite(pairingQr(id = LEGACY_PAIRING_ID, lanHost = "192.0.2.11", bootstrap = null))
+            advanceUntilIdle()
+
+            val migrated = assertNotNull(AppPreferences(settings, secrets).pairedDesktop)
+            assertEquals(previousId, migrated.mobileDeviceId)
+            assertEquals(LEGACY_RESUME, migrated.resumeSecret)
+            assertEquals("https://192.0.2.11:9443", migrated.invite.lanBaseUrl)
+            assertEquals(migrated.targets().first().resume, gateway.connectTargets.single())
+            assertNull(secrets.get("agent567.prefs.remote_resume"))
+            assertNull(migrated.invite.bootstrapSecret)
+        }
+
+    @Test
+    fun failedNewPairingKeepsTheLegacyCredentialAndRetriesEnrollmentWithTheSameProposedSecret() =
+        runTest(dispatcher) {
+            val gateway = FakeRemoteConversationGateway().apply { connectResults = listOf(false, false, true) }
+            val settings = MapSettings()
+            val secrets = SettingsSecretStore(MapSettings())
+            settings.putString("agent567.prefs.remote_pairing_id", LEGACY_PAIRING_ID)
+            settings.putString("agent567.prefs.remote_relay_url", "https://relay.example")
+            secrets.put("agent567.prefs.remote_resume", LEGACY_RESUME)
+            val preferences = AppPreferences(settings, secrets)
+            val vm = AppViewModel(container(gateway, preferences))
+            advanceUntilIdle()
+
+            vm.connectDesktop(pairingQr())
+            advanceUntilIdle()
+            assertEquals(LEGACY_PAIRING_ID, preferences.remotePairingId)
+            assertEquals(LEGACY_RESUME, preferences.pairedDesktop?.resumeSecret)
+            assertEquals(Str.remoteConnectFailed, vm.state.value.remoteError?.title)
+            val proposed = assertNotNull(preferences.pendingDesktopPairing)
+
+            // The relay may have consumed the code before its acknowledgement was lost.
+            vm.handlePairingInvite(pairingQr(bootstrap = null))
+            advanceUntilIdle()
+            assertEquals(proposed.targets().first().resume, gateway.connectTargets.last())
+            assertEquals(proposed.resumeSecret, preferences.pairedDesktop?.resumeSecret)
+            assertEquals(proposed.mobileDeviceId, preferences.pairedDesktop?.mobileDeviceId)
+            assertNull(preferences.pendingDesktopPairing)
+            assertNull(secrets.get("agent567.prefs.remote_resume"))
         }
 
     @Test
@@ -761,6 +868,15 @@ class AppViewModelRemoteConversationTest {
         assertEquals(session.id, vm.state.value.currentSessionId)
     }
 
+    private fun pairingQr(
+        lanHost: String = "192.0.2.10",
+        bootstrap: String? = PAIRING_BOOTSTRAP,
+        fingerprint: String = "a".repeat(64),
+        relay: String = "relay.example",
+        id: String = "pairing_0123456789abcdefghijklmno",
+    ): String = "agent567://pair?relay=https%3A%2F%2F$relay&pairingId=$id&lan=https%3A%2F%2F$lanHost%3A9443&lanFingerprint=$fingerprint" +
+        (bootstrap?.let { "&bootstrap=$it" } ?: "")
+
     private fun container(
         gateway: RemoteConversationGateway,
         preferences: AppPreferences = AppPreferences(MapSettings()),
@@ -772,6 +888,10 @@ class AppViewModelRemoteConversationTest {
             remoteConversationGateway = gateway,
         )
 }
+
+private const val PAIRING_BOOTSTRAP = "secret_0123456789abcdefghijklmnopqrstuvwxyz"
+private const val LEGACY_PAIRING_ID = "legacy_pairing_0123456789abcdefghijklmnopqrstuvwxyz"
+private const val LEGACY_RESUME = "legacy_resume_0123456789abcdefghijklmnopqrstuvwxyz"
 
 private data class StreamCall(
     val deviceId: String,
@@ -880,7 +1000,7 @@ private class FakeRemoteConversationGateway : RemoteConversationGateway {
     override fun recoverRemoteTurn(
         localSessionId: String,
         deviceId: String,
-        remoteSessionId: String,
+        remoteSessionId: String?,
         turnId: String,
     ): Flow<ChatStreamEvent> = flow {
         recoverCalls += RecoverCall(deviceId, remoteSessionId, turnId)
@@ -913,6 +1033,6 @@ private data class RespondCall(
 
 private data class RecoverCall(
     val deviceId: String,
-    val remoteSessionId: String,
+    val remoteSessionId: String?,
     val turnId: String,
 )

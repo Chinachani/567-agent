@@ -48,8 +48,8 @@ export function ImChannelGuideDialogView({
 		<Dialog open={open} onOpenChange={(next) => !next && onClose()}>
 			{/* 弹窗本体固定高度、不滚动：滚动条只出现在下面的内容区，
 			    页头与页脚始终可见；overflow-x-hidden 杜绝横向滚动条。 */}
-			<DialogContent className="flex max-h-[min(90vh,760px)] flex-col gap-0 overflow-hidden p-0 sm:max-w-[560px]">
-				<DialogHeader className="shrink-0 gap-3 border-b border-border px-6 pt-6 pb-5">
+				<DialogContent className="flex w-[calc(100%-1rem)] max-h-[min(90dvh,760px)] flex-col gap-0 overflow-hidden bg-card/95 p-0 sm:max-w-[560px]">
+					<DialogHeader className="shrink-0 gap-3 border-b border-border/70 bg-muted/20 px-4 pt-5 pb-4 sm:px-6 sm:pt-6 sm:pb-5">
 					<div className="flex items-start gap-3.5">
 						<div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-primary/10 text-primary ring-1 ring-primary/15 ring-inset">
 							<span className="icon-[mdi--book-open-page-variant-outline] h-5 w-5" />
@@ -63,13 +63,13 @@ export function ImChannelGuideDialogView({
 					</div>
 				</DialogHeader>
 
-				<div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-6 py-5">
+					<div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto bg-background/20 px-4 py-4 sm:px-6 sm:py-5">
 					<ol className="relative flex flex-col gap-5">
 						{/* 贯穿步骤序号的竖线，连接 1→2→3 */}
 						<span aria-hidden className="absolute top-4 bottom-4 left-[15px] w-px bg-border" />
 						{steps.map((step, index) => (
 							<li key={`${step.title}-${index}`} className="relative flex items-start gap-3.5">
-								<span className="relative z-10 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary text-[13px] font-semibold text-primary-foreground shadow-sm">
+									<span className="relative z-10 flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-primary/25 bg-primary/10 text-[13px] font-semibold text-primary shadow-sm">
 									{index + 1}
 								</span>
 								<div className="min-w-0 flex-1 pt-0.5">
@@ -115,8 +115,8 @@ export function ImChannelGuideDialogView({
 					))}
 				</div>
 
-				<DialogFooter className="shrink-0 border-t border-border px-6 py-4">
-					<Button variant="primary" onClick={onClose}>
+					<DialogFooter className="shrink-0 border-t border-border/70 bg-muted/20 px-4 py-3 sm:px-6 sm:py-4">
+						<Button className="w-full sm:w-auto" variant="primary" onClick={onClose}>
 						{labels.close}
 					</Button>
 				</DialogFooter>

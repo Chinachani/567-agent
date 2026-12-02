@@ -32,6 +32,9 @@ describe("LiveThinkingView", () => {
 
 		expect(screen.getByText(/第二行/)).toBeTruthy();
 		expect(screen.queryByRole("button")).toBeNull();
+		const viewport = screen.getByTestId("live-thinking-viewport");
+		expect(viewport.className).toContain("overflow-y-auto");
+		expect(viewport.getAttribute("tabindex")).toBe("0");
 	});
 
 	it("追加新内容时就地换文本，不卸载重挂", () => {

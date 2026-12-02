@@ -10,10 +10,18 @@
  * 这里直接写进会话的工作目录。
  */
 import type { PluginContext, PluginFsApi } from "@vetta-org/plugin-sdk";
-import { getCanvasController } from "../canvas/design-runtime";
 import { byCanvasOrder } from "../canvas/frame-order";
+import { offscreenRasterSupported } from "../canvas/offscreen-raster";
 import { bytesToBase64 } from "../mockup/binary";
-import { CANVAS_TAB_ID } from "../tab-ids";
+import {
+	DESIGN_PARAMETER,
+	type DesignTarget,
+	describeCaptureFailure,
+	frameErrorOf,
+	HEADLESS_CAPTURE_UNSUPPORTED,
+	resolveDesignTarget,
+	withDesignPort,
+} from "../vetd/design-target";
 import { captureMaterial } from "./capture-material";
 import { type MaterialBundle, type MaterialFrame, type MaterialKind, renderMaterials } from "./export-materials";
 
@@ -22,6 +30,7 @@ export const EXPORT_TOOL_NAME = "vetd_export";
 interface ExportInput {
 	format?: MaterialKind;
 	frames?: string[];
+	design?: string;
 }
 
 interface ExportToolOptions {
@@ -86,6 +95,7 @@ export function registerExportTool(ctx: PluginContext, options: ExportToolOption
 					minItems: 1,
 					description: "Frame ids to export, in this order. Omit to export every frame (canvas order).",
 				},
+				design: DESIGN_PARAMETER,
 			},
 			required: ["format"],
 			additionalProperties: false,
@@ -99,17 +109,17 @@ export function registerExportTool(ctx: PluginContext, options: ExportToolOption
 			if (format !== "pdf" && format !== "images") {
 				return { ok: false, error: 'Pass `format`: "pdf" or "images".' };
 			}
-			const controller = getCanvasController();
-			if (!controller) {
-				ctx.ui.openActivityTab(CANVAS_TAB_ID, { width: "max", cwd: session.cwd });
-				return {
-					ok: false,
-					retryable: true,
-					error:
-						"The design canvas is not open (it was just requested to open). Wait a moment and retry, or ask the user to open the Design tab.",
-				};
+			let target: DesignTarget;
+			try {
+				target = await resolveDesignTarget(ctx, host.fs, session, trigger.input.design);
+			} catch (error) {
+				return { ok: false, error: error instanceof Error ? error.message : String(error) };
 			}
-			const { manifest, name } = controller.session;
+			if (!target.live && !offscreenRasterSupported()) {
+				return { ok: false, error: HEADLESS_CAPTURE_UNSUPPORTED };
+			}
+			const live = target.live;
+			const { manifest, name } = target.session;
 			const byId = new Map(manifest.frames.map((frame) => [frame.id, frame]));
 			let selected = [...manifest.frames].sort(byCanvasOrder);
 			if (requested && requested.length > 0) {
@@ -132,22 +142,30 @@ export function registerExportTool(ctx: PluginContext, options: ExportToolOption
 			let current: string | null = null;
 			let bundle: MaterialBundle | null;
 			try {
-				bundle = await renderMaterials({
-					designName: name,
-					frames: selected.map((frame): MaterialFrame => ({ id: frame.id, title: frame.title || frame.id })),
-					kind: format,
-					capture: (frame, imageFormat) => {
-						current = frame.id;
-						const entry = byId.get(frame.id);
-						if (!entry) throw new Error(`frame not on canvas: ${frame.id}`);
-						return captureMaterial(
-							{ port: controller.port, frame: entry, captureInCanvas: (frameId) => controller.captureFrame(frameId) },
-							imageFormat,
-						);
-					},
-				});
+				bundle = await withDesignPort(ctx, target, (port) =>
+					renderMaterials({
+						designName: name,
+						frames: selected.map((frame): MaterialFrame => ({ id: frame.id, title: frame.title || frame.id })),
+						kind: format,
+						capture: (frame, imageFormat) => {
+							current = frame.id;
+							const entry = byId.get(frame.id);
+							if (!entry) throw new Error(`frame not on canvas: ${frame.id}`);
+							return captureMaterial(
+								{
+									port,
+									frame: entry,
+									captureInCanvas: (frameId) =>
+										live ? live.captureFrame(frameId) : Promise.reject(new Error(HEADLESS_CAPTURE_UNSUPPORTED)),
+									frameError: (frameId) => frameErrorOf(target, frameId),
+								},
+								imageFormat,
+							);
+						},
+					}),
+				);
 			} catch (error) {
-				const reason = error instanceof Error ? error.message : String(error);
+				const reason = describeCaptureFailure(error);
 				return {
 					ok: false,
 					retryable: true,

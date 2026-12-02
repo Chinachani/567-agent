@@ -32,7 +32,7 @@ export function ManagedWorktreesDialog({ cwd }: { cwd: string }): JSX.Element {
 			}}
 		>
 			<DialogTrigger asChild>
-				<Button variant="outline" size="sm" className="shrink-0 self-start">
+					<Button type="button" variant="outline" size="sm" className="shrink-0 self-start">
 					<span className="icon-[solar--branching-paths-up-linear] h-3.5 w-3.5" aria-hidden="true" />
 					{t("worktrees.title")}
 				</Button>
@@ -76,6 +76,7 @@ function ManagedWorktreesContent({
 	const [snapshot, setSnapshot] = useState<ProjectCollaborationWorktreesState | null>(null);
 	const [confirm, setConfirm] = useState<ManagedWorktreeInfo | null>(null);
 	const [error, setError] = useState<ManagedWorktreeErrorCode | "read" | null>(null);
+	const [notice, setNotice] = useState<"created" | null>(null);
 	const [attempt, setAttempt] = useState(0);
 	const [changedPaths, setChangedPaths] = useState<readonly string[]>([]);
 	useEffect(() => {
@@ -88,22 +89,31 @@ function ManagedWorktreesContent({
 				if (active) setError("read");
 			}
 		}
-		void waitForCommittedPaint().then(() => {
-			if (active) void read();
-		});
+		void waitForCommittedPaint()
+			.catch(() => undefined)
+			.then(() => {
+				if (active) void read();
+			});
 		return () => {
 			active = false;
 		};
 	}, [cwd, attempt]);
 
-	const execute = async (action: () => Promise<ManagedWorktreeActionResult>) => {
+	const execute = async (
+		action: () => Promise<ManagedWorktreeActionResult>,
+		onSuccess?: (snapshot: ProjectCollaborationWorktreesState) => void,
+	) => {
 		if (working) return;
 		setWorking(true);
 		setError(null);
+		setNotice(null);
 		setChangedPaths([]);
 		try {
 			const result = await action();
-			if (result.ok) setSnapshot(result.snapshot);
+			if (result.ok) {
+				setSnapshot(result.snapshot);
+				onSuccess?.(result.snapshot);
+			}
 			else {
 				setError(result.error.code);
 				setChangedPaths(result.error.changedPreview ?? []);
@@ -139,6 +149,11 @@ function ManagedWorktreesContent({
 					)}
 				</div>
 			)}
+			{notice === "created" && (
+				<p role="status" className="text-[13px] text-emerald-500">
+					{t("worktrees.created")}
+				</p>
+			)}
 			{snapshot && !snapshot.supported && (
 				<p className="text-[13px] text-muted-foreground">{t("worktrees.unsupported")}</p>
 			)}
@@ -149,7 +164,19 @@ function ManagedWorktreesContent({
 							variant="primary"
 							size="sm"
 							disabled={working || !snapshot.supported}
-							onClick={() => void execute(() => window.agent567.project.createWorktree(cwd))}
+							onClick={() => {
+								const existing = new Set(list.map((tree) => tree.path));
+								void execute(
+									() => window.agent567.project.createWorktree(cwd),
+									(next) => {
+										const created = next.worktrees.find((tree) => !existing.has(tree.path));
+										if (!created) return;
+										setNotice("created");
+										close();
+										openSessionFnRef.current?.(cwd, created.sessionPath);
+									},
+								);
+							}}
 						>
 							{t(working && !confirm ? "worktrees.creating" : "worktrees.create")}
 						</Button>

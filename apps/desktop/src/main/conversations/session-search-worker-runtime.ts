@@ -10,11 +10,13 @@ import type { DesktopSessionSearchEvent } from "../../shared/session-search.js";
 import { agentTeamConversationOwnershipRecords } from "../agent-teams/team-ownership-backfill.js";
 import { listLegacyTeamSessionDocuments } from "../agent-teams/team-session-legacy-source.js";
 import { ConversationOwnershipCatalog, conversationOwnershipPathKey } from "./conversation-ownership-catalog.js";
+import { readSearchableNativeJournal } from "./native-session-journal-cursor.js";
+import { SessionSearchDiskIndex } from "./session-search-disk-index.js";
 import { createSessionSearchResultBatcher } from "./session-search-result-batcher.js";
 import { SessionSearchService } from "./session-search-service.js";
 import type { SessionSearchWorkerRequest } from "./session-search-worker-protocol.js";
 
-export function startSessionSearchWorker(port: Pick<MessagePort, "on" | "postMessage">): void {
+export function startSessionSearchWorker(port: Pick<MessagePort, "on" | "postMessage">, indexRoot?: string): void {
 	let roots: RuntimeConversationSessionRoot[] = [];
 	const historical = createDesktopHistoricalSessionFormat();
 	const catalog = new CompositeRuntimeSessionCatalog(
@@ -35,6 +37,7 @@ export function startSessionSearchWorker(port: Pick<MessagePort, "on" | "postMes
 			),
 	);
 	const search = new SessionSearchService({
+		diskIndex: indexRoot ? new SessionSearchDiskIndex(indexRoot) : undefined,
 		listSessions: async (source) => {
 			const legacyOwned = await legacyOwnedPaths;
 			const sessions = (
@@ -48,9 +51,11 @@ export function startSessionSearchWorker(port: Pick<MessagePort, "on" | "postMes
 			}));
 		},
 		readHistory: (path) => reader.read(path),
+		readJournal: readSearchableNativeJournal,
 		readFingerprint: async (path) => {
-			const info = await stat(path);
-			return `${info.mtimeMs}:${info.size}`;
+			const info = await stat(path, { bigint: true });
+			if (!info.isFile()) throw new Error("Session is no longer a regular file");
+			return `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
 		},
 	});
 	const controllers = new Map<string, AbortController>();

@@ -6,6 +6,10 @@ export class RoomAuthorization {
 
 	constructor(private readonly state: DurableObjectState) {}
 
+	async hasPairedMobile(): Promise<boolean> {
+		return (await this.state.storage.get<string>(RoomAuthorization.mobileCredentialKey)) !== undefined;
+	}
+
 	async authorizeDesktop(candidateHash: string, bootstrapHash?: string): Promise<boolean> {
 		let authorized = false;
 		await this.state.blockConcurrencyWhile(async () => {

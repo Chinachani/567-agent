@@ -21,7 +21,7 @@ export function useModelCallLimitSettingsModel(): ModelCallLimitSettingsModel {
 	const { t } = useTranslation("settings");
 	const defaults = CODING_AGENT_MODEL_CALL_LIMIT_CONFIGURATION.defaultValue;
 	const [applied, setApplied] = useState<CodingAgentModelCallLimitConfiguration>();
-	const [enabled, setEnabled] = useState(true);
+	const [enabled, setEnabled] = useState<boolean>(defaults.enabled);
 	const [limit, setLimit] = useState(String(defaults.maxCalls));
 	const [loading, setLoading] = useState(true);
 	const [saving, setSaving] = useState(false);

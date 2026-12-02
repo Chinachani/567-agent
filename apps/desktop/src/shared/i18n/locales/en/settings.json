@@ -200,9 +200,10 @@
 			"unset": "Not set"
 		},
 		"pairingTitle": "Pair a phone",
-		"pairingDescription": "Generating a new code revokes the previous pairing. The QR code is only used for the first device binding.",
+		"pairingDescription": "Generate a QR code to pair a phone. Refresh the code to update connection addresses while keeping the existing authorization.",
 		"relayConfigured": "Secure relay configured",
 		"create": "Generate QR code",
+		"refreshQr": "Refresh QR code",
 		"creating": "Generating",
 		"resetCertificate": "Reset certificate and re-pair",
 		"resetCertificateConfirm": "Resetting the local remote-access certificate revokes the current pairing and invalidates the saved fingerprint on every paired phone. A new QR code will be generated, and every phone must scan it again. Continue?",
@@ -211,14 +212,16 @@
 			"credentials_unreadable": "Couldn't read the saved remote pairing credentials. Choose Reset certificate and re-pair below, then scan the new QR code on your phone. This only resets remote pairing; chats and model settings are kept.",
 			"secure_storage_unavailable": "Secure credential storage is unavailable. Sign in with your original operating system account and restart the app, then try pairing again.",
 			"invalid_relay_url": "Enter a valid HTTPS or WSS relay address and try again.",
+			"relay_change_requires_revoke": "Revoke the existing pairing before changing the cloud relay and generating a new code.",
 			"operation_failed": "Couldn't finish changing remote access settings. Try again; if it still fails, check the desktop app logs."
 		},
 		"qrAlt": "567 Agent phone pairing QR code",
 		"qrHint": "Open Remote access on your phone and scan this code. After the first connection, it cannot bind another device.",
+		"resumeQrHint": "Scan with the paired phone to update the connection address. To pair another phone, first revoke the current pairing.",
 		"empty": "Generate a QR code to scan from your phone",
 		"qrRenderError": "Couldn't generate the QR code. Try again; if it still fails, check the app logs.",
 		"warning": {
-			"certificate_changed": "This update replaced the local remote-access certificate. Phones paired before the update have an outdated certificate fingerprint. Generate a new QR code and scan it on each phone to restore LAN access and screen sharing.",
+			"certificate_changed": "This update replaced the local remote-access certificate. To restore LAN access and screen sharing on your phone, revoke the old pairing below, generate a new QR code, and scan it again.",
 			"lan_unavailable": "No usable LAN IPv4 address was detected. Cloud relay can still connect; LAN access and screen sharing require the computer and phone to share a reachable network."
 		},
 		"inputTitle": "Allow remote input",
@@ -251,6 +254,23 @@
 		"relayUrlLabel": "Relay Server URL",
 		"resetDefaultRelay": "Reset to default",
 		"relayUrlHint": "The public relay is used by default. For a self-hosted relay, enter its HTTPS base URL, such as https://relay.example.com. Don't append /v1/relay; the app sets up the secure connection.",
+		"selfHost": {
+			"title": "Host your own relay",
+			"requirements": "You need a Cloudflare account and a computer with Git, Bun, and Node.js 22 or later installed.",
+			"manual": "Deploy manually",
+			"prepare": "Run these commands one at a time to build and check the relay. If you already have the source, start with bun install in the repository root.",
+			"copyPrepare": "Copy preflight commands",
+			"deploy": "After the preflight succeeds, continue from the repository root. Sign in to your Cloudflare account in the browser and verify the account and Worker name before deploying. Replace the example name my-567-relay if needed. If prompted, set up your workers.dev subdomain.",
+			"copyDeploy": "Copy deployment commands",
+			"verify": "Open the HTTPS URL printed by Wrangler with /health appended. Continue when status is ok and protocolVersion is 1.",
+			"connect": "If you are switching relays, revoke the existing pairing first. Paste the deployed HTTPS base URL above, generate the QR code, and scan it with your phone.",
+			"ai": "Get help from an AI assistant",
+			"aiHint": "Copy the prompt into your AI chat. You confirm the Cloudflare sign-in and the final deployment.",
+			"prompt": "Use https://github.com/Chinachani/567-agent/blob/main/apps/remote-relay/README.md to guide me through deploying the 567 Agent remote relay to my own Cloudflare account. Check the wrangler.jsonc in the same directory and retain both Durable Object bindings and migrations. Give me steps for my operating system to build and dry-run the Worker, sign in through my browser, verify the account, deploy, check /health, and enter the relay URL in Desktop. Show me the plan first and wait for my approval before deploying. I will sign in myself. Do not request API tokens, pairing QR codes, or keys.",
+			"copyPrompt": "Copy AI prompt",
+			"copied": "Copied to clipboard.",
+			"failed": "Clipboard is unavailable. Select the text above to copy it manually."
+		},
 		"inputPermissionPending": "Confirm remote input permission in the system dialog…",
 		"inputPermissionError": "Remote input was not granted. Screen viewing remains available. Enable it again to retry system authorization.",
 		"inputWaylandDescription": "Wayland uses touchpad controls. Allow pointer and keyboard in the system dialog; permission is remembered when supported. Turning this off stops input."
@@ -458,12 +478,29 @@
 		"pluginCount": "{{count}} plugin(s) installed"
 	},
 	"extensions": {
-		"title": "Plugin settings",
-		"description": "Pages contributed by installed plugins. Each plugin's own settings live inside its page.",
-		"empty": "No plugin pages yet",
-		"emptyHint": "Install or enable a plugin under Extensions and its pages show up here.",
-		"sectionTitle": "Plugin pages",
-		"count": "{{count}} total"
+		"title": "Extensions",
+		"description": "Manage built-in extensions and pages contributed by installed plugins. High-impact external actions require explicit authorization.",
+		"empty": "No extension pages yet",
+		"emptyHint": "Install or enable a plugin and its pages will show up here.",
+		"sectionTitle": "Available extensions",
+		"count": "{{count}} total",
+		"agentBridge": {
+			"approvalHeading": "Operation approvals",
+			"approvalTitle": "Review external client operations one at a time",
+			"approvalDescription": "Off by default. Applies to new deliveries started after you turn it on, for clients that support approvals. The desktop asks before each requested operation.",
+			"approvalErrors": {
+				"load": "Could not read the operation approval setting. Try again.",
+				"save": "Could not save the operation approval setting. Try again."
+			},
+			"loadFailed": "Could not read the sending permission. Try again.",
+			"authorizationHeading": "Sending permissions",
+			"label": "External Session Bridge",
+			"description": "View Codex and other client sessions by project and group, then send messages after authorization.",
+			"owner": "Built into 567 Agent",
+			"authorizationTitle": "Allow messages to external Agents",
+			"authorizationDescription": "Off by default. Turn it on to send messages to external sessions from this page. Messages requested by the model still need individual confirmation. You can browse sessions, history, and delivery status with it off.",
+			"saveFailed": "Could not save the sending permission. Try again."
+		}
 	},
 	"runtimeConfiguration": {
 		"applyLabel": "Applies",
@@ -633,6 +670,15 @@
 	"pipIndex": "pip index",
 	"pipIndexDesc": "Mirror for installing Python packages, auto-injected",
 	"modelSettings": {
+		"sync": {
+			"button": "Sync latest models",
+			"pending": "Syncing models…",
+			"allSynced": "The public model catalog and 567 API groups are up to date.",
+			"catalogSynced": "The public model catalog is up to date.",
+			"groupsFailed": "The public catalog was updated, but some 567 API groups could not be refreshed. Try again later.",
+			"catalogFailed": "567 API groups were refreshed, but the public catalog could not be updated. Try again later.",
+			"failed": "Could not sync the latest models. Check your connection and try again."
+		},
 		"title": "Model Configuration",
 		"transportTitle": "Model transport",
 		"transportDescription": "Streaming transport for OpenAI Responses and Codex requests. Other providers ignore it.",
@@ -1796,6 +1842,8 @@
 		"confirmAdd": "Got it, add",
 		"secretsDialogTitle": "Connect {{name}}",
 		"secretsDialogLead": "Open the official page to get your key, then paste it back. Usually 1–2 minutes.",
+		"connectionParamsLead": "Enter the connection details for this service to continue.",
+		"requiredConnectionParams": "Fill in all required connection details.",
 		"browserAuthDialogLead": "Continue opens your browser to authorize—no API key application or paste. Credentials stay on this device.",
 		"setupTitle": "How to connect",
 		"privacyTooltip": "You're in control: Credentials stay on this device and are never uploaded to 567 Agent. You can disconnect or reconfigure anytime under My connectors.\n\nCapabilities shared with this connector: Once connected, the AI can call tools provided by this connector (for example reading or writing related data). These capabilities are only used in conversations you start.",
@@ -3045,7 +3093,7 @@
 		"invalid": "Enter a valid positive integer.",
 		"save": "Save",
 		"saving": "Saving…",
-		"reset": "Reset to 100 calls",
+		"reset": "Restore default (limit off)",
 		"retry": "Retry",
 		"loading": "Reading execution settings…",
 		"saved": "Saved. Applies to the next run.",
@@ -3160,6 +3208,10 @@
 			"colInput": "Prompt",
 			"colOutput": "Completion",
 			"colCacheRead": "Cache Read",
+			"colCacheHitRate": "Cache hit rate",
+			"cacheHitRateHint": "The share of input tokens read from cache. Input includes uncached tokens, cache reads, and cache writes.",
+			"showDetail": "Expand call details",
+			"hideDetail": "Collapse call details",
 			"colCacheWrite": "Cache Write",
 			"colDuration": "Duration",
 			"colFirstText": "First Token",
@@ -3170,6 +3222,17 @@
 			"pagination": "Page {{page}} of {{total}}",
 			"noRecords": "No matching invocation records found",
 			"unassigned": "—"
+		},
+		"detail": {
+			"title": "Call details",
+			"loading": "Reading call content…",
+			"failed": "Could not read call content.",
+			"retry": "Retry",
+			"unavailable": "There is no available content for this call.",
+			"userMessage": "User message before this call",
+			"reply": "Model reply",
+			"error": "Call error",
+			"truncated": "Showing the beginning of the saved text."
 		},
 		"sessionScope": "Session: {{name}}",
 		"currentSession": "Current session",

@@ -1,5 +1,6 @@
 import { ipcMain, type WebContents } from "electron";
 import { isApi567RouteId } from "../../shared/service-routes.js";
+import type { createLocalUsageReader } from "../conversations/local-usage-log.js";
 import { mainT } from "../i18n/index.js";
 import { assertTrustedMainRenderer } from "../ipc/trusted-renderer.js";
 import { NewApiService } from "./newapi-service.js";
@@ -7,19 +8,26 @@ import { NewApiService } from "./newapi-service.js";
 export function register567ApiIpc(owner?: WebContents): () => void {
 	const service = NewApiService.getInstance();
 	if (owner) {
-		let reader:
-			| Promise<ReturnType<typeof import("../conversations/local-usage-log.js").createLocalUsageReader>>
-			| undefined;
+		let reader: Promise<ReturnType<typeof createLocalUsageReader>> | undefined;
 		ipcMain.handle("agent567:usage:local", async (event) => {
 			assertTrustedMainRenderer(event, owner);
 			reader ??= import("../conversations/local-usage-log.js").then((module) => module.createLocalUsageReader());
-			const data = await (await reader)();
+			const data = await (await reader).list();
 			const groups = await service.getUsageGroupNames();
 			return { ...data, rows: data.rows.map((row) => ({ ...row, group: groups.get(row.provider) })) };
+		});
+		ipcMain.handle("agent567:usage:local-detail", async (event, id: unknown) => {
+			assertTrustedMainRenderer(event, owner);
+			if (typeof id !== "string" || !id || id.length > 16 * 1024) return null;
+			return (await reader)?.detail(id) ?? null;
 		});
 		ipcMain.handle("agent567:usage:billed", (event) => {
 			assertTrustedMainRenderer(event, owner);
 			return service.readBilledUsage();
+		});
+		ipcMain.handle("vetta:567api:sync-latest-models", (event) => {
+			assertTrustedMainRenderer(event, owner);
+			return service.syncLatestModels();
 		});
 	}
 	const requests = new Map<string, AbortController>();
@@ -188,6 +196,8 @@ export function register567ApiIpc(owner?: WebContents): () => void {
 		if (owner) {
 			ipcMain.removeHandler("agent567:usage:billed");
 			ipcMain.removeHandler("agent567:usage:local");
+			ipcMain.removeHandler("agent567:usage:local-detail");
+			ipcMain.removeHandler("vetta:567api:sync-latest-models");
 		}
 		for (const request of requests.values()) request.abort();
 		requests.clear();

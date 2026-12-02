@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
 	MarketplaceSource,
 	OpenMarketplaceDiscoverySearch,
+	OpenMarketplacePreparedMcp,
 	OpenMarketplaceSnapshot,
 } from "../../../preload/api-types/abilities";
 import { discoveryQuerySchema } from "../../../shared/mcp-discovery";
@@ -71,6 +72,15 @@ afterEach(async () => {
 	await Promise.all(temporaryRoots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
 
+const preparedMcp: OpenMarketplacePreparedMcp = {
+	server: { type: "http", url: "https://mcp.example.com" },
+	parameters: [],
+	browserAuth: false,
+	version: "1.0.0",
+	configVersion: 1,
+	marketplaceVersion: "2026.07.1",
+};
+
 describe("OpenMarketplaceManager", () => {
 	it("isolates source failures and keeps source priority order", async () => {
 		const root = await temporaryRoot();
@@ -90,7 +100,7 @@ describe("OpenMarketplaceManager", () => {
 				listCached: vi.fn(async () => snapshot(item.id)),
 				refresh: vi.fn(async () => snapshot(item.id)),
 				install: vi.fn(async () => undefined),
-				prepareMcp: vi.fn(async () => ({ type: "http" as const, url: "https://mcp.example.com" })),
+				prepareMcp: vi.fn(async () => preparedMcp),
 				mcpSetupStatus: vi.fn(async () => ({})),
 			}),
 		});
@@ -120,7 +130,7 @@ describe("OpenMarketplaceManager", () => {
 		const list = vi.fn(async () => snapshot(cached.id));
 		const listCached = vi.fn(async () => snapshot(cached.id));
 		const install = vi.fn(async () => undefined);
-		const prepareMcp = vi.fn(async () => ({ type: "http" as const, url: "https://mcp.example.com" }));
+		const prepareMcp = vi.fn(async () => preparedMcp);
 		const manager = new OpenMarketplaceManager({
 			appVersion: "0.5.11",
 			store,
@@ -164,7 +174,7 @@ describe("OpenMarketplaceManager", () => {
 					listCached: vi.fn(async () => snapshot(item.id)),
 					refresh: vi.fn(async () => snapshot(item.id)),
 					install: vi.fn(async () => undefined),
-					prepareMcp: vi.fn(async () => ({ type: "http" as const, url: "https://mcp.example.com" })),
+					prepareMcp: vi.fn(async () => preparedMcp),
 					mcpSetupStatus: vi.fn(async () => ({})),
 				};
 			},
@@ -203,7 +213,7 @@ describe("OpenMarketplaceManager", () => {
 				listCached: async () => snapshot(item.id),
 				refresh: async () => snapshot(item.id),
 				install: async () => undefined,
-				prepareMcp: async () => ({ type: "http" as const, url: "https://mcp.example.com" }),
+				prepareMcp: async () => preparedMcp,
 				mcpSetupStatus: async () => ({}),
 				searchDiscovery: (requestId, _query, signal) =>
 					new Promise<OpenMarketplaceDiscoverySearch>((resolve) => {
@@ -275,7 +285,7 @@ describe("OpenMarketplaceManager", () => {
 					listCached: vi.fn(async () => snapshot(item.id)),
 					refresh: vi.fn(async () => snapshot(item.id)),
 					install: vi.fn(async () => undefined),
-					prepareMcp: vi.fn(async () => ({ type: "http" as const, url: "https://mcp.example.com" })),
+					prepareMcp: vi.fn(async () => preparedMcp),
 					mcpSetupStatus: vi.fn(async () => ({})),
 				};
 			},
@@ -306,7 +316,7 @@ describe("OpenMarketplaceManager", () => {
 				listCached: vi.fn(async () => snapshot("unused")),
 				refresh: vi.fn(async () => snapshot("unused")),
 				install: vi.fn(async () => undefined),
-				prepareMcp: vi.fn(async () => ({ type: "http" as const, url: "https://mcp.example.com" })),
+				prepareMcp: vi.fn(async () => preparedMcp),
 				mcpSetupStatus: vi.fn(async () => ({})),
 			}),
 		});

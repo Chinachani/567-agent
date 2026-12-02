@@ -358,6 +358,65 @@ describe("Agent Runtime production host", () => {
 		expect(await process.waitForExit()).toBe(2);
 		expect(process.frames).toEqual([failure]);
 	});
+
+	it.each([
+		{ selectFixtureModel: true, modelId: "test-model", provider: "test" },
+		{ selectFixtureModel: false, modelId: "previous-model", provider: "previous" },
+	])("restores the right model for Claw when an explicit model is $selectFixtureModel", async (expected) => {
+		const fixture = await createFixture();
+		const modelsPath = join(fixture.agentDir, "models.json");
+		const models = JSON.parse(await readFile(modelsPath, "utf8"));
+		models.providers.previous = {
+			...models.providers.test,
+			models: [{ ...models.providers.test.models[0], id: "previous-model", name: "Previous Model" }],
+		};
+		await writeFile(modelsPath, JSON.stringify(models), "utf8");
+		await writeFile(
+			join(fixture.agentDir, "auth.json"),
+			JSON.stringify({ test: { type: "api_key", key: "test-key" }, previous: { type: "api_key", key: "test-key" } }),
+			"utf8",
+		);
+		const timestamp = new Date().toISOString();
+		const zeroCost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
+		const sessionPath = join(fixture.conversationDir, "previous-model.jsonl");
+		const entries = [
+			{ type: "session", version: 3, id: "previous-model-session", timestamp, cwd: fixture.workspace },
+			{
+				type: "message",
+				id: "previous-user",
+				parentId: null,
+				timestamp,
+				message: { role: "user", content: "hi", timestamp: Date.now() },
+			},
+			{
+				type: "message",
+				id: "previous-assistant",
+				parentId: "previous-user",
+				timestamp,
+				message: {
+					role: "assistant",
+					content: [{ type: "text", text: "hello" }],
+					api: "openai-responses",
+					provider: "previous",
+					model: "previous-model",
+					stopReason: "stop",
+					timestamp: Date.now(),
+					usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: zeroCost },
+				},
+			},
+		];
+		await writeFile(sessionPath, `${entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`, "utf8");
+		const resumed = startAgentRpc(executable, fixture, {
+			selectFixtureModel: expected.selectFixtureModel,
+			extraArgs: ["--session", sessionPath],
+		});
+		runningProcesses.add(resumed);
+		await expect(resumed.request("resumed-model-state", "get_state")).resolves.toMatchObject({
+			command: "get_state",
+			success: true,
+			data: { model: { provider: expected.provider, id: expected.modelId } },
+		});
+	});
 });
 
 async function createFixture(): Promise<AgentRpcFixture> {

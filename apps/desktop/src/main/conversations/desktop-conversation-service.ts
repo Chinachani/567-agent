@@ -685,12 +685,7 @@ export class DesktopConversationService {
 		if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
 			throw new DesktopConversationError("INVALID_SESSION_PATH", "Invalid remote history page.");
 		}
-		const messages = this.runtime.getMessages(sessionId);
-		const page: DesktopConversationRemoteHistoryMessage[] = [];
-		let visible = 0;
-		for (const [index, message] of messages.entries()) {
-			if (message.role !== "user" && message.role !== "assistant") continue;
-			if (visible++ < offset) continue;
+		return this.runtime.getDialogueMessagePage(sessionId, offset, limit).map(({ index, message }) => {
 			const sources = message.role === "assistant" ? collectTextSources(message.content) : [];
 			const text =
 				typeof message.content === "string"
@@ -700,17 +695,15 @@ export class DesktopConversationService {
 							.map((part) => part.text)
 							.join("\n");
 			const hasImage = typeof message.content !== "string" && message.content.some((part) => part.type === "image");
-			page.push({
+			return {
 				...(sources.length ? { sources } : {}),
 				id: `${message.timestamp}-${index}`,
 				role: message.role,
 				text: hasImage ? `${text}${text ? "\n" : ""}[图片附件]` : text,
 				timestamp: message.timestamp,
 				...(message.role === "assistant" && message.errorMessage ? { failed: true } : {}),
-			});
-			if (page.length === limit) break;
-		}
-		return page;
+			};
+		});
 	}
 
 	/** Returns whether any persisted history entry exists, including image-only or non-text turns. */

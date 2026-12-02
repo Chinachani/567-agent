@@ -34,7 +34,13 @@ vi.mock("react-i18next", () => ({
 	useTranslation: () => ({ t: (key: string) => key }),
 }));
 
-import { commandMenuOpenAtom, defaultImConversationCwdAtom, projectsAtom, sessionsMapAtom } from "@shared/store/atoms";
+import {
+	commandMenuOpenAtom,
+	defaultImConversationCwdAtom,
+	projectsAtom,
+	sessionSearchFocusAtom,
+	sessionsMapAtom,
+} from "@shared/store/atoms";
 import { useCommandMenuModel } from "./useCommandMenuModel";
 
 function sessionResult(path: string, title: string): DesktopSessionSearchResult {
@@ -86,6 +92,7 @@ beforeEach(() => {
 		},
 	});
 	store.set(commandMenuOpenAtom, true);
+	store.set(sessionSearchFocusAtom, null);
 	store.set(defaultImConversationCwdAtom, "");
 	store.set(sessionsMapAtom, new Map());
 	store.set(projectsAtom, [
@@ -300,5 +307,31 @@ it("shows and opens results matched only in message text with the keyword highli
 	expect(match?.subtitle).toBe("The timeout is 30 seconds");
 	expect(match?.subtitleHighlights).toEqual([{ start: 4, end: 11 }]);
 	press("enter");
-	expect(onOpenSession).toHaveBeenCalledWith("/w/proj", "/w/notes.jsonl", undefined);
+	expect(onOpenSession).toHaveBeenCalledWith("/w/proj", "/w/notes.jsonl", undefined, { focusEntryId: "m1" });
+	expect(result.current.open).toBe(false);
+});
+
+it.each(["body", "title", "legacy"] as const)("opens a read-only %s hit using the viewer's access path", async (hit) => {
+	const path = "C:\\Claw logs\\archive.jsonl";
+	const session = sessionResult(path, "Archive");
+	sessionSearchState.results = [
+		{
+			...session,
+			session: { ...session.session, access: { ...session.session.access, resume: false } },
+			match:
+				hit === "title"
+					? { field: "title", snippet: "Archive", entryId: "ignored" }
+					: { field: "userMessage", snippet: "a saved query", ...(hit === "body" ? { entryId: "user-42" } : {}) },
+		},
+	];
+	const onOpenSession = vi.fn();
+	const { result } = renderHook(() => useCommandMenuModel({ onOpenSession }));
+	act(() => result.current.onQueryChange(hit === "title" ? "archive" : "saved query"));
+	await waitFor(() => expect(result.current.selectedId).toBe(`session:${path}`));
+	press("enter");
+	expect(navigate).toHaveBeenCalledWith({ to: "/viewer/$path", params: { path: encodeURIComponent(path) } });
+	expect(store.get(sessionSearchFocusAtom)).toEqual(
+		hit === "body" ? { entryId: "user-42", sessionPath: path, runtimeId: null } : null,
+	);
+	expect(onOpenSession).not.toHaveBeenCalled();
 });

@@ -17,8 +17,8 @@ describe("official Action usage", () => {
 		} as unknown as PluginContext;
 		await plugin.activate(ctx);
 
-		expect(registrations).toHaveLength(38);
-		expect(new Set(registrations.map(({ publicId }) => publicId)).size).toBe(38);
+		expect(registrations).toHaveLength(42);
+		expect(new Set(registrations.map(({ publicId }) => publicId)).size).toBe(42);
 		for (const registration of registrations) {
 			expect(registration.publicId).toBe(registration.id);
 			expect(registration.usage?.target, registration.id).toContain("567 Agent");
@@ -31,5 +31,6 @@ describe("official Action usage", () => {
 		expect(usage("projects.manage")?.avoidWhen).toContain("React");
 		expect(usage("scheduler.task")?.avoidWhen).toContain("cron");
 		expect(usage("skills.manage")?.alternatives).toContain("invoke_skill");
+		expect(usage("cross-agent.message.send")?.useWhen).toContain("外部 Agent");
 	});
 });

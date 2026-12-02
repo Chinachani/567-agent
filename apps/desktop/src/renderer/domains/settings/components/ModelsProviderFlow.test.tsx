@@ -1,14 +1,22 @@
 // @vitest-environment jsdom
 import i18n from "i18next";
 import { initI18n } from "@shared/i18n";
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { act, render, renderHook, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { confirmDialogAtom } from "@shared/store/atoms";
 import { toastsAtom } from "@shared/store/toast-atoms";
 import { getDefaultStore } from "jotai";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useModelsSettingsModel } from "./useModelsSettingsModel";
+import { ModelsSettingsView } from "./ModelsSettingsView";
+import type { ImageGenerationSettingsModel } from "./useImageGenerationSettingsModel";
+import type { PresetProvidersSectionModel } from "./usePresetProvidersSectionModel";
 import { localModelsConfigAtom, modelCatalog } from "../../../shared/store/model-catalog";
 import type { ModelsConfigData } from "../../../../preload/api";
+
+vi.mock("../ai-assist", () => ({ SettingsAiAssist: () => null }));
+vi.mock("./ImageGenerationSettingsSection", () => ({ ImageGenerationSettingsSection: () => null }));
+
 let disk: ModelsConfigData;
 beforeEach(async () => {
 	initI18n();
@@ -26,10 +34,55 @@ beforeEach(async () => {
 					disk = structuredClone(value);
 				},
 				fetchRemote: async () => ({ providers: {} }),
+				onChanged: () => () => undefined,
 			},
 			appMonitor: { recordEvent: () => undefined },
 		},
 	});
+});
+
+it("shows the model sync progress, updates the reasoning selector, and supports retry after partial sync", async () => {
+	const provider = "567api_gpt_pro";
+	const modelId = "gateway-test-model";
+	disk = {
+		defaultModel: `${provider}/${modelId}`,
+		providers: { [provider]: { baseUrl: "https://api.567.wiki/v1", api: "openai-responses", models: [{ id: modelId }] } },
+	};
+	const syncLatestModels = vi.fn(async () => {
+		disk.providers[provider].models = [{ id: modelId, reasoning: true, reasoningLevels: ["low", "high"] }];
+		return { catalogSynced: false, groups: "synced" as const };
+	});
+	window.agent567.api567 = { ...window.agent567.api567, syncLatestModels };
+	const paints: FrameRequestCallback[] = [];
+	const animationFrame = vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => paints.push(callback));
+	function TestPage(): JSX.Element {
+		return (
+			<ModelsSettingsView
+				model={useModelsSettingsModel()}
+				presets={{} as PresetProvidersSectionModel}
+				imageGeneration={{} as ImageGenerationSettingsModel}
+				tabs={{ value: "local", onValueChange: vi.fn() }}
+			/>
+		);
+	}
+	try {
+		const user = userEvent.setup();
+		render(<TestPage />);
+		await user.click(await screen.findByRole("button", { name: "同步最新模型" }));
+		expect(screen.getByRole("button", { name: "正在同步模型…" }).hasAttribute("disabled")).toBe(true);
+		expect(syncLatestModels).not.toHaveBeenCalled();
+		await act(async () => {
+			while (paints.length) paints.shift()?.(0);
+		});
+		expect(syncLatestModels).toHaveBeenCalledOnce();
+		const retry = await screen.findByRole("button", { name: "同步最新模型" });
+		expect(retry.hasAttribute("disabled")).toBe(false);
+		expect(getDefaultStore().get(toastsAtom).at(-1)?.message).toContain("公开模型资料更新失败");
+		const selector = screen.getByRole("button", { name: i18n.t("settings:defaultModelSection.rowTitle") });
+		expect(selector.textContent).toContain(i18n.t("common:modelSelect.reasoningLevel.low"));
+	} finally {
+		animationFrame.mockRestore();
+	}
 });
 async function addProvider(baseUrl: string) {
 	const hook = renderHook(() => useModelsSettingsModel());

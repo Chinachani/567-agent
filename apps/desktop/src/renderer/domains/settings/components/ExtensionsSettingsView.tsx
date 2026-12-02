@@ -48,7 +48,7 @@ function ExtensionRow({ entry }: { entry: ExtensionEntryModel }): JSX.Element {
 	);
 }
 
-/** 扩展增强：把插件自己的工作区页面列成入口，点击直达；这里不承载任何插件配置。 */
+/** 列出内置与插件提供的扩展入口。 */
 export function ExtensionsSettingsView({ model }: { model: ExtensionsSettingsModel }): JSX.Element {
 	return (
 		<div className="mx-auto w-full max-w-[800px] px-5 pt-6 sm:px-8 pb-4">

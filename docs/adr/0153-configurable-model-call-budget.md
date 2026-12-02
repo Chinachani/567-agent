@@ -10,7 +10,7 @@ status: accepted
 
 ## 决策
 
-- 产品配置 `coding.model-call-limit` 复用已有 Runtime Configuration Center、配置 IPC 与加锁 settings.json 存储，持久字段为 `modelCallLimit: { enabled, maxCalls }`。默认开启 100 次，次数必须为正安全整数；关闭保留上次数字。旧配置缺字段保持原默认，无需重写历史。
+- 产品配置 `coding.model-call-limit` 复用已有 Runtime Configuration Center、配置 IPC 与加锁 settings.json 存储，持久字段为 `modelCallLimit: { enabled, maxCalls }`。桌面端自 1.6.6 起默认关闭，启用时预填 100 次。次数必须为正安全整数，关闭保留上次数字。已保存的开关和次数继续生效，缺少配置时采用新默认值。
 - Desktop 设置 → Agent 配置提供常驻“任务执行”区块，独立于模型 Token 容量与高级动态配置表单。开关、输入、预设均先编辑草稿，保存后生效；输入无效或保存失败时保留草稿。触顶错误提供直达设置动作。
 - Agent Core 的 `maxModelCalls` 以显式 `null` 表示只关闭模型调用预算；省略仍保留有限默认值，不使用 Infinity、0 或巨大数字模拟无限。现有状态、错误、取消、用量与工具合同保持。
 - Runtime 的宿主注入点 `resolveTurnLimits` 在执行起始读取一次并投影为本轮独立预算；同一个 Session 后续执行会重新读取，在途执行保持原值。Coding Agent 只转发端口，Desktop 选择当前配置，Runtime 不读磁盘、不拥有 UI 设置。

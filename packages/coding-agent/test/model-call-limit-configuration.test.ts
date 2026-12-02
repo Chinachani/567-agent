@@ -3,7 +3,7 @@ import { CODING_AGENT_MODEL_CALL_LIMIT_CONFIGURATION } from "../src/public-api/s
 
 describe("model-call limit configuration", () => {
 	it("retains a positive budget while disabled and applies on the next turn", () => {
-		expect(CODING_AGENT_MODEL_CALL_LIMIT_CONFIGURATION.defaultValue).toEqual({ enabled: true, maxCalls: 100 });
+		expect(CODING_AGENT_MODEL_CALL_LIMIT_CONFIGURATION.defaultValue).toEqual({ enabled: false, maxCalls: 100 });
 		expect(CODING_AGENT_MODEL_CALL_LIMIT_CONFIGURATION.apply).toBe("next-turn");
 		expect(CODING_AGENT_MODEL_CALL_LIMIT_CONFIGURATION.codec.decode({ enabled: false, maxCalls: 250 })).toEqual({
 			enabled: false,

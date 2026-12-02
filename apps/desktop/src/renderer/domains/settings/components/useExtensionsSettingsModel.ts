@@ -62,11 +62,8 @@ export function toExtensionEntry(
 	};
 }
 
-/**
- * 「扩展设置」只做一件事：把已注册的插件工作区视图列成入口。
- *
- * 插件配置本身归插件自己的页面所有（ADR-0105），这里不读也不写任何插件配置。
- */
+export const AGENT_BRIDGE_SETTINGS_VIEW = "agent-bridge";
+
 export function useExtensionsSettingsModel(): ExtensionsSettingsModel {
 	const { t } = useTranslation("settings");
 	const navigate = useNavigate();
@@ -86,14 +83,30 @@ export function useExtensionsSettingsModel(): ExtensionsSettingsModel {
 		},
 		[navigate],
 	);
+	const openAgentBridge = useCallback(() => {
+		void navigate({
+			to: "/settings/$tab",
+			params: { tab: "extensions" },
+			search: { view: AGENT_BRIDGE_SETTINGS_VIEW },
+		});
+	}, [navigate]);
 
 	const entries = useMemo(
-		() =>
+		() => [
+			{
+				key: AGENT_BRIDGE_SETTINGS_VIEW,
+				label: t("extensions.agentBridge.label"),
+				description: t("extensions.agentBridge.description"),
+				pluginName: t("extensions.agentBridge.owner"),
+				icon: "icon-[solar--transfer-horizontal-linear]",
+				open: openAgentBridge,
+			},
 			// 只收不上栏的视图：上栏的在侧边栏里已经有稳定位置，两处重复只会让人犹豫点哪个。
-			sortWorkspaceViews(workspaceViews.filter((view) => !view.sidebar)).map((view) =>
+			...sortWorkspaceViews(workspaceViews.filter((view) => !view.sidebar)).map((view) =>
 				toExtensionEntry(view, resolvePluginText, () => open(view.pluginId, view.viewId)),
 			),
-		[open, resolvePluginText, workspaceViews],
+		],
+		[open, openAgentBridge, resolvePluginText, t, workspaceViews],
 	);
 
 	return {

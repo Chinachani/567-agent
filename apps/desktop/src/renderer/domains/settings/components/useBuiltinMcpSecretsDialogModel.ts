@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
 	type BuiltinMcpPreset,
+	hasRequiredMcpValues,
 	resolveMcpPresetDisplayName,
 	resolveMcpPresetIconUrl,
 } from "../mcp/builtin-mcp-presets";
@@ -81,13 +82,6 @@ export function useBuiltinMcpSecretsDialogModel({
 		setValues(next);
 	}, [initialValues, open, preset]);
 
-	const canSubmit = useMemo(() => {
-		return fields.every((field) => {
-			if (!field.required) return true;
-			return Boolean(values[field.envKey]?.trim());
-		});
-	}, [fields, values]);
-
 	return useMemo(() => {
 		if (!preset) return null;
 		const guide = preset.setupGuide?.trim() || (preset.setupGuideKey ? t(preset.setupGuideKey) : "");
@@ -96,10 +90,11 @@ export function useBuiltinMcpSecretsDialogModel({
 			.map((line) => line.trim())
 			.filter(Boolean);
 		const hasFields = fields.length > 0;
+		const primaryHelpUrl = resolvePrimaryHelpUrl(preset);
 		const connectorName = resolveMcpPresetDisplayName(preset, (key) => t(key));
 		return {
 			appIconUrl: "./icon.png",
-			canSubmit,
+			canSubmit: hasRequiredMcpValues(preset, values),
 			connectorIconUrl: resolveMcpPresetIconUrl(preset),
 			connectorName,
 			fields: fields.map((field) => ({
@@ -122,7 +117,13 @@ export function useBuiltinMcpSecretsDialogModel({
 				privacyTooltipAria: t("mcpPresets.privacyTooltipAria"),
 				saving: t("saving"),
 				authorizing: t("mcpPresets.authorizing"),
-				setupBody: hasFields ? t("mcpPresets.secretsDialogLead") : t("mcpPresets.browserAuthDialogLead"),
+				setupBody: t(
+					!hasFields
+						? "mcpPresets.browserAuthDialogLead"
+						: primaryHelpUrl
+							? "mcpPresets.secretsDialogLead"
+							: "mcpPresets.connectionParamsLead",
+				),
 				setupTitle: t("mcpPresets.setupTitle"),
 				stepPasteKey: t("mcpPresets.stepPasteKey"),
 				title: t("mcpPresets.secretsDialogTitle", { name: connectorName }),
@@ -134,11 +135,11 @@ export function useBuiltinMcpSecretsDialogModel({
 				void window.agent567.auth.openExternal(url);
 			},
 			open,
-			primaryHelpUrl: resolvePrimaryHelpUrl(preset),
+			primaryHelpUrl,
 			saving,
 			authorizing,
 			error,
 			values,
 		};
-	}, [authorizing, canSubmit, error, fields, open, preset, saving, t, values]);
+	}, [authorizing, error, fields, open, preset, saving, t, values]);
 }

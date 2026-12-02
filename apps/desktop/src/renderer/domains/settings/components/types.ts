@@ -12,6 +12,9 @@ export interface SettingsPageModel {
 	tabs: readonly SettingsNavigationItem[];
 	/** Plugin content retains its original URL and configuration ownership. */
 	embeddedView?: { pluginId: string; viewId: string };
+	/** Built-in cross-terminal control surface opened from Extensions. */
+	embeddedAgentBridge?: boolean;
+	onFindAgentConnectors?: (query: string) => void;
 	onCloseEmbeddedView: () => void;
 	title: string;
 }

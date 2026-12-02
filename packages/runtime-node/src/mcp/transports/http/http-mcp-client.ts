@@ -49,6 +49,7 @@ export interface HttpMcpClientOptions {
 	readonly interactionHandlers?: McpServerInteractionHandlers;
 	readonly maxInteractionRounds?: number;
 	readonly onDiagnostic?: (message: string) => void;
+	readonly onToolListChanged?: () => void;
 }
 
 /** Official MCP SDK adapter for Streamable HTTP (and the legacy SSE transport), independent of product credential paths. */
@@ -63,6 +64,7 @@ export class HttpMcpClient implements McpClientHandle {
 	private readonly interactionHandlers?: McpServerInteractionHandlers;
 	private readonly maxInteractionRounds: number;
 	private readonly onDiagnostic?: (message: string) => void;
+	private readonly onToolListChanged?: () => void;
 	private session: McpHttpSdkSession | null = null;
 	private modernClient: ModernStatelessMcpClient | null = null;
 	private authProvider: OAuthClientProvider | undefined;
@@ -80,6 +82,7 @@ export class HttpMcpClient implements McpClientHandle {
 		this.interactionHandlers = options.interactionHandlers;
 		this.maxInteractionRounds = Math.max(1, options.maxInteractionRounds ?? 3);
 		this.onDiagnostic = options.onDiagnostic;
+		this.onToolListChanged = options.onToolListChanged;
 	}
 
 	async initialize(params: McpInitializeParams): Promise<McpInitializeResult> {
@@ -132,6 +135,7 @@ export class HttpMcpClient implements McpClientHandle {
 			timeout: this.timeout,
 			serverName: this.name,
 			interactionHandlers: this.interactionHandlers,
+			onToolListChanged: this.onToolListChanged,
 		});
 		try {
 			await this.session.connect();

@@ -20,7 +20,7 @@ import { MessageCardsHost } from "../MessageCardsHost";
 import { SegmentRenderer } from "./MessageBlockSegments";
 import type { BlockSegment } from "./messageBlockModel";
 import { segmentKey } from "./messageBlockModel";
-import { useExpansion } from "./expansionStore";
+import { assistantReplyExpansionKey, useExpansion } from "./expansionStore";
 import { workSegmentKey } from "./progressGroupModel";
 import { WorkSegmentRenderer } from "./WorkSegmentRenderer";
 import { CopyButton, formatTime, RelativeTimeLabel } from "./MessageActions";
@@ -66,7 +66,7 @@ export const AssistantMessage = memo(function AssistantMessage({
 	// Tool calls are part of the transcript's observable data. Keep process
 	// blocks visible by default; users can still collapse them with the shared
 	// fold control without changing the underlying message projection.
-	const [expanded, toggleExpanded] = useExpansion(`fold:${message.id}`, true);
+	const [expanded, toggleExpanded] = useExpansion(assistantReplyExpansionKey(message.id), true);
 	const generatedId = useId();
 	const exportFoldPanelId = exportMode ? `export-assistant-fold-${generatedId}` : undefined;
 	const model = useAssistantMessageModel({

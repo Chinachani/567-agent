@@ -1,0 +1,34 @@
+{
+	"id": "agent-pi",
+	"name": "%plugin.name%",
+	"version": "0.1.1",
+	"pluginApiVersion": "^2.10.0",
+	"entry": "dist/mf-manifest.json",
+	"moduleFederation": {
+		"remoteName": "agent_pi",
+		"expose": "./plugin"
+	},
+	"providers": {
+		"agentBridge": [
+			{
+				"id": "pi",
+				"adapter": "pi-rpc-v1",
+				"label": "Pi",
+				"capabilities": [
+					"catalog",
+					"groups",
+					"resume",
+					"prompt",
+					"status"
+				]
+			}
+		]
+	},
+	"permissions": [
+		"agent.session.read",
+		"agent.session.write"
+	],
+	"description": "%plugin.description%",
+	"author": "567 Agent",
+	"defaultLocale": "zh"
+}

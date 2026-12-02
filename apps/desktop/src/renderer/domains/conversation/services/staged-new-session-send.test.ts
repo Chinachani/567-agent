@@ -83,6 +83,32 @@ describe("staged new-session send", () => {
 		expect(getDefaultStore().get(atoms.mentionedFilesAtom)).toEqual(staged.mentionedFiles);
 	});
 
+	it("restores a superseded first message to its original workspace draft without clearing the active conversation", () => {
+		const store = getDefaultStore();
+		const originalKey = store.get(atoms.activeInputDraftKeyAtom);
+		const input: InputSegment[] = [
+			{ kind: "text", text: "inspect " },
+			{ kind: "file", path: "C:/workspace/readme.md" },
+		];
+		store.set(atoms.inputSegmentsAtom, input);
+		store.set(atoms.inputValueAtom, segmentsToText(input));
+		const staged = stageNewSessionSend(undefined, "first-send-superseded");
+		if (!staged) throw new Error("send was not staged");
+		const optimisticReply = createConversationAgentMessage({ id: "staged-reply", text: "", blocks: [] });
+		const activeReply = createConversationAgentMessage({ id: "current-reply", text: "Existing reply", blocks: [] });
+		switchSessionInputDraftScope("other-conversation");
+		store.set(atoms.inputValueAtom, "Unrelated draft");
+		store.set(atoms.chatMessagesAtom, [activeReply, staged.optimisticMessage, optimisticReply]);
+
+		restoreStagedNewSessionSend(staged, optimisticReply.id);
+
+		expect(store.get(atoms.chatMessagesAtom)).toEqual([activeReply]);
+		expect(store.get(atoms.inputValueAtom)).toBe("Unrelated draft");
+		switchSessionInputDraftScope(originalKey);
+		expect(store.get(atoms.inputValueAtom)).toBe(segmentsToText(input));
+		expect(store.get(atoms.mentionedFilesAtom)).toEqual(staged.mentionedFiles);
+	});
+
 	it("appends an accepted pending-session send without replacing visible history", () => {
 		const store = getDefaultStore();
 		const history = createConversationAgentMessage({ id: "assistant-1", text: "ready", blocks: [] });

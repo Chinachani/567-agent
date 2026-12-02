@@ -98,7 +98,7 @@ it("keeps an installed plugin package icon visible while the marketplace is offl
 	expect(result.current.items).toMatchObject([{ slug: "feishu", installed: true, icon: packageIcon }]);
 });
 
-it("keeps bundle-only members out of discovery and its banner while preserving details, selection, localization and installed management", async () => {
+it("keeps bundle-only members out of discovery while preserving their details, selection and installed management", async () => {
 	const repository = "https://github.com/example/market";
 	const source: MarketplaceSource = {
 		id: "bundle-source",
@@ -267,7 +267,7 @@ it("keeps bundle-only members out of discovery and its banner while preserving d
 			needsUpdate: true,
 		}),
 	);
-	expect(result.current.items.filter((item) => item.id === guideId)).toHaveLength(0);
+	expect(result.current.items).toContainEqual(expect.objectContaining({ id: guideId, enabled: false }));
 	act(() => result.current.setScope("discover"));
 	expect(result.current.items.filter((item) => item.fromMarket).map((item) => item.id)).toEqual([bundleId]);
 	// Independently listing the same package changes visibility, not its catalog identity.
@@ -275,6 +275,12 @@ it("keeps bundle-only members out of discovery and its banner while preserving d
 	act(() => result.current.refresh());
 	await waitFor(() => expect(result.current.items.some((item) => item.id === guideId)).toBe(true));
 	expect(result.current.findById(guideId)).toMatchObject({ installed: true, enabled: false, needsUpdate: true });
+	act(() => result.current.setScope("updates"));
+	expect(result.current.items.map((item) => item.id)).toEqual([guideId]);
+	expect(result.current.updateItems.map((item) => item.id)).toEqual([guideId]);
+	const updatesView = render(<AbilitiesPageView model={result.current} />);
+	expect(screen.getByRole("button", { name: "全部更新" })).toBeTruthy();
+	updatesView.unmount();
 	await act(async () => {
 		await i18n.changeLanguage("en");
 	});
@@ -683,11 +689,14 @@ it("refreshes discovery, hides empty filter options, merges aliases and exposes 
 		failedSourceIds: [],
 	};
 	const refresh = vi.fn(async () => structuredClone(catalog));
+	const setMcp = vi.fn();
 	Object.defineProperty(window, "vetta", {
 		configurable: true,
 		value: {
 			abilities: {
-				getLedger: async () => ({}),
+				getLedger: async () => ({
+					"mcp:postgres": { type: "mcp", version: "1", configVersion: 1, origin: base.origin },
+				}),
 				listLocalPresentations: async () => ({}),
 				getOpenMcpSetupStatus: async () => ({}),
 				listOpenMarketplaces: async () => structuredClone(catalog),
@@ -696,7 +705,10 @@ it("refreshes discovery, hides empty filter options, merges aliases and exposes 
 			},
 			skills: { getMarketManifest: async () => ({}), list: async () => [] },
 			plugins: { listAll: async () => [] },
-			mcp: { get: async () => ({ mcpServers: {} }) },
+			mcp: {
+				get: async () => ({ mcpServers: { postgres: { type: "http", url: "https://example.com/mcp" } } }),
+				set: setMcp,
+			},
 		},
 	});
 	initI18n();
@@ -709,6 +721,7 @@ it("refreshes discovery, hides empty filter options, merges aliases and exposes 
 	const user = userEvent.setup();
 	await user.click(screen.getByRole("button", { name: "Refresh" }));
 	await waitFor(() => expect(refresh).toHaveBeenCalled());
+	expect(screen.queryByText("Explore the marketplace")).toBeNull();
 	expect(screen.queryByRole("combobox", { name: "Filter abilities by type" })).toBeNull();
 	await user.click(screen.getByRole("button", { name: "Filter" }));
 	const typeSelect = screen.getByRole("combobox", { name: "Filter abilities by type" });
@@ -719,13 +732,9 @@ it("refreshes discovery, hides empty filter options, merges aliases and exposes 
 	await user.click(categorySelect);
 	expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
 		"All categories",
-		"Installed (0)",
 		"Data and databases",
 	]);
-	await user.click(screen.getByRole("option", { name: "Installed (0)" }));
-	expect(screen.queryByRole("button", { name: "View Postgres details" })).toBeNull();
-	expect(screen.queryByRole("button", { name: "View SQLite details" })).toBeNull();
-	await selectFilterOption(user, "Filter abilities by category", "All categories");
+	await user.keyboard("{Escape}");
 	expect(screen.getByRole("button", { name: "View Postgres details" })).toBeTruthy();
 	expect(screen.getByRole("button", { name: "View SQLite details" })).toBeTruthy();
 	await selectFilterOption(user, "Filter abilities by type", "MCP");
@@ -733,6 +742,26 @@ it("refreshes discovery, hides empty filter options, merges aliases and exposes 
 	await user.type(screen.getByRole("textbox", { name: "Search abilities" }), "sqlite");
 	expect(screen.queryByRole("button", { name: "View Postgres details" })).toBeNull();
 	expect(screen.getByText("Unreviewed · Safety unknown")).toBeTruthy();
+	await user.clear(screen.getByRole("textbox", { name: "Search abilities" }));
+	await user.click(screen.getByRole("button", { name: "Personal" }));
+	expect(screen.getByRole("button", { name: "View Postgres details" })).toBeTruthy();
+	expect(screen.queryByRole("button", { name: "View SQLite details" })).toBeNull();
+	await user.click(screen.getByRole("button", { name: "Updates" }));
+	expect(refresh).toHaveBeenCalledOnce();
+	expect(screen.getByText("No updates available")).toBeTruthy();
+	refresh.mockRejectedValueOnce(new Error("Offline"));
+	await user.click(screen.getByRole("button", { name: "Check for updates" }));
+	expect(await screen.findByText("Some sources could not be checked")).toBeTruthy();
+	let finishCheck!: (updatedCatalog: OpenMarketplaceCatalog) => void;
+	refresh.mockImplementationOnce(() => new Promise((resolve) => { finishCheck = resolve; }));
+	await user.click(screen.getByRole("button", { name: "Check for updates" }));
+	expect((screen.getByRole("button", { name: "Checking for updates…" }) as HTMLButtonElement).disabled).toBe(true);
+	const newerCatalog = structuredClone(catalog);
+	newerCatalog.snapshots[0].abilities[0].configVersion = 2;
+	await act(async () => finishCheck(newerCatalog));
+	expect(await screen.findByRole("button", { name: "View Postgres details" })).toBeTruthy();
+	expect(screen.getByText("1 available")).toBeTruthy();
+	expect(setMcp).not.toHaveBeenCalled();
 });
 
 it("searches unloaded MCP ranges with progress, filters, paging and retry without admitting late results or installation", async () => {
@@ -894,12 +923,38 @@ it("searches unloaded MCP ranges with progress, filters, paging and retry withou
 	const retry = requests.length - 1;
 	await act(async () => requests[retry].resolve(event(retry, "中文匹配", true)));
 	expect(screen.getByText("65 found · Search complete")).toBeTruthy();
+	expect(screen.queryByText(/Checked ranges/)).toBeNull();
 	await user.click(screen.getByRole("button", { name: "Next page" }));
+	expect(screen.getByText("Loading page 2")).toBeTruthy();
+	expect(screen.getByText("Page 1")).toBeTruthy();
+	expect(screen.getByText("中文匹配")).toBeTruthy();
+	expect(screen.queryByText(/· Searching/)).toBeNull();
+	expect(screen.getByRole<HTMLButtonElement>("button", { name: "Next page" }).disabled).toBe(true);
 	await waitFor(() => expect(requests.at(-1)?.query.offset).toBe(60));
 	const pageTwo = requests.length - 1;
-	await act(async () => requests[pageTwo].resolve(event(pageTwo, "Page two", true)));
+	await user.click(screen.getByRole("button", { name: "Cancel" }));
+	expect(cancelled).toHaveBeenCalledWith(requests[pageTwo].id);
+	expect(screen.getByText("Page 2 loading cancelled. The current page is still shown.")).toBeTruthy();
+	expect(screen.getByText("Page 1")).toBeTruthy();
+	expect(screen.getByText("中文匹配")).toBeTruthy();
+	await user.click(screen.getByRole("button", { name: "Retry page 2" }));
+	await waitFor(() => expect(requests.length).toBeGreaterThan(pageTwo + 1));
+	const failedPage = requests.length - 1;
+	expect(requests[failedPage].query.offset).toBe(60);
+	await act(async () => requests[failedPage].resolve(event(failedPage, "Incomplete page two", false, true)));
+	expect(screen.getByText("Could not load page 2. The current page is still shown.")).toBeTruthy();
+	expect(screen.getByText("Page 1")).toBeTruthy();
+	expect(screen.getByText("中文匹配")).toBeTruthy();
+	expect(screen.queryByText("Incomplete page two")).toBeNull();
+	await user.click(screen.getByRole("button", { name: "Retry page 2" }));
+	await waitFor(() => expect(requests.length).toBeGreaterThan(failedPage + 1));
+	const recoveredPage = requests.length - 1;
+	expect(requests[recoveredPage].query.offset).toBe(60);
+	await act(async () => requests[recoveredPage].resolve(event(recoveredPage, "Page two", true)));
 	expect(screen.queryByText("中文匹配")).toBeNull();
 	expect(screen.getByText("Page two")).toBeTruthy();
+	expect(screen.queryByText("Loading page 2")).toBeNull();
+	expect(screen.getByText("Page 2")).toBeTruthy();
 	await user.click(screen.getByRole("button", { name: "View details" }));
 	expect(install).not.toHaveBeenCalled();
 	await user.click(screen.getByRole("button", { name: "Filter" }));

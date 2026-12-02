@@ -37,8 +37,10 @@ import {
 	renameBottomPanelScopeAtom,
 	retryProgressAtom,
 	type SessionExecutionMode,
+	type SessionSearchFocus,
 	selectedModelAtom,
 	sessionAgentModeAtom,
+	sessionSearchFocusAtom,
 	sessionsMapAtom,
 } from "@shared/store/atoms";
 import { setQueueForSessionAtom, setQueuePausedAtom } from "@shared/store/message-queue-atoms";
@@ -62,6 +64,7 @@ import {
 import { resolveSessionContextComposition } from "../services/context-composition-cache";
 import { reconcileOptimisticUserMessages } from "../services/optimistic-user-message-cache";
 import { applySessionHydrationStateAtom } from "../services/session-hydration-state";
+import { findSearchFocusMessage } from "../services/session-search-focus";
 import { useSessionEventController } from "./useSessionEventController";
 
 export interface SessionOpenerController {
@@ -162,6 +165,7 @@ export function useSessionOpener(): SessionOpenerController {
 			const isExistingSessionOpen = sessionPath !== undefined;
 			const currentStore = getDefaultStore();
 			const currentSession = currentStore.get(activeSessionAtom);
+			const focusEntryId = isExistingSessionOpen && options?.navigate !== false ? options?.focusEntryId : undefined;
 			if (
 				isExistingSessionOpen &&
 				currentSession?.sessionPath === sessionPath &&
@@ -176,7 +180,13 @@ export function useSessionOpener(): SessionOpenerController {
 			) {
 				// Selecting the current, ready conversation is navigation, not a restore request.
 				// Keep its viewport, live subscription and open workbench intact.
-				if (options?.navigate !== false) await navigate({ to: "/" });
+				if (options?.navigate !== false) {
+					currentStore.set(
+						sessionSearchFocusAtom,
+						focusEntryId ? { entryId: focusEntryId, sessionPath, runtimeId: currentSession.runtimeId } : null,
+					);
+					await navigate({ to: "/" });
+				}
 				if (options?.interactionId) perfSessionSwitchComplete("completed", options.interactionId);
 				return;
 			}
@@ -203,6 +213,11 @@ export function useSessionOpener(): SessionOpenerController {
 				activeSessionRef.current = session;
 			};
 			const shouldNavigate = options?.navigate !== false;
+			const searchFocus: SessionSearchFocus | null =
+				focusEntryId && sessionPath !== undefined
+					? { entryId: focusEntryId, sessionPath, runtimeId: undefined }
+					: null;
+			if (shouldNavigate) currentStore.set(sessionSearchFocusAtom, searchFocus);
 			const navigateBeforeCreate =
 				sessionPath === undefined && shouldNavigate && options?.navigateBeforeCreate === true;
 			const stageExistingSessionOpen = isExistingSessionOpen && shouldNavigate;
@@ -242,6 +257,7 @@ export function useSessionOpener(): SessionOpenerController {
 				setChatStreamOwner(null);
 				setActiveSessionStreaming(false);
 				if (stageExistingSessionOpen) {
+					currentStore.set(sessionSearchFocusAtom, (current) => (current === searchFocus ? null : current));
 					setPendingSessionOpen((current) =>
 						current && current.interactionId === interactionId ? { ...current, error: message } : current,
 					);
@@ -254,7 +270,12 @@ export function useSessionOpener(): SessionOpenerController {
 			if (navigateBeforeCreate) {
 				setPendingSessionCreation({ cwd, interactionId: interactionId ?? "" });
 			} else if (stageExistingSessionOpen) {
-				setPendingSessionOpen({ cwd, sessionPath, interactionId: interactionId ?? "" });
+				setPendingSessionOpen({
+					cwd,
+					sessionPath,
+					interactionId: interactionId ?? "",
+					...(focusEntryId ? { focusEntryId } : {}),
+				});
 				// Draft ownership follows the user's click immediately. Runtime readiness
 				// must not be required for typing, attachments or sending to target state.
 				adoptExistingSessionInputDraft(sessionPath);
@@ -670,6 +691,18 @@ export function useSessionOpener(): SessionOpenerController {
 
 			// 已有会话必须先完成历史/流式草稿恢复，再接入实时事件；新会话已在上方订阅。
 			if (!subscribed && !(await subscribeForPrompt())) return;
+			if (searchFocus) {
+				currentStore.set(sessionSearchFocusAtom, (current) =>
+					current === searchFocus ? { ...searchFocus, sessionPath: cachedKey, runtimeId: sessionId } : current,
+				);
+			}
+			const discardMissingSearchFocus = (): void => {
+				currentStore.set(sessionSearchFocusAtom, (current) => {
+					if (current?.runtimeId !== sessionId || current.sessionPath !== cachedKey) return current;
+					return findSearchFocusMessage(currentStore.get(chatMessagesAtom), current.entryId) ? current : null;
+				});
+			};
+			if (runningHistoryHydrated) discardMissingSearchFocus();
 			markSessionSwitch("session-hydration-committed");
 			if (stageExistingSessionOpen) clearOwnPendingTransition();
 			if (isExistingSessionOpen) perfSessionSwitchComplete("completed", interactionId);
@@ -693,6 +726,7 @@ export function useSessionOpener(): SessionOpenerController {
 							const previewSnapshot = previewMessagesSnapshot ?? [];
 							const sharedSnapshot = shareChatMessageSnapshot(previewSnapshot, mapped);
 							if (sharedSnapshot.messages === previewSnapshot) {
+								discardMissingSearchFocus();
 								markSessionSwitch("session-history-commit-skipped-equivalent");
 								return;
 							}
@@ -714,11 +748,13 @@ export function useSessionOpener(): SessionOpenerController {
 									]).filter((message) => !mergedIds.has(message.id));
 									return missingOptimistic.length > 0 ? [...merged, ...missingOptimistic] : merged;
 								});
+								discardMissingSearchFocus();
 							});
 						});
 					})
 					.catch((error: unknown) => {
 						if (myOpenToken !== getOpenSessionToken()) return;
+						discardMissingSearchFocus();
 						console.error("[useSessionOpener] session history backfill failed", { interactionId, error });
 						markSessionSwitch("session-history-backfill-failed");
 						const message = error instanceof Error ? error.message : String(error);

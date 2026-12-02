@@ -12,6 +12,7 @@ import { ipcErrorMessage } from "@shared/lib/ipc-error";
 import { pathBasename } from "@shared/lib/utils";
 import type {
 	AskUserQuestionResolution,
+	ChatAgentMessageViewModel,
 	ChatConversationItem,
 	ChatErrorDetails,
 	ContentBlock,
@@ -649,7 +650,7 @@ export function fullHistoryToChat(entries: HistoryEntry[]): ChatConversationItem
 	const toolCallIndex = new Map<string, ToolCallBlock>();
 	const historyErrors = createDeferredHistoryErrors();
 
-	function currentAssistant(): ConversationAgentMessageViewModel {
+	function currentAssistant(): ChatAgentMessageViewModel {
 		const last = messages.at(-1);
 		if (last?.kind === "agent") return last;
 		const msg = createConversationAgentMessage({
@@ -830,6 +831,9 @@ export function fullHistoryToChat(entries: HistoryEntry[]): ChatConversationItem
 			if (entryId && !target.entryId) {
 				target.entryId = entryId;
 				target.id = entryId;
+			} else if (entryId && entryId !== target.entryId) {
+				target.additionalEntryIds ??= [];
+				target.additionalEntryIds.push(entryId);
 			}
 			const blocks = messageToBlocks(m.content, m.stopReason === "aborted" ? "cancelled" : "success");
 			for (const b of blocks) {

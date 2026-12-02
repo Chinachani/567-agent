@@ -12,4 +12,5 @@ export type RemotePairingErrorCode =
 	| "credentials_unreadable"
 	| "secure_storage_unavailable"
 	| "invalid_relay_url"
+	| "relay_change_requires_revoke"
 	| "operation_failed";

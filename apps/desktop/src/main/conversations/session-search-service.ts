@@ -12,6 +12,8 @@ import {
 	mergeSessionSearchResults,
 } from "../../shared/session-search-results.js";
 import { createSearchSnippet } from "../../shared/session-search-text.js";
+import type { NativeSessionJournalCursor, readSearchableNativeJournal } from "./native-session-journal-cursor.js";
+import type { SessionSearchDiskIndex } from "./session-search-disk-index.js";
 import type { SessionSearchMessage } from "./session-search-text.js";
 import { extractSearchMessages, matchSearchMessage, normalizeSearchText } from "./session-search-text.js";
 
@@ -25,6 +27,8 @@ export interface SessionSearchServiceDependencies {
 	readonly listSessions: (source: SessionSearchSource) => Promise<readonly DesktopSessionHistoryInfo[]>;
 	readonly readHistory: (path: string) => { history: HistoryEntry[] };
 	readonly readFingerprint: (path: string) => Promise<string>;
+	readonly readJournal?: typeof readSearchableNativeJournal;
+	readonly diskIndex?: SessionSearchDiskIndex;
 	readonly now?: () => number;
 	readonly maxCacheCharacters?: number;
 	readonly yieldToEventLoop?: () => Promise<void>;
@@ -34,6 +38,7 @@ interface CachedMessages {
 	fingerprint: string;
 	messages: SessionSearchMessage[];
 	characters: number;
+	cursor?: NativeSessionJournalCursor;
 }
 
 /** Runs in the search worker. Only searchable message text is retained, never full history or tool payloads. */
@@ -172,16 +177,43 @@ export class SessionSearchService {
 			this.messages.set(key, cached);
 			return cached.messages;
 		}
-		if (cached) {
-			this.cachedCharacters -= cached.characters;
+		let messages = await this.dependencies.diskIndex?.read(key, fingerprint);
+		signal.throwIfAborted();
+		const fromDisk = messages !== undefined;
+		let cursor: NativeSessionJournalCursor | undefined;
+		if (!messages && this.dependencies.readJournal) {
+			let projection: SessionSearchMessage[] = [];
+			const journal = await this.dependencies.readJournal(path, cached?.cursor, (appending) => {
+				if (appending && cached) projection = [...cached.messages];
+				return (entry) => {
+					for (const message of extractSearchMessages([entry])) projection.push(message);
+				};
+			});
+			signal.throwIfAborted();
+			if (journal && !journal.incomplete) {
+				messages = projection;
+				cursor = journal.cursor;
+			}
+		}
+		messages ??= extractSearchMessages(this.dependencies.readHistory(path).history);
+		if ((await this.dependencies.readFingerprint(path)) !== fingerprint) {
+			throw new Error("Session changed while indexing search text");
+		}
+		signal.throwIfAborted();
+		if (!fromDisk && this.dependencies.diskIndex) await this.dependencies.diskIndex.write(key, fingerprint, messages);
+		signal.throwIfAborted();
+		const previous = this.messages.get(key);
+		if (previous) {
+			this.cachedCharacters -= previous.characters;
 			this.messages.delete(key);
 		}
-		const messages = extractSearchMessages(this.dependencies.readHistory(path).history);
-		const characters = messages.reduce(
+		const textCharacters = messages.reduce(
 			(sum, message) => sum + message.text.length + message.normalizedText.length,
 			0,
 		);
 		const maxCharacters = this.dependencies.maxCacheCharacters ?? 16 * 1024 * 1024;
+		if (textCharacters + (cursor?.state.entryIdBytes ?? 0) / 2 > maxCharacters) cursor = undefined;
+		const characters = textCharacters + (cursor?.state.entryIdBytes ?? 0) / 2;
 		if (characters <= maxCharacters) {
 			while (this.cachedCharacters + characters > maxCharacters || this.messages.size >= 2_000) {
 				const oldest = this.messages.entries().next().value;
@@ -189,7 +221,7 @@ export class SessionSearchService {
 				this.cachedCharacters -= oldest[1].characters;
 				this.messages.delete(oldest[0]);
 			}
-			this.messages.set(key, { fingerprint, messages, characters });
+			this.messages.set(key, { fingerprint, messages, characters, cursor });
 			this.cachedCharacters += characters;
 		}
 		return messages;

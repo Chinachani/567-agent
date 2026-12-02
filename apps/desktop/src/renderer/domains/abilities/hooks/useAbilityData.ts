@@ -69,8 +69,10 @@ export function useAbilityData(): AbilityData {
 	const [localPresentations, setLocalPresentations] = useState<LocalAbilityPresentations>({});
 	const [loading, setLoading] = useState(true);
 	const [refreshing, setRefreshing] = useState(false);
+	const [localRefreshing, setLocalRefreshing] = useState(false);
 	const [localFailed, setLocalFailed] = useState(false);
 	const loadGenerationRef = useRef(0);
+	const localGenerationRef = useRef(0);
 
 	const loadLocalState = useCallback(async () => {
 		return Promise.all([
@@ -95,33 +97,37 @@ export function useAbilityData(): AbilityData {
 		setMcpSetupStatus(setupStatus);
 	}, []);
 
+	const refreshLocalInstallState = useCallback(async () => {
+		const generation = ++localGenerationRef.current;
+		setLocalRefreshing(true);
+		try {
+			const local = await loadLocalState();
+			if (generation === localGenerationRef.current) applyLocalState(local);
+		} catch (reason) {
+			if (generation !== localGenerationRef.current) return;
+			setLocalFailed(true);
+			console.warn("Ability local state load failed", reason);
+			throw reason;
+		} finally {
+			if (generation === localGenerationRef.current) {
+				setLoading(false);
+				setLocalRefreshing(false);
+			}
+		}
+	}, [applyLocalState, loadLocalState]);
+
 	const load = useCallback(
 		(forceOpenMarketplaceRefresh: boolean) => {
 			const generation = ++loadGenerationRef.current;
 			setRefreshing(true);
 
-			const local = loadLocalState();
+			// 本地态先落地并结束列表转圈；市场两条在后台合并。
+			void refreshLocalInstallState().catch(() => undefined);
 
 			// 市场浏览无需登录；有 token 时仍带上。lite 构建无 vetta 官方市场，
 			// 只保留 github 开放市场（openMarketplaces）与本地来源。
 			const remote = cloudEnabled ? fetchMarketAbilities(token) : Promise.resolve([]);
 			const openResultPromise = loadOpen(forceOpenMarketplaceRefresh);
-
-			// 本地态先落地并结束列表转圈；市场两条在后台合并。
-			void local
-				.then((value) => {
-					if (generation !== loadGenerationRef.current) return;
-					applyLocalState(value);
-				})
-				.catch((reason) => {
-					if (generation !== loadGenerationRef.current) return;
-					setLocalFailed(true);
-					console.warn("Ability local state load failed", reason);
-				})
-				.finally(() => {
-					if (generation !== loadGenerationRef.current) return;
-					setLoading(false);
-				});
 
 			void remote
 				.then((value) => {
@@ -135,32 +141,15 @@ export function useAbilityData(): AbilityData {
 					console.warn("Ability server marketplace load failed", reason);
 				});
 
-			void Promise.allSettled([local, remote, openResultPromise]).finally(() => {
+			void Promise.allSettled([remote, openResultPromise]).finally(() => {
 				if (generation !== loadGenerationRef.current) return;
 				setRefreshing(false);
 			});
 		},
-		[applyLocalState, loadLocalState, loadOpen, token],
+		[loadOpen, refreshLocalInstallState, token],
 	);
 
 	const refresh = useCallback(() => load(true), [load]);
-	const refreshLocalInstallState = useCallback(async () => {
-		const generation = ++loadGenerationRef.current;
-		setRefreshing(true);
-		try {
-			const local = await loadLocalState();
-			if (generation !== loadGenerationRef.current) return;
-			applyLocalState(local);
-			setLoading(false);
-		} catch (reason) {
-			if (generation !== loadGenerationRef.current) return;
-			setLocalFailed(true);
-			console.warn("Ability local state refresh failed", reason);
-			throw reason;
-		} finally {
-			if (generation === loadGenerationRef.current) setRefreshing(false);
-		}
-	}, [applyLocalState, loadLocalState]);
 	// 内置 skill 的展示文案由主进程按当前语言给出（`skills:builtin.*`），切语言要重新取数。
 	const { i18n: i18nInstance } = useTranslation();
 	const language = i18nInstance.language;
@@ -200,7 +189,7 @@ export function useAbilityData(): AbilityData {
 		plugins,
 		localPresentations,
 		loading,
-		refreshing: refreshing || open.refreshing,
+		refreshing: refreshing || localRefreshing || open.refreshing,
 		error:
 			[
 				...new Set(

@@ -25,7 +25,20 @@
 	},
 	"scope": {
 		"discover": "公开",
-		"mine": "个人"
+		"mine": "个人",
+		"updates": "更新"
+	},
+	"updates": {
+		"title": "能力更新",
+		"description": "检查来源中的新版本，再选择要更新的技能、MCP 或插件。",
+		"count": "{{count}} 项可更新",
+		"check": "检查更新",
+		"checking": "正在检查更新…",
+		"incomplete": "部分来源暂时无法检查",
+		"updateAll": "全部更新",
+		"updating": "正在更新 {{completed}} / {{total}}…",
+		"paused": "已暂停，等待确认插件权限",
+		"continue": "继续更新"
 	},
 	"group": {
 		"connectors": "连接",
@@ -50,7 +63,6 @@
 		"allTypes": "全部类型",
 		"category": "按分类筛选能力",
 		"allCategories": "全部分类",
-		"installed": "已安装（{{count}}）",
 		"review": "按审核状态筛选",
 		"allReviewStatuses": "全部审核状态",
 		"unreviewed": "尚未人工核验",
@@ -123,7 +135,9 @@
 		"noMatch": "没有匹配的能力",
 		"noMatchHint": "试试换个关键词",
 		"discover": "暂时没有公开的能力",
-		"mine": "还没有个人能力",
+		"mine": "还没有已安装的能力",
+		"updates": "暂无可用更新",
+		"updatesHint": "点击「检查更新」从来源获取最新版本信息。",
 		"hint": "稍后刷新，或通过上方「添加能力」导入",
 		"filteredHint": "当前筛选下没有能力，试试清除筛选"
 	},
@@ -136,7 +150,9 @@
 		"installSourceConflict": "同一能力标识已由其它来源安装，不会自动覆盖。请在详情页确认来源。",
 		"membersUnavailable": "以下成员暂不可用，未能安装：{{names}}",
 		"partial": "部分能力暂时无法加载：{{error}}",
-		"openMarketplaceSyncFailed": "开源能力同步失败，已保留上次可用内容"
+		"operationFailed": "操作失败：{{error}}",
+		"openMarketplaceSyncFailed": "开源能力同步失败，已保留上次可用内容",
+		"bulkUpdateFailed": "有 {{count}} 项能力更新未完成"
 	},
 	"message": {
 		"installed": "已安装 {{name}}",
@@ -146,7 +162,8 @@
 		"uninstalledCount": "已移除 {{count}} 项能力",
 		"imported": "已导入 {{name}}",
 		"updatedAndReloaded": "已更新并重载 {{name}} {{version}}",
-		"reloaded": "已重载 {{name}} {{version}}"
+		"reloaded": "已重载 {{name}} {{version}}",
+		"bulkUpdated": "已更新 {{count}} 项能力"
 	},
 	"detail": {
 		"noContent": "暂无更多介绍。添加后即可在对话中使用该能力。",
@@ -286,7 +303,7 @@
 			"noDescription": "暂无描述",
 			"installFirst": "安装并启用后，可查看此 MCP 的工具清单。",
 			"enableFirst": "启用此 MCP 后，可查看工具清单。",
-			"setupFirst": "完成授权或登录后，可查看工具清单。"
+			"setupFirst": "完成连接配置后，可查看工具清单。"
 		}
 	},
 	"bundle": {
@@ -607,9 +624,6 @@
 			"maintainer": "分类由维护者整理；不代表已完成安全审核。"
 		},
 		"failed": "{{name}} 的 MCP 目录未完整加载（{{loaded}} / {{total}}）：{{reason}}。已加载内容仍可使用，点击刷新将补齐缺失分片。",
-		"toastTitle": "MCP 目录加载完成",
-		"toastLoaded": "已加载 {{loaded}} / {{total}} 项。",
-		"toastIncomplete": "已加载 {{loaded}} / {{total}} 项，部分内容暂不可用。",
 		"reason": {
 			"network": "网络连接失败",
 			"timeout": "请求超时",
@@ -647,7 +661,10 @@
 		"partial": "已找到 {{count}} 条，部分范围尚未完成",
 		"cancelled": "搜索已暂停，保留 {{count}} 条匹配结果",
 		"progress": "已检查 {{scanned}} / {{total}} 条记录的范围",
-		"failed": "{{count}} 个分片未完成，可重试",
+		"loadingPage": "正在加载第 {{page}} 页",
+		"cancelledPage": "已取消加载第 {{page}} 页，继续显示当前页。",
+		"failedPage": "第 {{page}} 页加载失败，继续显示当前页。",
+		"retryPage": "重试第 {{page}} 页",
 		"page": "第 {{page}} 页",
 		"cancel": "暂停搜索",
 		"retry": "重试未完成部分",
@@ -655,8 +672,6 @@
 		"next": "下一页",
 		"emptyPending": "仍有目录范围尚未搜索，请等待或重试。",
 		"emptyComplete": "此目录中没有匹配结果。",
-		"indexed": "分页目录索引已更新，共 {{total}} 条；搜索时按需加载。",
-		"frozen": "兼容目录停留在 {{version}}；当前使用新版全量目录。",
 		"values": {
 			"unknown": "未知",
 			"stdio": "本机进程（stdio）",
@@ -686,15 +701,6 @@
 			"web-search": "网页与搜索",
 			"uncategorized": "未分类"
 		},
-		"indexTitle": "MCP 目录索引",
-		"indexIncomplete": "索引更新未完成，保留上次可用目录。",
 		"indexFailed": "{{name}} 的 MCP 目录索引更新失败：{{reason}}。已缓存的目录仍可浏览，点击刷新可重试。"
-	},
-	"spotlight": {
-		"title": "探索市场能力",
-		"detail": "查看详情",
-		"previous": "上一个能力",
-		"next": "下一个能力",
-		"position": "{{current}} / {{total}}"
 	}
 }

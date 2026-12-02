@@ -110,6 +110,12 @@ const DOMAIN_USAGE = {
 		avoidWhen: "更新项目依赖、修改源代码、升级其他应用或更新插件。",
 		alternatives: "项目升级使用包管理器；插件更新使用插件管理；其他软件使用其更新机制。",
 	},
+	"cross-agent": {
+		target: "567 Agent 连接的本机或 SSH 外部 Agent 会话",
+		useWhen: "用户明确要求查找、继续或向 Codex、DeepSeek Harness 等已安装外部 Agent 会话发送消息。",
+		avoidWhen: "普通 567 Agent 会话、当前对话中的子 Agent，或尚未确认目标项目和外部会话。",
+		alternatives: "先查询主机、项目和会话，再向用户确认目标后发送。发送操作需要审批。",
+	},
 } satisfies Record<string, PluginAppActionUsage>;
 
 /** Keep routing text separate from searchable capability text and from execution/approval policy. */

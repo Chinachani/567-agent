@@ -2,15 +2,22 @@ import type { RemoteWebSocket, RemoteWebSocketFactory } from "@567agent/remote-c
 import type { RawData } from "ws";
 import NodeWebSocket from "ws";
 
+const MAX_PENDING_FRAME_BYTES = 4 * 1024 * 1024;
+const HEARTBEAT_INTERVAL_MS = 20_000;
+
 /** Minimal Node WebSocket surface kept separate from the platform-neutral transport. */
 export interface NodeRemoteWebSocket {
 	readonly readyState: number;
+	readonly bufferedAmount: number;
 	on(event: "open", listener: () => void): this;
 	on(event: "error", listener: (error: unknown) => void): this;
 	on(event: "close", listener: (code: number, reason: Buffer) => void): this;
 	on(event: "message", listener: (data: RawData, isBinary: boolean) => void): this;
+	on(event: "pong", listener: () => void): this;
 	send(data: string): void;
+	ping(): void;
 	close(): void;
+	terminate(): void;
 }
 
 export function createDesktopWebSocketFactory(ca?: string): RemoteWebSocketFactory {
@@ -29,6 +36,8 @@ export function createDesktopWebSocketFactory(ca?: string): RemoteWebSocketFacto
 }
 
 export function adaptNodeWebSocket(socket: NodeRemoteWebSocket): RemoteWebSocket {
+	let heartbeat: ReturnType<typeof setInterval> | undefined;
+	let hasPong = true;
 	const adapter: RemoteWebSocket = {
 		get readyState() {
 			return socket.readyState;
@@ -38,15 +47,39 @@ export function adaptNodeWebSocket(socket: NodeRemoteWebSocket): RemoteWebSocket
 		onclose: null,
 		onmessage: null,
 		send(data) {
+			if (socket.bufferedAmount + Buffer.byteLength(data) > MAX_PENDING_FRAME_BYTES) {
+				// The remote turn and its receipt live beyond this connection.
+				socket.terminate();
+				throw new Error("Remote websocket write buffer is full");
+			}
 			socket.send(data);
 		},
 		close() {
 			socket.close();
 		},
 	};
-	socket.on("open", () => adapter.onopen?.());
+	socket.on("open", () => {
+		heartbeat = setInterval(() => {
+			if (socket.readyState !== NodeWebSocket.OPEN) return;
+			if (!hasPong) {
+				clearInterval(heartbeat);
+				socket.terminate();
+				return;
+			}
+			hasPong = false;
+			socket.ping();
+		}, HEARTBEAT_INTERVAL_MS);
+		heartbeat.unref();
+		adapter.onopen?.();
+	});
+	socket.on("pong", () => {
+		hasPong = true;
+	});
 	socket.on("error", () => adapter.onerror?.());
-	socket.on("close", (_code, reason) => adapter.onclose?.({ reason: reason.toString() }));
+	socket.on("close", (_code, reason) => {
+		clearInterval(heartbeat);
+		adapter.onclose?.({ reason: reason.toString() });
+	});
 	socket.on("message", (data, isBinary) => {
 		adapter.onmessage?.({ data: isBinary ? data : rawDataToText(data) });
 	});

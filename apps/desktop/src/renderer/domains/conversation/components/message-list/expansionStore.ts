@@ -7,12 +7,16 @@
  */
 
 import type { PrimitiveAtom } from "jotai";
-import { atom, useAtomValue, useSetAtom } from "jotai";
+import { atom, useAtomValue, useSetAtom, useStore } from "jotai";
 import { selectAtom } from "jotai/utils";
 import type { ReactNode } from "react";
 import { createContext, createElement, useCallback, useContext, useMemo } from "react";
 
 const ExpansionContext = createContext<PrimitiveAtom<Record<string, boolean>> | null>(null);
+
+export function assistantReplyExpansionKey(messageId: string): string {
+	return `fold:${messageId}`;
+}
 
 export function MessageExpansionScope({ scope, children }: { scope: string | null; children: ReactNode }) {
 	const state = useMemo(() => {
@@ -44,4 +48,17 @@ export function useExpansion(key: string, defaultExpanded = false): [boolean, ()
 		setMap((previous) => ({ ...previous, [key]: !(previous[key] ?? defaultExpanded) }));
 	}, [key, defaultExpanded, setMap]);
 	return [expanded, toggle];
+}
+
+export function useRevealAssistantReply() {
+	const state = useContext(ExpansionContext);
+	const store = useStore();
+	return useCallback(
+		(messageId: string) => {
+			if (!state) return;
+			const key = assistantReplyExpansionKey(messageId);
+			store.set(state, (previous) => (previous[key] === false ? { ...previous, [key]: true } : previous));
+		},
+		[state, store],
+	);
 }

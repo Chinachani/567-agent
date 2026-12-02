@@ -1,22 +1,12 @@
-import type { SessionExecutionMode } from "@shared/store/atoms";
 import { CommandMenuView } from "@vetta-org/theme-ui/overlays";
 import { useEffect, useRef, type JSX } from "react";
-import { useCommandMenuModel } from "../hooks/useCommandMenuModel";
-
-interface CommandMenuProps {
-	/** 与 Sidebar 共用宿主那一份实现，会话打开的落点逻辑不复制第二遍。 */
-	readonly onOpenSession: (
-		cwd: string,
-		sessionPath?: string,
-		executionMode?: SessionExecutionMode,
-	) => Promise<void>;
-}
+import { type UseCommandMenuModelArgs, useCommandMenuModel } from "../hooks/useCommandMenuModel";
 
 /**
  * Desktop 适配层：把 model 接到 theme-ui 的纯展示组件上。
  * 关闭时整棵子树卸载（AnimatePresence 在 View 内），不做隐藏保活。
  */
-export function CommandMenu({ onOpenSession }: CommandMenuProps): JSX.Element {
+export function CommandMenu({ onOpenSession }: UseCommandMenuModelArgs): JSX.Element {
 	const model = useCommandMenuModel({ onOpenSession });
 	const inputRef = useRef<HTMLInputElement | null>(null);
 

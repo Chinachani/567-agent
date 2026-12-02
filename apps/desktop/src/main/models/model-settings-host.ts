@@ -3,13 +3,16 @@ import { agentTeamExternalConditionChanges } from "../agent-teams/team-external-
 import { getAppLogger } from "../logger.js";
 import { getDesktopModelCredentialStore } from "./model-credential-store.js";
 import {
+	MODELS_CONFIG_PATH,
 	ModelSettingsService,
 	readModelsConfig,
-	readModelsConfigSync,
+	readModelsConfigFileSync,
 	writeModelsConfig,
 } from "./model-settings-service.js";
+import { ModelsConfigWatcher } from "./models-config-watcher.js";
 
 let desktopModelSettingsService: ModelSettingsService | undefined;
+let modelsConfigWatcher: ModelsConfigWatcher | undefined;
 const modelSettingsLog = getAppLogger("model-settings");
 const modelSettingsChangedListeners = new Set<(providerIds: readonly string[]) => void>();
 
@@ -23,10 +26,14 @@ export function getDesktopModelSettingsService(): ModelSettingsService {
 	if (!desktopModelSettingsService) {
 		desktopModelSettingsService = new ModelSettingsService({
 			readConfig: readModelsConfig,
-			writeConfig: writeModelsConfig,
+			writeConfig: async (config) => {
+				const written = writeModelsConfig(config);
+				modelsConfigWatcher?.noteWritten(written);
+			},
 			credentials,
 			refreshRegistry: async () => {
-				syncSharedModelRuntimeCredentials(credentials, readModelsConfigSync().providers);
+				const config = readModelsConfigFileSync();
+				if (config) syncSharedModelRuntimeCredentials(credentials, config.providers);
 				getOrCreateSharedModelRuntime().refresh();
 			},
 			onProviderAccessChanged: (providerIds) => {
@@ -43,4 +50,19 @@ export function getDesktopModelSettingsService(): ModelSettingsService {
 		});
 	}
 	return desktopModelSettingsService;
+}
+
+/** 监听应用外的 models.json 改动，让模型列表和运行时不重启就刷新。 */
+export function startModelsConfigWatcher(): () => void {
+	const service = getDesktopModelSettingsService();
+	modelsConfigWatcher ??= new ModelsConfigWatcher(MODELS_CONFIG_PATH, readModelsConfigFileSync, (providerIds) => {
+		modelSettingsLog.info("models.json changed externally; reloading model settings", {
+			providers: providerIds.length,
+		});
+		void service.reloadAfterExternalChange(providerIds).catch((error) => {
+			modelSettingsLog.warn("Failed to reload external model config:", error);
+		});
+	});
+	modelsConfigWatcher.start();
+	return () => modelsConfigWatcher?.stop();
 }

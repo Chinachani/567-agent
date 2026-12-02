@@ -839,6 +839,7 @@ private data class SessionDto(
     val context: MobileSessionContext = MobileSessionContext(),
 )
 
+// Legacy retryPreviousTurn and confirmedNotReceived fields are ignored when decoding.
 @Serializable
 private data class PendingRemoteTurnDto(
     val turnId: String,
@@ -846,8 +847,6 @@ private data class PendingRemoteTurnDto(
     val remoteSessionId: String? = null,
     val assistantMessageId: String,
     val createdAtEpochMs: Long,
-    val retryPreviousTurn: Boolean = false,
-    val confirmedNotReceived: Boolean = false,
 )
 
 @Serializable
@@ -878,6 +877,7 @@ private data class MessageDto(
     val sources: List<org.agent567.android.core.model.ChatSource> = emptyList(),
     val replayState: AssistantReplayState? = null,
     val toolCallId: String? = null,
+    val awaitingDesktopHistory: Boolean = false,
 )
 
 @Serializable
@@ -961,8 +961,6 @@ private fun SessionDto.toDomain() =
                 remoteSessionId = it.remoteSessionId,
                 assistantMessageId = it.assistantMessageId,
                 createdAtEpochMs = it.createdAtEpochMs,
-                retryPreviousTurn = it.retryPreviousTurn,
-                confirmedNotReceived = it.confirmedNotReceived,
             )
         },
         titleManuallyEdited = titleManuallyEdited,
@@ -989,8 +987,6 @@ private fun ChatSession.toDto() =
                 remoteSessionId = it.remoteSessionId,
                 assistantMessageId = it.assistantMessageId,
                 createdAtEpochMs = it.createdAtEpochMs,
-                retryPreviousTurn = it.retryPreviousTurn,
-                confirmedNotReceived = it.confirmedNotReceived,
             )
         },
         titleManuallyEdited = titleManuallyEdited,
@@ -1044,6 +1040,7 @@ private fun MessageDto.toDomain() =
         sources = org.agent567.android.core.model.normalizeChatSources(sources),
         replayState = replayState,
         toolCallId = toolCallId,
+        awaitingDesktopHistory = awaitingDesktopHistory,
     )
 
 private fun LocalMessage.toDto() =
@@ -1087,6 +1084,7 @@ private fun LocalMessage.toDto() =
         sources = sources,
         replayState = replayState,
         toolCallId = toolCallId,
+        awaitingDesktopHistory = awaitingDesktopHistory,
     )
 
 private fun PendingQuestionDto.toDomain() =

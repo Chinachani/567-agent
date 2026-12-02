@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { getBuiltinApi567Route } from "../../shared/service-routes.js";
+import { combineModelMetadata } from "../models/model-context-metadata.js";
 import type { ModelDefinition, ModelsConfig } from "../models/model-settings-service.js";
 
 export const DEFAULT_IMAGE_MODEL = "gemini-3.1-flash-image";
@@ -71,15 +72,28 @@ export function mergeGroupModelsPreservingManualEdits(
 	remoteModels: ModelDefinition[],
 	existingModels: ModelDefinition[] | undefined,
 ): ModelDefinition[] {
-	if (!existingModels?.length) return remoteModels;
-	const existingById = new Map(existingModels.map((model) => [model.id, model]));
+	const existingById = new Map(existingModels?.map((model) => [model.id, model]));
 	return remoteModels.map((remote) => {
 		const existing = existingById.get(remote.id);
-		if (!existing) return remote;
-		const definedExisting = Object.fromEntries(
-			Object.entries(existing).filter(([, value]) => value !== undefined),
-		) as Partial<ModelDefinition>;
-		return { ...remote, ...definedExisting };
+		// Explicit overrides live separately. Keep legacy custom fields and retain
+		// previous metadata when a later response omits it.
+		const model = combineModelMetadata(remote, existing);
+		const retainContext =
+			existing?.contextWindowSource === "manual" ||
+			(existing?.contextWindowSource === "api" && remote.contextWindowSource !== "api");
+		const supportedInput = model.input?.filter((item) => item === "text" || item === "image");
+		return {
+			...existing,
+			...model,
+			name: existing?.name && existing.name !== remote.id ? existing.name : model.name,
+			api: existing?.api ?? remote.api,
+			modelId: remote.modelId ?? existing?.modelId,
+			cost: existing?.cost ?? remote.cost,
+			input: supportedInput?.length ? supportedInput : ["text", "image"],
+			...(retainContext && existing?.contextWindow !== undefined
+				? { contextWindow: existing.contextWindow, contextWindowSource: existing.contextWindowSource }
+				: {}),
+		};
 	});
 }
 

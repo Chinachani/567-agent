@@ -4,6 +4,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { normalizeAbilityKeyword } from "../../../../shared/ability-search";
 import {
 	discoveryRecordMatches,
 	emptyDiscoveryFacets,
@@ -14,7 +15,7 @@ import {
 } from "../../../../shared/mcp-discovery";
 import { usePluginTextResolver } from "../../plugins/runtime/plugin-i18n";
 import { useMcpSettingsModel } from "../../settings/components/useMcpSettingsModel";
-import { filterAbilityCatalog, queryAbilityCatalog } from "../lib/ability-catalog-query";
+import { filterAbilityCatalog, isAbilityListedInUpdates, queryAbilityCatalog } from "../lib/ability-catalog-query";
 import { abilityCategoryKey, normalizeAbilityCategory } from "../lib/ability-categories";
 import { localizeMarketAbility } from "../lib/ability-presentation";
 import {
@@ -28,14 +29,7 @@ import { decorateAbilityConflicts } from "../lib/decorate-ability-conflicts";
 import { groupAbilities } from "../lib/group-abilities";
 import { withLocalAbilityPresentation } from "../lib/local-ability-presentation";
 import { toMarketAbility } from "../lib/merge-ability-catalogs";
-import {
-	ABILITY_CATEGORY_INSTALLED,
-	type AbilitiesModel,
-	type AbilityGroup,
-	type AbilityItem,
-	type AbilityReviewFilter,
-	type AbilityScope,
-} from "../types";
+import type { AbilitiesModel, AbilityGroup, AbilityItem, AbilityReviewFilter, AbilityScope } from "../types";
 import { useAbilityActions } from "./useAbilityActions";
 import { useAbilityData } from "./useAbilityData";
 import { useDiscoverySearch } from "./useDiscoverySearch";
@@ -68,13 +62,14 @@ export function useAbilitiesModel(options: UseAbilitiesModelOptions = {}): Abili
 		(scope === "discover" || scope === "public") &&
 		(!typeFilter || typeFilter === "mcp") &&
 		(!category || Boolean(supportedCategory));
+	const keyword = normalizeAbilityKeyword(searchQuery);
 	const discoveryQuery = useMemo<Omit<McpDiscoveryQuery, "offset" | "limit">>(
 		() => ({
-			keyword: searchQuery,
+			keyword,
 			category: supportedCategory,
 			filters: { ...discoveryFilters, ...(tagFilter ? { tags: [tagFilter] } : {}) },
 		}),
-		[searchQuery, supportedCategory, discoveryFilters, tagFilter],
+		[keyword, supportedCategory, discoveryFilters, tagFilter],
 	);
 	const discovery = useDiscoverySearch(data.marketplaceCatalog.snapshots, discoveryQuery, discoveryEnabled);
 	const discoveryFacets = useMemo(() => {
@@ -103,7 +98,9 @@ export function useAbilitiesModel(options: UseAbilitiesModelOptions = {}): Abili
 	);
 	// 引导弹窗里完成的安装不走 useAbilityActions，台账要由 mcp 模型回调刷新，
 	// 否则卡片继续显示「添加」，再点一次就会装出第二个同名 server。
-	const mcp = useMcpSettingsModel({ onAbilityLedgerChanged: data.refresh });
+	const mcp = useMcpSettingsModel({
+		onAbilityLedgerChanged: () => void data.refreshLocalInstallState().catch(() => undefined),
+	});
 	const actions = useAbilityActions({
 		mcp,
 		refresh: data.refresh,
@@ -216,25 +213,13 @@ export function useAbilitiesModel(options: UseAbilitiesModelOptions = {}): Abili
 			),
 		[allItems, scope, searchQuery],
 	);
-	const filterFacetItems = useMemo(
-		() =>
-			category === ABILITY_CATEGORY_INSTALLED
-				? allItems.filter(
-						(item) =>
-							item.installed &&
-							(!searchQuery.trim() ||
-								item.searchTerms.some((term) => term.toLowerCase().includes(searchQuery.trim().toLowerCase()))),
-					)
-				: facetItems,
-		[allItems, category, facetItems, searchQuery],
-	);
 	const availableTypes = useMemo(
 		() =>
 			(["mcp", "skill", "plugin", "bundle"] as const).filter(
 				(type) =>
-					filterFacetItems.some((item) => item.type === type) || (type === "mcp" && hasV2 && scope === "discover"),
+					facetItems.some((item) => item.type === type) || (type === "mcp" && hasV2 && scope === "discover"),
 			),
-		[filterFacetItems, hasV2, scope],
+		[facetItems, hasV2, scope],
 	);
 	const categories = useMemo(() => {
 		const groups = groupAbilities(
@@ -268,13 +253,11 @@ export function useAbilitiesModel(options: UseAbilitiesModelOptions = {}): Abili
 			Array.from(
 				new Map(
 					[
-						...filterFacetItems
+						...facetItems
 							.filter(
 								(item) =>
 									(!typeFilter || item.type === typeFilter) &&
-									(!category ||
-										category === ABILITY_CATEGORY_INSTALLED ||
-										abilityCategoryKey(item) === category) &&
+									(!category || abilityCategoryKey(item) === category) &&
 									(reviewFilter !== "unreviewed" || item.reviewStatus === "unreviewed"),
 							)
 							.flatMap((item) => item.tags),
@@ -286,7 +269,7 @@ export function useAbilitiesModel(options: UseAbilitiesModelOptions = {}): Abili
 						.filter(([key, value]) => key && value),
 				).values(),
 			).sort((a, b) => a.localeCompare(b, i18n.language)),
-		[filterFacetItems, typeFilter, category, reviewFilter, i18n.language, scope, discoveryFacets],
+		[facetItems, typeFilter, category, reviewFilter, i18n.language, scope, discoveryFacets],
 	);
 	useEffect(() => {
 		if (data.loading) return;
@@ -294,11 +277,7 @@ export function useAbilitiesModel(options: UseAbilitiesModelOptions = {}): Abili
 			setTypeFilter("");
 			setCategory("");
 			setVisiblePages(1);
-		} else if (
-			category &&
-			category !== ABILITY_CATEGORY_INSTALLED &&
-			!categories.some((group) => group.category === category)
-		) {
+		} else if (category && !categories.some((group) => group.category === category)) {
 			setCategory("");
 			setVisiblePages(1);
 		}
@@ -335,6 +314,7 @@ export function useAbilitiesModel(options: UseAbilitiesModelOptions = {}): Abili
 		[allItems, scope, searchQuery, typeFilter, category, reviewFilter, tagFilter, visiblePages, discoveryFilters],
 	);
 	const items = catalogPage.items;
+	const updateItems = useMemo(() => allItems.filter(isAbilityListedInUpdates), [allItems]);
 
 	const groups = useMemo<AbilityGroup[]>(() => groupAbilities(items), [items]);
 
@@ -357,12 +337,6 @@ export function useAbilitiesModel(options: UseAbilitiesModelOptions = {}): Abili
 		[allItems],
 	);
 
-	const errors = useMemo(
-		() => Array.from(new Set([data.error, actions.error].filter((value): value is string => Boolean(value)))),
-		[actions.error, data.error],
-	);
-	const detailErrors = useMemo(() => (actions.error ? [actions.error] : []), [actions.error]);
-
 	return {
 		discovery: hasV2
 			? {
@@ -378,8 +352,8 @@ export function useAbilitiesModel(options: UseAbilitiesModelOptions = {}): Abili
 					matched: discovery.matched,
 					scanned: discovery.scanned,
 					total: discovery.total,
-					failed: discovery.failed,
-					offset: discovery.offset,
+					pageNumber: discovery.pageNumber,
+					requestedPage: discovery.requestedPage,
 					hasNext: discovery.hasNext,
 					previous: discovery.previous,
 					next: discovery.next,
@@ -402,7 +376,10 @@ export function useAbilitiesModel(options: UseAbilitiesModelOptions = {}): Abili
 		setTagFilter: changeTagFilter,
 		availableTags,
 		categories,
-		installedCount: allItems.filter((item) => item.installed).length,
+		updateItems,
+		bulkUpdate: actions.bulkUpdate,
+		updateAll: () => actions.updateAll(updateItems),
+		resumeBulkUpdate: actions.resumeBulkUpdate,
 		items,
 		totalItems: catalogPage.total,
 		hasMore: items.length < catalogPage.total,
@@ -412,8 +389,8 @@ export function useAbilitiesModel(options: UseAbilitiesModelOptions = {}): Abili
 		// mcpConfig 缺省时 buildMcpAbilities 按空表处理，不必再挡整表转圈。
 		loading: data.loading,
 		refreshing: data.refreshing,
-		errors,
-		detailErrors,
+		loadError: data.error,
+		operationError: actions.error,
 		importing: actions.importing,
 		mcp,
 		findById,

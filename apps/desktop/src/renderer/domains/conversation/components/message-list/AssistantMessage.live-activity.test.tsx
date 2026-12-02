@@ -52,7 +52,10 @@ vi.mock("./MessageActions", () => ({
 }));
 vi.mock("./MessageTokenUsage", () => ({ MessageTokenUsage: () => null }));
 vi.mock("./MessageBlockSegments", () => ({ SegmentRenderer: () => null }));
-vi.mock("./expansionStore", () => ({ useExpansion: () => [false, vi.fn()] }));
+vi.mock(import("./expansionStore"), async (importOriginal) => ({
+	...(await importOriginal()),
+	useExpansion: () => [false, vi.fn()],
+}));
 vi.mock("./WorkSegmentRenderer", () => ({
 	WorkSegmentRenderer: ({
 		liveThinkingId,

@@ -3,7 +3,13 @@ import { useTranslation } from "react-i18next";
 import { useMcpToolsModel } from "../../hooks/useMcpToolsModel";
 import type { AbilitiesModel, McpAbility } from "../../types";
 
-export function McpToolsSection({ item, model }: { item: McpAbility; model: AbilitiesModel }): JSX.Element {
+export function McpToolsSection({
+	item,
+	model,
+}: {
+	item: McpAbility;
+	model: Pick<AbilitiesModel, "mcp" | "configure" | "edit">;
+}): JSX.Element {
 	const { t } = useTranslation("abilities");
 	const state = useMcpToolsModel(
 		item.serverName,
@@ -38,16 +44,28 @@ export function McpToolsSection({ item, model }: { item: McpAbility; model: Abil
 					{t("mcp.tools.loading")}
 				</p>
 			) : state.phase === "error" ? (
-				<div className="flex items-start justify-between gap-3 rounded-lg bg-destructive/10 p-3">
+				<div className="flex flex-wrap items-start justify-between gap-3 rounded-lg bg-destructive/10 p-3">
 					<div role="alert" className="min-w-0 text-[12px] text-destructive">
 						<p>{t("mcp.tools.error")}</p>
 						{state.error ? (
 							<p className="mt-2 whitespace-pre-wrap break-words font-mono leading-relaxed">{state.error}</p>
 						) : null}
 					</div>
-					<Button variant="outline" size="sm" onClick={state.retry}>
-						{t("mcp.tools.retry")}
-					</Button>
+					<div className="flex flex-wrap gap-2">
+						{item.canConfigure && (
+							<Button variant="outline" size="sm" onClick={() => model.configure(item)}>
+								{t("actions.configure")}
+							</Button>
+						)}
+						{!item.canConfigure && item.canEdit && (
+							<Button variant="outline" size="sm" onClick={() => model.edit(item)}>
+								{t("actions.edit")}
+							</Button>
+						)}
+						<Button variant="outline" size="sm" onClick={state.retry}>
+							{t("mcp.tools.retry")}
+						</Button>
+					</div>
 				</div>
 			) : state.tools.length === 0 ? (
 				<p className="text-[12px] text-muted-foreground">{t("mcp.tools.empty")}</p>

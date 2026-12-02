@@ -16,6 +16,7 @@ export interface SshArgvOptions {
 	readonly connectTimeoutSeconds?: number;
 	/** 是否分配 pty。批量取文件、跑非交互命令时必须为 false，否则输出会被 tty 改写。 */
 	readonly requestTty?: boolean;
+	readonly disableForwarding?: boolean;
 }
 
 /**
@@ -42,6 +43,8 @@ export function buildSshArgv(host: SshHost, options: SshArgvOptions, remoteComma
 		"-o",
 		`ConnectTimeout=${options.connectTimeoutSeconds ?? 15}`,
 	];
+	if (options.disableForwarding)
+		argv.push("-o", "ForwardAgent=no", "-o", "ForwardX11=no", "-o", "ClearAllForwardings=yes");
 	if (host.port !== undefined) argv.push("-p", String(host.port));
 	if (host.identityFile) argv.push("-i", host.identityFile);
 	// 密码登录：不让 ssh 先拿本机所有私钥逐个试错（会耗尽服务端 MaxAuthTries），直接走口令。

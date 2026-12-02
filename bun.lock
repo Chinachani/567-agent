@@ -45,6 +45,7 @@
       },
       "dependencies": {
         "@567agent/action-rpc": "workspace:*",
+        "@567agent/agent-bridge": "workspace:*",
         "@567agent/ai": "workspace:*",
         "@567agent/coding-agent": "workspace:*",
         "@567agent/ecosystem-adapter": "workspace:*",
@@ -54,9 +55,11 @@
         "@567agent/runtime-storage": "workspace:*",
         "@567agent/runtime-subagents": "workspace:*",
         "chalk": "^5.5.0",
+        "cross-spawn": "^7.0.6",
         "zod": "^4.4.3",
       },
       "devDependencies": {
+        "@types/cross-spawn": "^6.0.6",
         "@types/node": "^22.10.5",
         "typescript": "^5.9.2",
       },
@@ -66,9 +69,10 @@
     },
     "apps/desktop": {
       "name": "@567agent/desktop",
-      "version": "1.6.5",
+      "version": "1.6.6",
       "dependencies": {
         "@567agent/action-rpc": "workspace:*",
+        "@567agent/agent-bridge": "workspace:*",
         "@567agent/agent-team": "workspace:*",
         "@567agent/ai": "workspace:*",
         "@567agent/capability-runtime": "workspace:*",
@@ -283,6 +287,22 @@
         "typescript": "^5.7.3",
       },
     },
+    "packages/agent-bridge": {
+      "name": "@567agent/agent-bridge",
+      "version": "0.0.1",
+      "dependencies": {
+        "@567agent/runtime-node": "workspace:*",
+        "@567agent/runtime-subagents": "workspace:*",
+        "cross-spawn": "^7.0.6",
+        "zod": "^4.4.3",
+      },
+      "devDependencies": {
+        "@types/cross-spawn": "^6.0.6",
+        "@types/node": "^22.10.5",
+        "typescript": "^5.9.2",
+        "vitest": "^3.2.4",
+      },
+    },
     "packages/agent-team": {
       "name": "@567agent/agent-team",
       "version": "0.0.1",
@@ -470,9 +490,9 @@
     },
     "packages/npm-compat/plugin-sdk": {
       "name": "@567agent/plugin-sdk",
-      "version": "0.3.10",
+      "version": "0.3.11",
       "dependencies": {
-        "@vetta-org/plugin-sdk": "0.3.7",
+        "@vetta-org/plugin-sdk": "0.3.11",
       },
       "peerDependencies": {
         "react": "^19.0.0",
@@ -542,6 +562,81 @@
       "peerDependencies": {
         "react": "^19.0.0",
         "react-dom": "^19.0.0",
+      },
+    },
+    "packages/plugins/externals/agent-antigravity": {
+      "name": "@567agent/plugin-agent-antigravity",
+      "version": "0.1.1",
+      "devDependencies": {
+        "@types/node": "^22.10.5",
+        "@types/react": "19.1.1",
+        "@types/react-dom": "19.1.1",
+        "@vetta-org/plugin-sdk": "workspace:*",
+        "@vetta-org/plugin-vite": "workspace:*",
+        "react": "19.1.1",
+        "react-dom": "19.1.1",
+        "typescript": "^5.9.2",
+        "vite": "^7.1.7",
+      },
+    },
+    "packages/plugins/externals/agent-claude": {
+      "name": "@567agent/plugin-agent-claude",
+      "version": "0.1.1",
+      "devDependencies": {
+        "@types/node": "^22.10.5",
+        "@types/react": "19.1.1",
+        "@types/react-dom": "19.1.1",
+        "@vetta-org/plugin-sdk": "workspace:*",
+        "@vetta-org/plugin-vite": "workspace:*",
+        "react": "19.1.1",
+        "react-dom": "19.1.1",
+        "typescript": "^5.9.2",
+        "vite": "^7.1.7",
+      },
+    },
+    "packages/plugins/externals/agent-dsh": {
+      "name": "@567agent/plugin-agent-dsh",
+      "version": "0.1.1",
+      "devDependencies": {
+        "@types/node": "^22.10.5",
+        "@types/react": "19.1.1",
+        "@types/react-dom": "19.1.1",
+        "@vetta-org/plugin-sdk": "workspace:*",
+        "@vetta-org/plugin-vite": "workspace:*",
+        "react": "19.1.1",
+        "react-dom": "19.1.1",
+        "typescript": "^5.9.2",
+        "vite": "^7.1.7",
+      },
+    },
+    "packages/plugins/externals/agent-opencode": {
+      "name": "@567agent/plugin-agent-opencode",
+      "version": "0.1.1",
+      "devDependencies": {
+        "@types/node": "^22.10.5",
+        "@types/react": "19.1.1",
+        "@types/react-dom": "19.1.1",
+        "@vetta-org/plugin-sdk": "workspace:*",
+        "@vetta-org/plugin-vite": "workspace:*",
+        "react": "19.1.1",
+        "react-dom": "19.1.1",
+        "typescript": "^5.9.2",
+        "vite": "^7.1.7",
+      },
+    },
+    "packages/plugins/externals/agent-pi": {
+      "name": "@567agent/plugin-agent-pi",
+      "version": "0.1.1",
+      "devDependencies": {
+        "@types/node": "^22.10.5",
+        "@types/react": "19.1.1",
+        "@types/react-dom": "19.1.1",
+        "@vetta-org/plugin-sdk": "workspace:*",
+        "@vetta-org/plugin-vite": "workspace:*",
+        "react": "19.1.1",
+        "react-dom": "19.1.1",
+        "typescript": "^5.9.2",
+        "vite": "^7.1.7",
       },
     },
     "packages/plugins/externals/chinese-chess": {
@@ -663,7 +758,7 @@
     },
     "packages/plugins/plugin-sdk": {
       "name": "@vetta-org/plugin-sdk",
-      "version": "0.3.10",
+      "version": "0.3.11",
       "dependencies": {
         "@sinclair/typebox": "^0.34.41",
         "@vetta-org/capability-sdk": "^0.1.3",
@@ -1372,6 +1467,8 @@
   "packages": {
     "@567agent/action-rpc": ["@567agent/action-rpc@workspace:packages/action-rpc"],
 
+    "@567agent/agent-bridge": ["@567agent/agent-bridge@workspace:packages/agent-bridge"],
+
     "@567agent/agent-core": ["@567agent/agent-core@workspace:packages/agent"],
 
     "@567agent/agent-team": ["@567agent/agent-team@workspace:packages/agent-team"],
@@ -1395,6 +1492,16 @@
     "@567agent/markdown": ["@567agent/markdown@workspace:packages/markdown"],
 
     "@567agent/npm-compat": ["@567agent/npm-compat@workspace:packages/npm-compat"],
+
+    "@567agent/plugin-agent-antigravity": ["@567agent/plugin-agent-antigravity@workspace:packages/plugins/externals/agent-antigravity"],
+
+    "@567agent/plugin-agent-claude": ["@567agent/plugin-agent-claude@workspace:packages/plugins/externals/agent-claude"],
+
+    "@567agent/plugin-agent-dsh": ["@567agent/plugin-agent-dsh@workspace:packages/plugins/externals/agent-dsh"],
+
+    "@567agent/plugin-agent-opencode": ["@567agent/plugin-agent-opencode@workspace:packages/plugins/externals/agent-opencode"],
+
+    "@567agent/plugin-agent-pi": ["@567agent/plugin-agent-pi@workspace:packages/plugins/externals/agent-pi"],
 
     "@567agent/plugin-browser": ["@567agent/plugin-browser@workspace:packages/plugins/presets/browser"],
 
@@ -5566,6 +5673,36 @@
 
     "@567agent/coding-agent/@types/node": ["@types/node@24.13.2", "https://registry.npmmirror.com/@types/node/-/node-24.13.2.tgz", { "dependencies": { "undici-types": "~7.18.0" } }, "sha512-fRa09kZTgu8o71KFcDjUFuc7F+dEbZYZmkI0mg5YBTRs0yMKjYHsq/c0urDKeDb+D5qVgXOdFcuu+DZPKOITwA=="],
 
+    "@567agent/plugin-agent-antigravity/@types/react-dom": ["@types/react-dom@19.1.1", "https://registry.npmmirror.com/@types/react-dom/-/react-dom-19.1.1.tgz", { "peerDependencies": { "@types/react": "^19.0.0" } }, "sha512-jFf/woGTVTjUJsl2O7hcopJ1r0upqoq/vIOoCj0yLh3RIXxWcljlpuZ+vEBRXsymD1jhfeJrlyTy/S1UW+4y1w=="],
+
+    "@567agent/plugin-agent-antigravity/react": ["react@19.1.1", "https://registry.npmmirror.com/react/-/react-19.1.1.tgz", {}, "sha512-w8nqGImo45dmMIfljjMwOGtbmC/mk4CMYhWIicdSflH91J9TyCyczcPFXJzrZ/ZXcgGRFeP6BU0BEJTw6tZdfQ=="],
+
+    "@567agent/plugin-agent-antigravity/react-dom": ["react-dom@19.1.1", "https://registry.npmmirror.com/react-dom/-/react-dom-19.1.1.tgz", { "dependencies": { "scheduler": "^0.26.0" }, "peerDependencies": { "react": "^19.1.1" } }, "sha512-Dlq/5LAZgF0Gaz6yiqZCf6VCcZs1ghAJyrsu84Q/GT0gV+mCxbfmKNoGRKBYMJ8IEdGPqu49YWXD02GCknEDkw=="],
+
+    "@567agent/plugin-agent-claude/@types/react-dom": ["@types/react-dom@19.1.1", "https://registry.npmmirror.com/@types/react-dom/-/react-dom-19.1.1.tgz", { "peerDependencies": { "@types/react": "^19.0.0" } }, "sha512-jFf/woGTVTjUJsl2O7hcopJ1r0upqoq/vIOoCj0yLh3RIXxWcljlpuZ+vEBRXsymD1jhfeJrlyTy/S1UW+4y1w=="],
+
+    "@567agent/plugin-agent-claude/react": ["react@19.1.1", "https://registry.npmmirror.com/react/-/react-19.1.1.tgz", {}, "sha512-w8nqGImo45dmMIfljjMwOGtbmC/mk4CMYhWIicdSflH91J9TyCyczcPFXJzrZ/ZXcgGRFeP6BU0BEJTw6tZdfQ=="],
+
+    "@567agent/plugin-agent-claude/react-dom": ["react-dom@19.1.1", "https://registry.npmmirror.com/react-dom/-/react-dom-19.1.1.tgz", { "dependencies": { "scheduler": "^0.26.0" }, "peerDependencies": { "react": "^19.1.1" } }, "sha512-Dlq/5LAZgF0Gaz6yiqZCf6VCcZs1ghAJyrsu84Q/GT0gV+mCxbfmKNoGRKBYMJ8IEdGPqu49YWXD02GCknEDkw=="],
+
+    "@567agent/plugin-agent-dsh/@types/react-dom": ["@types/react-dom@19.1.1", "https://registry.npmmirror.com/@types/react-dom/-/react-dom-19.1.1.tgz", { "peerDependencies": { "@types/react": "^19.0.0" } }, "sha512-jFf/woGTVTjUJsl2O7hcopJ1r0upqoq/vIOoCj0yLh3RIXxWcljlpuZ+vEBRXsymD1jhfeJrlyTy/S1UW+4y1w=="],
+
+    "@567agent/plugin-agent-dsh/react": ["react@19.1.1", "https://registry.npmmirror.com/react/-/react-19.1.1.tgz", {}, "sha512-w8nqGImo45dmMIfljjMwOGtbmC/mk4CMYhWIicdSflH91J9TyCyczcPFXJzrZ/ZXcgGRFeP6BU0BEJTw6tZdfQ=="],
+
+    "@567agent/plugin-agent-dsh/react-dom": ["react-dom@19.1.1", "https://registry.npmmirror.com/react-dom/-/react-dom-19.1.1.tgz", { "dependencies": { "scheduler": "^0.26.0" }, "peerDependencies": { "react": "^19.1.1" } }, "sha512-Dlq/5LAZgF0Gaz6yiqZCf6VCcZs1ghAJyrsu84Q/GT0gV+mCxbfmKNoGRKBYMJ8IEdGPqu49YWXD02GCknEDkw=="],
+
+    "@567agent/plugin-agent-opencode/@types/react-dom": ["@types/react-dom@19.1.1", "https://registry.npmmirror.com/@types/react-dom/-/react-dom-19.1.1.tgz", { "peerDependencies": { "@types/react": "^19.0.0" } }, "sha512-jFf/woGTVTjUJsl2O7hcopJ1r0upqoq/vIOoCj0yLh3RIXxWcljlpuZ+vEBRXsymD1jhfeJrlyTy/S1UW+4y1w=="],
+
+    "@567agent/plugin-agent-opencode/react": ["react@19.1.1", "https://registry.npmmirror.com/react/-/react-19.1.1.tgz", {}, "sha512-w8nqGImo45dmMIfljjMwOGtbmC/mk4CMYhWIicdSflH91J9TyCyczcPFXJzrZ/ZXcgGRFeP6BU0BEJTw6tZdfQ=="],
+
+    "@567agent/plugin-agent-opencode/react-dom": ["react-dom@19.1.1", "https://registry.npmmirror.com/react-dom/-/react-dom-19.1.1.tgz", { "dependencies": { "scheduler": "^0.26.0" }, "peerDependencies": { "react": "^19.1.1" } }, "sha512-Dlq/5LAZgF0Gaz6yiqZCf6VCcZs1ghAJyrsu84Q/GT0gV+mCxbfmKNoGRKBYMJ8IEdGPqu49YWXD02GCknEDkw=="],
+
+    "@567agent/plugin-agent-pi/@types/react-dom": ["@types/react-dom@19.1.1", "https://registry.npmmirror.com/@types/react-dom/-/react-dom-19.1.1.tgz", { "peerDependencies": { "@types/react": "^19.0.0" } }, "sha512-jFf/woGTVTjUJsl2O7hcopJ1r0upqoq/vIOoCj0yLh3RIXxWcljlpuZ+vEBRXsymD1jhfeJrlyTy/S1UW+4y1w=="],
+
+    "@567agent/plugin-agent-pi/react": ["react@19.1.1", "https://registry.npmmirror.com/react/-/react-19.1.1.tgz", {}, "sha512-w8nqGImo45dmMIfljjMwOGtbmC/mk4CMYhWIicdSflH91J9TyCyczcPFXJzrZ/ZXcgGRFeP6BU0BEJTw6tZdfQ=="],
+
+    "@567agent/plugin-agent-pi/react-dom": ["react-dom@19.1.1", "https://registry.npmmirror.com/react-dom/-/react-dom-19.1.1.tgz", { "dependencies": { "scheduler": "^0.26.0" }, "peerDependencies": { "react": "^19.1.1" } }, "sha512-Dlq/5LAZgF0Gaz6yiqZCf6VCcZs1ghAJyrsu84Q/GT0gV+mCxbfmKNoGRKBYMJ8IEdGPqu49YWXD02GCknEDkw=="],
+
     "@567agent/plugin-browser/react": ["react@19.1.1", "https://registry.npmmirror.com/react/-/react-19.1.1.tgz", {}, "sha512-w8nqGImo45dmMIfljjMwOGtbmC/mk4CMYhWIicdSflH91J9TyCyczcPFXJzrZ/ZXcgGRFeP6BU0BEJTw6tZdfQ=="],
 
     "@567agent/plugin-browser/react-dom": ["react-dom@19.1.1", "https://registry.npmmirror.com/react-dom/-/react-dom-19.1.1.tgz", { "dependencies": { "scheduler": "^0.26.0" }, "peerDependencies": { "react": "^19.1.1" } }, "sha512-Dlq/5LAZgF0Gaz6yiqZCf6VCcZs1ghAJyrsu84Q/GT0gV+mCxbfmKNoGRKBYMJ8IEdGPqu49YWXD02GCknEDkw=="],
@@ -6725,6 +6862,16 @@
     "@567agent/ai/@types/node/undici-types": ["undici-types@7.18.2", "https://registry.npmmirror.com/undici-types/-/undici-types-7.18.2.tgz", {}, "sha512-AsuCzffGHJybSaRrmr5eHr81mwJU3kjw6M+uprWvCXiNeN9SOGwQ3Jn8jb8m3Z6izVgknn1R0FTCEAP2QrLY/w=="],
 
     "@567agent/coding-agent/@types/node/undici-types": ["undici-types@7.18.2", "https://registry.npmmirror.com/undici-types/-/undici-types-7.18.2.tgz", {}, "sha512-AsuCzffGHJybSaRrmr5eHr81mwJU3kjw6M+uprWvCXiNeN9SOGwQ3Jn8jb8m3Z6izVgknn1R0FTCEAP2QrLY/w=="],
+
+    "@567agent/plugin-agent-antigravity/react-dom/scheduler": ["scheduler@0.26.0", "https://registry.npmmirror.com/scheduler/-/scheduler-0.26.0.tgz", {}, "sha512-NlHwttCI/l5gCPR3D1nNXtWABUmBwvZpEQiD4IXSbIDq8BzLIK/7Ir5gTFSGZDUu37K5cMNp0hFtzO38sC7gWA=="],
+
+    "@567agent/plugin-agent-claude/react-dom/scheduler": ["scheduler@0.26.0", "https://registry.npmmirror.com/scheduler/-/scheduler-0.26.0.tgz", {}, "sha512-NlHwttCI/l5gCPR3D1nNXtWABUmBwvZpEQiD4IXSbIDq8BzLIK/7Ir5gTFSGZDUu37K5cMNp0hFtzO38sC7gWA=="],
+
+    "@567agent/plugin-agent-dsh/react-dom/scheduler": ["scheduler@0.26.0", "https://registry.npmmirror.com/scheduler/-/scheduler-0.26.0.tgz", {}, "sha512-NlHwttCI/l5gCPR3D1nNXtWABUmBwvZpEQiD4IXSbIDq8BzLIK/7Ir5gTFSGZDUu37K5cMNp0hFtzO38sC7gWA=="],
+
+    "@567agent/plugin-agent-opencode/react-dom/scheduler": ["scheduler@0.26.0", "https://registry.npmmirror.com/scheduler/-/scheduler-0.26.0.tgz", {}, "sha512-NlHwttCI/l5gCPR3D1nNXtWABUmBwvZpEQiD4IXSbIDq8BzLIK/7Ir5gTFSGZDUu37K5cMNp0hFtzO38sC7gWA=="],
+
+    "@567agent/plugin-agent-pi/react-dom/scheduler": ["scheduler@0.26.0", "https://registry.npmmirror.com/scheduler/-/scheduler-0.26.0.tgz", {}, "sha512-NlHwttCI/l5gCPR3D1nNXtWABUmBwvZpEQiD4IXSbIDq8BzLIK/7Ir5gTFSGZDUu37K5cMNp0hFtzO38sC7gWA=="],
 
     "@567agent/plugin-browser/react-dom/scheduler": ["scheduler@0.26.0", "https://registry.npmmirror.com/scheduler/-/scheduler-0.26.0.tgz", {}, "sha512-NlHwttCI/l5gCPR3D1nNXtWABUmBwvZpEQiD4IXSbIDq8BzLIK/7Ir5gTFSGZDUu37K5cMNp0hFtzO38sC7gWA=="],
 

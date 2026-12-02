@@ -205,8 +205,8 @@ fun Agent567ErrorBanner(
                 }
                 val actionLabel =
                     when (error.action) {
-                        UiErrorAction.Retry, UiErrorAction.ResumeRemoteTurn -> Str.actionRetry
-                        UiErrorAction.ResendRemoteTurn -> Str.remoteTurnRetry
+                        UiErrorAction.Retry -> Str.actionRetry
+                        UiErrorAction.ResumeRemoteTurn -> Str.remoteTurnCheck
                         UiErrorAction.OpenPlan -> Str.actionOpenPlan
                         UiErrorAction.ReLogin -> Str.actionRelogin
                         UiErrorAction.OpenSettings -> Str.actionOpenSettings

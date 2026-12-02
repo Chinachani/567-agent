@@ -2,7 +2,7 @@
 
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { InstalledPlugin, McpServerConfigData, OpenMarketplaceMcpRuntimeProgress } from "@preload/api";
+import type { InstalledPlugin, OpenMarketplaceMcpRuntimeProgress, OpenMarketplacePreparedMcp } from "@preload/api";
 import type { McpSettingsModel } from "../../settings/components/useMcpSettingsModel";
 import type { McpAbility, PluginAbility } from "../types";
 
@@ -12,12 +12,13 @@ vi.mock("@shared/store/toast-atoms", () => ({ showToast }));
 
 const { useAbilityActions } = await import("./useAbilityActions");
 
-function githubMcpAbility(): McpAbility {
+function githubMcpAbility(slug = "demo-mcp"): McpAbility {
+	const id = `github:official:mcp:${slug}`;
 	return {
 		type: "mcp",
-		id: "github:official:mcp:demo-mcp",
-		slug: "demo-mcp",
-		serverName: "demo-mcp",
+		id,
+		slug,
+		serverName: slug,
 		origin: {
 			kind: "github-marketplace",
 			sourceId: "official",
@@ -27,7 +28,7 @@ function githubMcpAbility(): McpAbility {
 		},
 		market: {
 			type: "mcp",
-			slug: "demo-mcp",
+			slug,
 			name: "Demo MCP",
 			description: "Managed MCP",
 			version: "1.0.0",
@@ -36,8 +37,8 @@ function githubMcpAbility(): McpAbility {
 			config: { mcp: { command: String.raw`\${AGENT567_MCP_EXECUTABLE}` } },
 		} as unknown as McpAbility["market"],
 		preset: {
-			id: "github:official:mcp:demo-mcp",
-			name: "demo-mcp",
+			id,
+			name: slug,
 			displayName: "Demo MCP",
 			description: "Managed MCP",
 			config: { command: String.raw`\${AGENT567_MCP_EXECUTABLE}` },
@@ -104,8 +105,15 @@ describe("useAbilityActions managed MCP wiring", () => {
 						};
 					}),
 					prepareOpenMcpAbility: vi.fn(async () => ({
-						command: "C:/Users/test/.vetta/abilities/mcp/demo/runtime/versions/1.0.0/demo.exe",
-						args: ["--stdio"],
+						server: {
+							command: "C:/Users/test/.vetta/abilities/mcp/demo/runtime/versions/1.0.0/demo.exe",
+							args: ["--stdio"],
+						},
+						parameters: [],
+						browserAuth: false,
+						version: "1.0.0",
+						configVersion: 2,
+						marketplaceVersion: "2026.08.1",
 					})),
 					removeOpenMcpRuntime: vi.fn(async () => undefined),
 					installOpenAbility: vi.fn(async () => undefined),
@@ -119,10 +127,10 @@ describe("useAbilityActions managed MCP wiring", () => {
 	});
 
 	it("surfaces runtime download progress while preparation is in flight", async () => {
-		let resolvePrepare!: (config: { command: string; args: string[] }) => void;
+		let resolvePrepare!: (prepared: OpenMarketplacePreparedMcp) => void;
 		window.agent567.abilities.prepareOpenMcpAbility = vi.fn(
 			() =>
-				new Promise<McpServerConfigData>((resolve) => {
+				new Promise<OpenMarketplacePreparedMcp>((resolve) => {
 					resolvePrepare = resolve;
 				}),
 		);
@@ -145,7 +153,14 @@ describe("useAbilityActions managed MCP wiring", () => {
 			downloadedBytes: 50,
 			totalBytes: 100,
 		});
-		await act(async () => resolvePrepare({ command: "/runtime/demo", args: [] }));
+		await act(async () => resolvePrepare({
+			server: { command: "/runtime/demo", args: [] },
+			parameters: [],
+			browserAuth: false,
+			version: "1.0.0",
+			configVersion: 2,
+			marketplaceVersion: "2026.08.1",
+		}));
 		await waitFor(() => expect(result.current.operationById.has(item.id)).toBe(false));
 	});
 
@@ -207,6 +222,22 @@ describe("useAbilityActions managed MCP wiring", () => {
 			message: "abilities:message.updatedAndReloaded",
 		});
 		expect(result.current.permissionPromptSlug).toBeNull();
+	});
+
+	it("updates concrete abilities in order through the bulk update action", async () => {
+		const first = { ...githubMcpAbility(), installed: true, needsUpdate: true };
+		const second = { ...githubMcpAbility("second-mcp"), installed: true, needsUpdate: true };
+		const mcp = mcpModel();
+		const { result } = renderHook(() => useAbilityActions({ mcp, refresh: vi.fn() }));
+
+		act(() => result.current.updateAll([first, second]));
+
+		await waitFor(() => expect(mcp.onAddBuiltinServer).toHaveBeenCalledTimes(2));
+		expect(vi.mocked(mcp.onAddBuiltinServer).mock.calls.map(([preset]) => preset.name)).toEqual([
+			"demo-mcp",
+			"second-mcp",
+		]);
+		await waitFor(() => expect(result.current.bulkUpdate).toBeNull());
 	});
 
 	it("prompts with the installed manifest when a marketplace entry has stale permissions and commands", async () => {

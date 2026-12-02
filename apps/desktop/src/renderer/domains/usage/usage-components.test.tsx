@@ -53,6 +53,14 @@ const labels: Record<string, string> = {
 	"usageLog.table.colInput": "提示词",
 	"usageLog.table.colOutput": "补全",
 	"usageLog.table.colCacheRead": "缓存读取",
+	"usageLog.table.colCacheHitRate": "缓存命中率",
+	"usageLog.table.showDetail": "展开调用详情",
+	"usageLog.table.hideDetail": "收起调用详情",
+	"usageLog.detail.loading": "正在读取调用内容…",
+	"usageLog.detail.failed": "调用内容读取失败。",
+	"usageLog.detail.retry": "重试",
+	"usageLog.detail.userMessage": "调用前的用户消息",
+	"usageLog.detail.reply": "模型回复",
 	"usageLog.table.colDuration": "耗时",
 	"usageLog.table.colFirstText": "首字",
 	"usageLog.table.colStatus": "状态",
@@ -295,6 +303,7 @@ describe("UsageCallDetailsTable", () => {
 				currentPage={1}
 				totalPages={3}
 				onPageChange={vi.fn()}
+				loadDetail={vi.fn()}
 			/>,
 		);
 
@@ -302,5 +311,67 @@ describe("UsageCallDetailsTable", () => {
 		expect(screen.getByText("成功").getAttribute("style")).toContain("--context-segment-3");
 		expect(screen.getByText("已中断").getAttribute("style")).toContain("--context-segment-4");
 		expect(screen.getByRole("button", { name: "第 2 页，共 3 页" })).toBeTruthy();
+	});
+
+	it("shows reported cache rates and opens only the requested call content", async () => {
+		const user = userEvent.setup();
+		const loadDetail = vi.fn(async (id: string) => {
+			expect(screen.getByRole("status").textContent).toBe("正在读取调用内容…");
+			return { userMessage: { text: `输入 ${id}`, truncated: false }, reply: { text: `回复 ${id}`, truncated: false } };
+		});
+		const common = {
+			timestamp: Date.now(),
+			sessionId: "s1",
+			sessionName: "测试会话",
+			provider: "vendor",
+			status: "success" as const,
+		};
+		render(
+			<UsageCallDetailsTable
+				records={[
+					{ ...common, id: "cache-hit", model: "命中模型", input: 10, output: 1000, cacheRead: 80, cacheWrite: 10 },
+					{ ...common, id: "cache-zero", model: "零命中模型", input: 10, cacheRead: 0 },
+					{ ...common, id: "cache-missing", model: "未报告模型", input: 10 },
+				]}
+				availableSessions={[]}
+				selectedSessionId="all"
+				onSelectSession={vi.fn()}
+				availableGroups={[]}
+				selectedGroup="all"
+				onSelectGroup={vi.fn()}
+				availableModels={[]}
+				selectedModel="all"
+				onSelectModel={vi.fn()}
+				selectedStatus="all"
+				onSelectStatus={vi.fn()}
+				searchQuery=""
+				onSearchChange={vi.fn()}
+				onResetFilters={vi.fn()}
+				totalRecordsCount={3}
+				periodCount={3}
+				currentPage={1}
+				totalPages={1}
+				onPageChange={vi.fn()}
+				loadDetail={loadDetail}
+			/>,
+		);
+		expect(loadDetail).not.toHaveBeenCalled();
+		const first = within(screen.getByRole("row", { name: /命中模型.*80%/ }));
+		const second = within(screen.getByRole("row", { name: /零命中模型.*0%/ }));
+		const missing = screen.getByRole("row", { name: /未报告模型/ });
+		expect(within(missing).getAllByRole("cell").some((cell) => cell.textContent?.includes("%"))).toBe(false);
+		const open = first.getByRole("button", { name: /展开调用详情/ });
+		open.focus();
+		await user.keyboard("{Enter}");
+		expect(open.getAttribute("aria-expanded")).toBe("true");
+		await screen.findByText("回复 cache-hit");
+		expect(screen.getByText("输入 cache-hit")).toBeTruthy();
+		loadDetail.mockRejectedValueOnce(new Error("Temporary read failure"));
+		await user.click(second.getByRole("button", { name: /展开调用详情/ }));
+		expect((await screen.findByRole("alert")).textContent).toBe("调用内容读取失败。");
+		expect(screen.queryByText("回复 cache-hit")).toBeNull();
+		await user.click(screen.getByRole("button", { name: "重试" }));
+		await screen.findByText("回复 cache-zero");
+		expect(loadDetail.mock.calls).toEqual([["cache-hit"], ["cache-zero"], ["cache-zero"]]);
 	});
 });

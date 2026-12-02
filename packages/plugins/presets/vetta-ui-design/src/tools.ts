@@ -1,5 +1,6 @@
 import type { PluginContext } from "@vetta-org/plugin-sdk";
 import type { ElementQuery, SelectedElementPayload } from "./canvas/bridge-client";
+import { openCanvasTab } from "./canvas/open-canvas-tab";
 import {
 	type CanvasController,
 	getCanvasController,
@@ -36,6 +37,20 @@ import { composeNotePins } from "./notes/annotate";
 import { notesFilePath } from "./notes/notes-store";
 import { type DesignNote, type NotesFile, noteStatus, parseNotesFile, pendingNotes } from "./notes/types";
 import { CANVAS_TAB_ID } from "./tab-ids";
+import {
+	DESIGN_PARAMETER,
+	type DesignTarget,
+	type DesignToolSession,
+	describeCaptureFailure,
+	frameErrorOf,
+	HEADLESS_CAPTURE_UNSUPPORTED,
+	isSessionInView,
+	readNotesFile,
+	rememberSessionDesign,
+	resolveDesignTarget,
+	resolveVetdPathForSession,
+	withDesignPort,
+} from "./vetd/design-target";
 import { type SourceIssue, THEME_PLACEHOLDER_RULE } from "./vetd/check-sources";
 import { blockingSyntaxIssues, SYNTAX_RULE } from "./vetd/check-syntax";
 import { readDesignDependencies } from "./vetd/design-package";
@@ -78,7 +93,7 @@ interface CreateInput {
 	intent?: unknown;
 }
 
-type ScreenshotInput = ScreenshotSelectionInput;
+type ScreenshotInput = ScreenshotSelectionInput & { design?: string };
 
 /** vetd_create 结果开头那句「先做什么」：没有方向就不许开画。 */
 function firstStep(dealt: { ask: readonly unknown[] } | null, awaitingProposal: boolean): string {
@@ -270,7 +285,9 @@ export function registerDesignTools(ctx: PluginContext): void {
 			// 还要显式覆盖本轮开头写入的 disable，避免 agent 只剩 vetd_create 可用。
 			setDesignPresence(session.cwd, true);
 			for (const toolName of DESIGN_ONLY_TOOLS) actions.tools.enable(toolName);
-			setPendingDesignPath(result.vetdPath, session.cwd);
+			// 只在用户正在看这个会话时让画布切过去。后台会话建的设计不能把用户眼前的画布换掉
+			// （同一项目的几个会话共用一块画布）；用户切到这个会话时 index.tsx 会按记录换过去。
+			if (isSessionInView(session.id)) setPendingDesignPath(result.vetdPath, session.cwd);
 			console.debug(
 				`[vetta-ui-design:activity-tab-debug] vetd_create requesting canvas ${JSON.stringify({
 					sessionCwd: session.cwd,
@@ -278,8 +295,10 @@ export function registerDesignTools(ctx: PluginContext): void {
 					tabId: CANVAS_TAB_ID,
 				})}`,
 			);
+			// 记到会话名下：之后这个会话转到后台，截图、状态仍然操作这一份，而不是用户画布上那份。
+			rememberSessionDesign(session.id, result.vetdPath);
 			ctx.ui.setActivityTabVisible(CANVAS_TAB_ID, true, { cwd: session.cwd });
-			ctx.ui.openActivityTab(CANVAS_TAB_ID, { width: "max", cwd: session.cwd });
+			openCanvasTab(ctx.ui, { cwd: session.cwd, sessionId: session.id });
 			const stated = statedIntentFrom(trigger.input.intent);
 			const dealt =
 				directionMode === "page" && dealSession && dealParams
@@ -336,6 +355,7 @@ export function registerDesignTools(ctx: PluginContext): void {
 					type: "boolean",
 					description: "Set to true to capture every frame in the open design as one verification batch.",
 				},
+				design: DESIGN_PARAMETER,
 			},
 			additionalProperties: false,
 		},
@@ -344,17 +364,17 @@ export function registerDesignTools(ctx: PluginContext): void {
 		// 所以批量串行；上限 12 帧，外层留足内层极端超时与总览合成时间。
 		timeoutMs: 270_000,
 		handler: async ({ host, session, trigger }) => {
-			const controller = getCanvasController();
-			if (!controller) {
-				ctx.ui.openActivityTab(CANVAS_TAB_ID, { width: "max", cwd: session.cwd });
-				return {
-					ok: false,
-					retryable: true,
-					error:
-						"The design canvas is not open (it was just requested to open). Wait a moment and retry, or ask the user to open the Design tab.",
-				};
+			let target: DesignTarget;
+			try {
+				target = await resolveDesignTarget(ctx, host.fs, session, trigger.input.design);
+			} catch (error) {
+				return { ok: false, error: error instanceof Error ? error.message : String(error) };
 			}
-			const known = controller.session.manifest.frames.map((frame) => frame.id);
+			if (!target.live && !offscreenRasterSupported()) {
+				return { ok: false, error: HEADLESS_CAPTURE_UNSUPPORTED };
+			}
+			const live = target.live;
+			const known = target.session.manifest.frames.map((frame) => frame.id);
 			let selection: ReturnType<typeof resolveScreenshotSelection>;
 			try {
 				selection = resolveScreenshotSelection(trigger.input, known);
@@ -364,7 +384,8 @@ export function registerDesignTools(ctx: PluginContext): void {
 					error: error instanceof Error ? error.message : String(error),
 				};
 			}
-			const { dirPath, vetdPath } = controller.session;
+			const { dirPath, vetdPath } = target;
+			const designNotes = live ? live.notes.notes : await readNotesFile(host.fs, dirPath);
 			// 源码检查与指纹各做一次，而不是跟帧数线性重复。
 			const [sourceIssues, sourceFingerprints, tells] = await Promise.all([
 				inspectIssues(ctx, host.fs, dirPath),
@@ -386,7 +407,7 @@ export function registerDesignTools(ctx: PluginContext): void {
 			type Failure = { ok: false; frame: string; retryable: boolean; error: string };
 			type Result = Success | Failure;
 
-			const captureOne = async (frameId: string): Promise<Result> => {
+			const captureOne = async (port: number, frameId: string): Promise<Result> => {
 				const blocking = blockingSyntaxIssues(sourceIssues, frameId);
 				if (blocking.length > 0) {
 					return {
@@ -398,7 +419,7 @@ export function registerDesignTools(ctx: PluginContext): void {
 							.join("\n")}`,
 					};
 				}
-				const frameSize = controller.session.manifest.frames.find((frame) => frame.id === frameId);
+				const frameSize = target.session.manifest.frames.find((frame) => frame.id === frameId);
 				if (!frameSize) {
 					const exists = await host.fs
 						.readFile(`${dirPath}/frames/${frameId}.tsx`)
@@ -413,16 +434,16 @@ export function registerDesignTools(ctx: PluginContext): void {
 							: `Unknown frame "${frameId}". Available frames: ${known.join(", ") || "(none)"}`,
 					};
 				}
-				const buildError = getFrameError(frameId);
+				const buildError = frameErrorOf(target, frameId);
 				if (buildError) {
 					return { ok: false, frame: frameId, retryable: true, error: `Frame "${frameId}" cannot build:\n${buildError}` };
 				}
 				let dataUrl: string;
 				let probe: unknown;
 				try {
-					if (useOffscreen) {
+					if (useOffscreen || !live) {
 						const raster = await captureFrameOffscreen({
-							port: controller.port,
+							port,
 							frameId,
 							width: frameSize.width,
 							height: frameSize.height,
@@ -432,11 +453,11 @@ export function registerDesignTools(ctx: PluginContext): void {
 						dataUrl = raster.dataUrl;
 						probe = raster.probe;
 					} else {
-						dataUrl = await controller.captureFrame(frameId);
+						dataUrl = await live.captureFrame(frameId);
 					}
 				} catch (error) {
-					const reason = error instanceof Error ? error.message : String(error);
-					const late = getFrameError(frameId);
+					const reason = describeCaptureFailure(error);
+					const late = frameErrorOf(target, frameId);
 					return {
 						ok: false,
 						frame: frameId,
@@ -444,7 +465,7 @@ export function registerDesignTools(ctx: PluginContext): void {
 						error: late ? `Screenshot failed (${reason}); frame build error:\n${late}` : `Screenshot failed: ${reason}`,
 					};
 				}
-				const lateError = getFrameError(frameId);
+				const lateError = frameErrorOf(target, frameId);
 				if (lateError) {
 					return { ok: false, frame: frameId, retryable: true, error: `Frame failed to build during capture:\n${lateError}` };
 				}
@@ -461,7 +482,7 @@ export function registerDesignTools(ctx: PluginContext): void {
 				const path = snapshotPath(dirPath, frameId, capturedAt);
 				await host.fs.writeFile(path, dataUrl.split(",")[1] ?? "", "base64");
 				await pruneSnapshots(host.fs, dirPath, frameId);
-				const framePendingNotes = pendingNotes(controller.notes.notes).filter(
+				const framePendingNotes = pendingNotes(designNotes).filter(
 					(note) => note.anchor.kind !== "free" && note.anchor.frameId === frameId,
 				).length;
 				return {
@@ -484,8 +505,21 @@ export function registerDesignTools(ctx: PluginContext): void {
 				};
 			};
 
-			const results: Result[] = [];
-			for (const frameId of selection.frameIds) results.push(await captureOne(frameId));
+			let results: Result[];
+			try {
+				results = await withDesignPort(ctx, target, async (port) => {
+					const captured: Result[] = [];
+					for (const frameId of selection.frameIds) captured.push(await captureOne(port, frameId));
+					return captured;
+				});
+			} catch (error) {
+				// 只有无画布时才会走到这里：租用引擎失败（依赖没装好、vite 起不来）。
+				return {
+					ok: false,
+					retryable: true,
+					error: `The design engine could not start for ${vetdPath}: ${error instanceof Error ? error.message : String(error)}`,
+				};
+			}
 			const successful = results.filter((result): result is Success => result.ok);
 			const failed = results.filter((result): result is Failure => !result.ok);
 			if (successful.length > 0) await ensureDesignIgnored(host.fs, dirPath);
@@ -678,19 +712,9 @@ export function registerDesignTools(ctx: PluginContext): void {
 		},
 	});
 
-	/** 无画布场景下解析目标 .vetd：显式参数 > 打开的画布 > cwd 里唯一那份。 */
-	const resolveVetdPath = async (host: { fs: PluginContext["fs"] }, cwd: string, explicit?: string) => {
-		if (explicit) return explicit;
-		const controller = getCanvasController();
-		if (controller) return controller.session.vetdPath;
-		const designs = await findVetdFiles(host.fs, cwd);
-		if (designs.length === 1) return designs[0];
-		throw new Error(
-			designs.length === 0
-				? "No .vetd design document in the workspace. Create one with vetd_create first."
-				: `Multiple design documents found — pass \`design\` to pick one: ${designs.join(", ")}`,
-		);
-	};
+	/** 解析这次调用的目标 .vetd，规则见 vetd/design-target 的 resolveVetdPathForSession。 */
+	const resolveVetdPath = (host: { fs: PluginContext["fs"] }, toolSession: DesignToolSession, explicit?: string) =>
+		resolveVetdPathForSession(host.fs, toolSession, explicit);
 
 
 	/**
@@ -743,7 +767,7 @@ export function registerDesignTools(ctx: PluginContext): void {
 					error: `Not valid npm package names: ${invalid.join(", ")}. Pass registry names, optionally with a version (\`recharts\`, \`react-markdown@10\`).`,
 				};
 			}
-			const designDir = await resolveVetdPath(host, session.cwd, trigger.input.design);
+			const designDir = await resolveVetdPath(host, session, trigger.input.design);
 			try {
 				const outputTail = await installDesignDependencies(
 					ctx,
@@ -882,7 +906,7 @@ export function registerDesignTools(ctx: PluginContext): void {
 				// 画布没开：没有别的写者，直接 patch 文件（同样按 id 定点，不整体重写语义）。
 				let vetdPath: string;
 				try {
-					vetdPath = await resolveVetdPath(host, session.cwd);
+					vetdPath = await resolveVetdPath(host, session);
 				} catch (error) {
 					return { ok: false, error: error instanceof Error ? error.message : String(error) };
 				}
@@ -919,7 +943,7 @@ export function registerDesignTools(ctx: PluginContext): void {
 			if (!controller) {
 				let vetdPath: string;
 				try {
-					vetdPath = await resolveVetdPath(host, session.cwd);
+					vetdPath = await resolveVetdPath(host, session);
 				} catch (error) {
 					return { ok: false, error: error instanceof Error ? error.message : String(error) };
 				}

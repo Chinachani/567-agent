@@ -1,0 +1,46 @@
+{
+	"name": "@567agent/agent-bridge",
+	"version": "0.0.1",
+	"description": "Contracts and structured process adapters for controlling external coding agents",
+	"type": "module",
+	"main": "./dist/index.js",
+	"types": "./dist/index.d.ts",
+	"exports": {
+		".": {
+			"types": "./dist/index.d.ts",
+			"import": "./dist/index.js"
+		},
+		"./node": {
+			"types": "./dist/node/index.d.ts",
+			"import": "./dist/node/index.js"
+		}
+	},
+	"files": [
+		"dist",
+		"README.md"
+	],
+	"scripts": {
+		"clean": "rm -rf dist",
+		"build": "tsgo -p tsconfig.build.json",
+		"test": "bun ../../scripts/quality/run-vitest.mjs --run --config vitest.config.ts"
+	},
+	"devDependencies": {
+		"@types/node": "^22.10.5",
+		"typescript": "^5.9.2",
+		"vitest": "^3.2.4",
+		"@types/cross-spawn": "^6.0.6"
+	},
+	"author": "567wiki <907746241@qq.com>",
+	"license": "Apache-2.0",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/Chinachani/567-agent.git",
+		"directory": "packages/agent-bridge"
+	},
+	"dependencies": {
+		"@567agent/runtime-node": "workspace:*",
+		"@567agent/runtime-subagents": "workspace:*",
+		"cross-spawn": "^7.0.6",
+		"zod": "^4.4.3"
+	}
+}

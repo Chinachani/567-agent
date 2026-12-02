@@ -19,6 +19,7 @@ export class PluginRegistryStore {
 			for (const plugin of Object.values(registry)) {
 				const grantsWerePersisted = Array.isArray(plugin.grantedPermissions);
 				plugin.cliProviders ??= [];
+				plugin.agentBridgeProviders ??= [];
 				plugin.serviceProviders ??= [];
 				plugin.allowedNetworkHosts ??= [];
 				plugin.allowedBrowserHosts ??= [];

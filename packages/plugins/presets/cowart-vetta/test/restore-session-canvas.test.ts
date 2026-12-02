@@ -34,7 +34,7 @@ it("restores a saved board once per visit and ignores pending probes after a swi
 	expect(openActivityTab).not.toHaveBeenCalled();
 	change("a");
 	await resolveProbe();
-	expect(openActivityTab).toHaveBeenCalledExactlyOnceWith("canvas", { cwd: "/project", width: "max" });
+	expect(openActivityTab).toHaveBeenCalledExactlyOnceWith("canvas", { cwd: "/project", width: "max", sessionId: "a" });
 	change("a");
 	expect(stat).toHaveBeenCalledTimes(4);
 	change("b");

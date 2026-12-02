@@ -8,7 +8,7 @@ import { createMcpRuntimeTool } from "./mcp-runtime-tool.js";
 import { type McpToolResultPolicy, PRESERVE_MCP_TOOL_RESULT_POLICY } from "./mcp-tool-result-policy.js";
 
 export interface McpServerRuntimePort {
-	reloadIfChanged(): Promise<boolean>;
+	reloadIfChanged(options?: { readonly toolCatalogWaitMs?: number }): Promise<boolean>;
 	getReadyServerBindings(): readonly McpServerBinding[];
 }
 
@@ -37,7 +37,8 @@ export class McpServerRuntimeToolSource implements McpRuntimeToolSource {
 	) {}
 
 	async refresh(): Promise<McpRuntimeToolView> {
-		await this.servers.reloadIfChanged();
+		// A slow server can keep refreshing in the background while this turn uses the last complete catalog.
+		await this.servers.reloadIfChanged({ toolCatalogWaitMs: 200 });
 		const bindings = this.servers.getReadyServerBindings();
 		await this.options.taskCoordinator?.recover(bindings);
 		const resultPolicy = this.options.resultPolicy ?? PRESERVE_MCP_TOOL_RESULT_POLICY;

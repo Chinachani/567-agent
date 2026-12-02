@@ -6,7 +6,7 @@ import {
 import { nodeConfigurationValueResolver, nodeSyncTextFileSource } from "@567agent/runtime-node/host";
 import { api567RouteOrigin } from "../../shared/service-routes.js";
 import { getApi567RouteStore } from "../567api/service-route-store.js";
-import { normalizeModelsConfig } from "./model-settings-service.js";
+import { normalizeModelsConfig, parseModelsConfigDocument } from "./model-settings-service.js";
 
 /** Desktop and its Electron RPC children share routing, never a live turn binding. */
 export function createDesktopModelRuntime(
@@ -15,29 +15,41 @@ export function createDesktopModelRuntime(
 ): CodingAgentModelRuntime {
 	const routes = getApi567RouteStore();
 	let loadedRoute = routes.selectedRoute;
+	let lastValidConfig: string | undefined;
 	const runtime = createCodingAgentModelRuntime(auth, {
 		modelsJsonPath,
 		configFileSource: {
-			exists: (path) => nodeSyncTextFileSource.exists(path),
+			exists: (path) => {
+				const exists = nodeSyncTextFileSource.exists(path);
+				if (!exists) {
+					lastValidConfig = undefined;
+					loadedRoute = routes.selectedRoute;
+				}
+				return exists;
+			},
 			read: (path) => {
 				const route = routes.route;
-				const config = JSON.stringify(
-					normalizeModelsConfig(
-						JSON.parse(nodeSyncTextFileSource.read(path)),
-						api567RouteOrigin(route),
-						routes.trustedOrigins,
-					),
-				);
+				let config: string;
+				try {
+					config = JSON.stringify(
+						normalizeModelsConfig(
+							parseModelsConfigDocument(nodeSyncTextFileSource.read(path)),
+							api567RouteOrigin(route),
+							routes.trustedOrigins,
+						),
+					);
+				} catch (error) {
+					if (route === loadedRoute && lastValidConfig !== undefined) return lastValidConfig;
+					throw error;
+				}
 				loadedRoute = route;
+				lastValidConfig = config;
 				return config;
 			},
 		},
 		configurationValueResolver: nodeConfigurationValueResolver,
 	});
-	const refresh = () => {
-		loadedRoute = routes.selectedRoute;
-		runtime.refresh();
-	};
+	const refresh = () => runtime.refresh();
 	const ensureRoute = () => {
 		if (routes.selectedRoute !== loadedRoute) refresh();
 	};

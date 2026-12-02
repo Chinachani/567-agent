@@ -1,7 +1,51 @@
-import { describe, expect, it } from "vitest";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { RemotePromptLedger } from "./remote-prompt-ledger";
 import { RemotePromptRecovery } from "./remote-prompt-recovery";
 
+vi.mock("../logger.js", () => ({ getAppLogger: () => ({ warn: vi.fn() }) }));
+
+const roots: string[] = [];
+afterEach(async () => {
+	await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
+});
+
 describe("task recovery snapshots", () => {
+	it("keeps admission and terminal receipts across eviction and restart without retaining message text", async () => {
+		const root = await mkdtemp(join(tmpdir(), "remote-receipts-"));
+		roots.push(root);
+		const recovery = new RemotePromptRecovery(new RemotePromptLedger(root));
+		const fingerprint = recovery.fingerprint({ text: "private prompt" });
+		recovery.start("pending", "s", fingerprint);
+		for (let index = 0; index < 17; index++) {
+			const turnId = `done-${index}`;
+			recovery.start(turnId, "s", fingerprint);
+			recovery.record(turnId, { type: "delta", text: "private response" });
+			recovery.record(turnId, { type: "state", payload: { state: "completed" } });
+		}
+		for (const instance of [recovery, new RemotePromptRecovery(new RemotePromptLedger(root))]) {
+			expect(instance.read("done-0", "s")).toMatchObject({
+				found: true,
+				state: "completed",
+				historyRequired: true,
+				truncated: true,
+				text: "",
+			});
+			expect(instance.read("done-0", "other")).toEqual({ found: false });
+			expect(instance.findSession("done-0", fingerprint)).toBe("s");
+			expect(() => instance.findSession("done-0", fingerprint, "other")).toThrow("different request");
+			expect(() => instance.findSession("done-0", instance.fingerprint({ text: "different" }))).toThrow(
+				"different request",
+			);
+		}
+		const restarted = new RemotePromptRecovery(new RemotePromptLedger(root));
+		expect(restarted.read("pending", "s")).toEqual({ found: false, accepted: true });
+		expect(restarted.findSession("pending", fingerprint, "s")).toBe("s");
+		expect(restarted.read("missing", "s")).toEqual({ found: false });
+	});
+
 	it("recovers text, tools, question and terminal state for the matching task only", () => {
 		const recovery = new RemotePromptRecovery();
 		recovery.start("t", "s", "fingerprint");

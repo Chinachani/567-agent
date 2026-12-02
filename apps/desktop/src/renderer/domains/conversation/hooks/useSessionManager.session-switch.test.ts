@@ -355,7 +355,9 @@ it("新会话先导航并完成一帧绘制，再创建 runtime，同时保留�
 });
 
 it("已有会话先提交加载态，快速切换时只有最后一次打开可以提交", { timeout: 10_000 }, async () => {
-	const { activeSessionAtom, chatMessagesAtom, pendingSessionOpenAtom } = await import("@shared/store/atoms");
+	const { activeSessionAtom, chatMessagesAtom, pendingSessionOpenAtom, sessionSearchFocusAtom } = await import(
+		"@shared/store/atoms"
+	);
 	const { useSessionManager } = await import("./useSessionManager");
 	const store = getDefaultStore();
 	const frames: FrameRequestCallback[] = [];
@@ -418,13 +420,17 @@ it("已有会话先提交加载态，快速切换时只有最后一次打开可�
 
 	let firstOpening: Promise<void> | undefined;
 	await act(async () => {
-		firstOpening = manager?.openSession(cwd, firstSessionPath, undefined, { interactionId: "open-first" });
+		firstOpening = manager?.openSession(cwd, firstSessionPath, undefined, {
+			interactionId: "open-first",
+			focusEntryId: "first-preview",
+		});
 		await Promise.resolve();
 		await Promise.resolve();
 	});
 
 	expect(store.get(pendingSessionOpenAtom)).toEqual({
 		cwd,
+		focusEntryId: "first-preview",
 		interactionId: "open-first",
 		sessionPath: firstSessionPath,
 	});
@@ -435,7 +441,10 @@ it("已有会话先提交加载态，快速切换时只有最后一次打开可�
 
 	let secondOpening: Promise<void> | undefined;
 	await act(async () => {
-		secondOpening = manager?.openSession(cwd, secondSessionPath, undefined, { interactionId: "open-second" });
+		secondOpening = manager?.openSession(cwd, secondSessionPath, undefined, {
+			interactionId: "open-second",
+			focusEntryId: "missing-entry",
+		});
 		await Promise.resolve();
 		await Promise.resolve();
 	});
@@ -477,6 +486,7 @@ it("已有会话先提交加载态，快速切换时只有最后一次打开可�
 			"open-second",
 		);
 	});
+	expect(store.get(sessionSearchFocusAtom)).toBeNull();
 
 	await act(async () => {
 		firstViewer.resolve({ history: userHistory("stale first preview", "first-preview") });
@@ -486,6 +496,7 @@ it("已有会话先提交加载态，快速切换时只有最后一次打开可�
 
 	expect(store.get(activeSessionAtom)?.runtimeId).toBe("runtime-second");
 	expect(store.get(chatMessagesAtom)).toBe(previewMessages);
+	expect(store.get(sessionSearchFocusAtom)).toBeNull();
 	expect(mocks.perfSessionSwitchComplete).toHaveBeenCalledWith("cancelled", "open-first");
 	expect(mocks.perfSessionSwitchComplete).toHaveBeenCalledWith("completed", "open-second");
 });
@@ -655,7 +666,9 @@ it("已有会话创建失败时保留可重试文件和诊断错误且不伪造�
 });
 
 it("只读历史预览失败时回退到 Runtime 历史水合", { timeout: 10_000 }, async () => {
-	const { activeSessionAtom, chatMessagesAtom, pendingSessionOpenAtom } = await import("@shared/store/atoms");
+	const { activeSessionAtom, chatMessagesAtom, pendingSessionOpenAtom, sessionSearchFocusAtom } = await import(
+		"@shared/store/atoms"
+	);
 	const { useSessionManager } = await import("./useSessionManager");
 	const store = getDefaultStore();
 	const fullHistory = deferred<ReturnType<typeof userHistory>>();
@@ -706,12 +719,20 @@ it("只读历史预览失败时回退到 Runtime 历史水合", { timeout: 10_00
 		root.render(createElement(Probe));
 	});
 	await act(async () => {
-		await manager?.openSession(cwd, firstSessionPath, undefined, { interactionId: "open-fallback" });
+		await manager?.openSession(cwd, firstSessionPath, undefined, {
+			interactionId: "open-fallback",
+			focusEntryId: "fallback-user",
+		});
 	});
 
 	expect(store.get(activeSessionAtom)?.runtimeId).toBe("runtime-fallback");
 	expect(store.get(pendingSessionOpenAtom)).toBeNull();
 	expect(visibleTexts(store.get(chatMessagesAtom))).toEqual([]);
+	expect(store.get(sessionSearchFocusAtom)).toEqual({
+		entryId: "fallback-user",
+		sessionPath: firstCanonicalPath,
+		runtimeId: "runtime-fallback",
+	});
 	await act(async () => {
 		fullHistory.resolve(userHistory("runtime fallback", "fallback-user"));
 	});
@@ -722,6 +743,15 @@ it("只读历史预览失败时回退到 Runtime 历史水合", { timeout: 10_00
 	});
 	expect(mocks.perfSessionSwitchMark).toHaveBeenCalledWith("session-preview-history-failed", "open-fallback");
 	expect(mocks.perfSessionSwitchComplete).toHaveBeenCalledWith("completed", "open-fallback");
+
+	const firstFocus = store.get(sessionSearchFocusAtom);
+	await act(async () => {
+		await manager?.openSession(cwd, firstCanonicalPath, undefined, { focusEntryId: "fallback-user" });
+	});
+	expect(store.get(sessionSearchFocusAtom)).toEqual(firstFocus);
+	expect(store.get(sessionSearchFocusAtom)).not.toBe(firstFocus);
+	expect(sessionApi.create).toHaveBeenCalledOnce();
+	expect(sessionApi.getFullHistory).toHaveBeenCalledOnce();
 });
 
 // 回归：session.prompt 的 IPC 直到整轮 turn 结束才 resolve。首发派发一旦被 await，

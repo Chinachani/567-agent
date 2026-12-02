@@ -35,6 +35,34 @@ afterEach(async () => {
 	await Promise.all(temporaryRoots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
 
+describe("external Agent authorization", () => {
+	it.each([{}, { agentBridgeSendEnabled: "true", agentBridgeApprovalEnabled: "true" }])(
+		"defaults to off for older or invalid config %o",
+		async (fixture) => {
+			const store = await loadStoreWithConfig(fixture);
+			expect(await store.readDesktopConfig()).toMatchObject({
+				agentBridgeSendEnabled: false,
+				agentBridgeApprovalEnabled: false,
+			});
+		},
+	);
+
+	it("retains the selected CLI path when saving the setting and reloading the configuration", async () => {
+		const externalAgentCliPaths = { codex: "/custom/codex" };
+		const store = await loadStoreWithConfig({ externalAgentCliPaths });
+		await store.updateDesktopConfig((config) => ({ ...config, agentBridgeSendEnabled: true }));
+		expect((await store.readDesktopConfig()).agentBridgeApprovalEnabled).toBe(false);
+		await store.updateDesktopConfig((config) => ({ ...config, agentBridgeApprovalEnabled: true }));
+		vi.resetModules();
+		const restarted = await import("./desktop-config-store.js");
+		expect(await restarted.readDesktopConfig()).toMatchObject({
+			agentBridgeSendEnabled: true,
+			agentBridgeApprovalEnabled: true,
+			externalAgentCliPaths,
+		});
+	});
+});
+
 describe("defaultAgentMode 兼容旧字段名", () => {
 	it("只有旧 agentMode 字段的配置仍能读出", async () => {
 		const store = await loadStoreWithConfig({ agentMode: "coding" });

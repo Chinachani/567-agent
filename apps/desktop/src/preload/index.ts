@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 import { create567Api } from "./apis/567api.js";
+import { createAgentBridgeApi } from "./apis/agent-bridge.js";
 import { createAppIconApi } from "./apis/app-icon.js";
 import { createTerminalApi } from "./apis/terminal.js";
 import "./telemetry.js";
@@ -43,6 +44,7 @@ for (const eventName of ["keydown", "mousedown", "mousemove", "touchstart", "whe
 
 const rawApi: Omit<DesktopApi, "hostAccess"> = {
 	...createAbilitiesApi(ipcRenderer),
+	agentBridge: createAgentBridgeApi(ipcRenderer),
 	...createAgentTeamsApi(ipcRenderer),
 	...createActionApprovalApi(ipcRenderer),
 	...createAppLifecycleApi(ipcRenderer),

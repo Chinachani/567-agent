@@ -22,6 +22,10 @@ import org.agent567.android.core.model.ChatRole
 import org.agent567.android.core.model.ChatStreamEvent
 import org.agent567.android.domain.device.DeviceStatus
 import org.agent567.android.domain.remote.connection.RemoteTransport
+import org.agent567.android.domain.remote.PairingInvite
+import org.agent567.android.domain.remote.PairedDesktopCredentials
+import org.agent567.android.domain.remote.PairingRoute
+import org.agent567.android.domain.remote.protocol.RemoteHello
 import org.agent567.android.domain.remote.protocol.RemoteEvent
 import org.agent567.android.domain.remote.protocol.RemoteEventName
 import org.agent567.android.domain.remote.protocol.RemoteFrame
@@ -56,6 +60,65 @@ class RelayRemoteConversationGatewayTest {
         assertEquals("catalog-session", value?.id)
         assertEquals("waiting", value?.status)
         assertEquals(null, buildJsonObject { put("id", ""); put("title", "Spoofed"); put("status", "running") }.toActiveConversation())
+    }
+
+    @Test
+    fun pairedReconnectUsesStableIdentityAndOnlyRegistersTheAlternateRouteOnce() = runTest {
+        val invite = PairingInvite(
+            "https://relay.example", "pairing_0123456789abcdefghijklmno", "bootstrap_0123456789abcdefghijklmno",
+            "https://192.0.2.10:9443", "a".repeat(64),
+        )
+        val credentials = PairedDesktopCredentials.enroll(invite)
+        val (lan, cloud) = credentials.targets()
+        val targets = mutableListOf<String>()
+        val connected = mutableMapOf<PairingRoute, FakeGatewayTransport>()
+        val authenticated = mutableListOf<PairingRoute>()
+        var lanAvailable = true
+        var cloudRegistered = false
+        val stalledLan = CompletableDeferred<Unit>()
+        var stallNextLanAttempt = true
+        val gateway = RelayRemoteConversationGateway(scope = backgroundScope, transportFactory = { target ->
+            targets += target
+            when (target) {
+                lan.bootstrap, lan.resume -> when {
+                    lanAvailable -> FakeGatewayTransport().also { connected[PairingRoute.Lan] = it }
+                    stallNextLanAttempt -> FakeGatewayTransport(connectGate = stalledLan).also { stallNextLanAttempt = false }
+                    else -> FakeGatewayTransport(connectError = IllegalStateException("LAN unavailable"))
+                }
+                cloud.resume -> if (cloudRegistered) FakeGatewayTransport().also { connected[PairingRoute.Relay] = it } else FakeGatewayTransport(connectError = IllegalStateException("Relay resume not enrolled"))
+                cloud.bootstrap -> {
+                    check(!cloudRegistered)
+                    cloudRegistered = true
+                    FakeGatewayTransport().also { connected[PairingRoute.Relay] = it }
+                }
+                else -> error("Unexpected target")
+            }
+        })
+        assertTrue(gateway.connectPaired(credentials.targets(), credentials.mobileDeviceId, resumeFirst = false) { authenticated += it })
+        assertEquals(listOf(lan.bootstrap), targets)
+        assertEquals(lan.resume, gateway.devices.value.single().host)
+        assertEquals(credentials.mobileDeviceId, connected.getValue(PairingRoute.Lan).mobileDeviceId)
+
+        lanAvailable = false
+        connected.getValue(PairingRoute.Lan).drop()
+        runCurrent()
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertEquals(listOf(lan.bootstrap, lan.resume), targets)
+        advanceTimeBy(12_000)
+        runCurrent()
+        assertEquals(listOf(lan.bootstrap, lan.resume, cloud.resume, cloud.bootstrap), targets)
+        assertEquals(listOf(PairingRoute.Lan, PairingRoute.Relay), authenticated)
+        assertEquals(cloud.resume, gateway.devices.value.single().host)
+        assertEquals(credentials.mobileDeviceId, connected.getValue(PairingRoute.Relay).mobileDeviceId)
+
+        connected.getValue(PairingRoute.Relay).drop()
+        runCurrent()
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertEquals(listOf(lan.resume, cloud.resume), targets.takeLast(2))
+        assertEquals(1, targets.count { it == cloud.bootstrap })
+        assertEquals(DeviceStatus.Online, gateway.devices.value.single().status)
     }
 
     @Test
@@ -210,7 +273,7 @@ class RelayRemoteConversationGatewayTest {
         }
 
     @Test
-    fun transportRecoveryEndsTheTurnWithAnActionableError() =
+    fun disconnectBeforeKnowingRemoteSessionIdTimesOutWithoutMappingASession() =
         runTest {
             val transport = FakeGatewayTransport(disconnectOnPrompt = true)
             val gateway = RelayRemoteConversationGateway(scope = backgroundScope, transportFactory = { transport }, now = { 1_000L })
@@ -220,7 +283,8 @@ class RelayRemoteConversationGatewayTest {
                 gateway.stream("local", "desktop-1", null, listOf(ChatMessage(ChatRole.User, "hello"))).collect { }
             }
 
-            assertTrue(error.message.orEmpty().contains("电脑"))
+            assertTrue(error.message.orEmpty().contains("连接恢复超时"))
+            assertEquals(null, gateway.resolvedRemoteSessionId("local"))
         }
 
     @Test
@@ -331,6 +395,8 @@ class RelayRemoteConversationGatewayTest {
 }
 
 private class FakeGatewayTransport(
+    private val connectError: Throwable? = null,
+    private val connectGate: CompletableDeferred<Unit>? = null,
     private val richEvents: Boolean = false,
     private val terminalErrorCode: String? = null,
     private val disconnectOnPrompt: Boolean = false,
@@ -347,12 +413,20 @@ private class FakeGatewayTransport(
         private set
     override val incoming: Flow<RemoteFrame> = channel.receiveAsFlow()
 
-    override suspend fun connect() = Unit
+    var mobileDeviceId: String? = null
+        private set
+
+    override suspend fun connect() {
+        connectError?.let { throw it }
+        connectGate?.await()
+    }
 
     override suspend fun send(frame: RemoteFrame) {
         when (frame) {
-            is org.agent567.android.domain.remote.protocol.RemoteHello ->
+            is RemoteHello -> {
+                mobileDeviceId = frame.deviceId
                 if (acceptHello) channel.send(RemoteHelloAck(connectionId = frame.connectionId, peerDeviceId = "desktop-1"))
+            }
             is RemoteRequest -> {
                 if (frame.method == org.agent567.android.domain.remote.protocol.RemoteRequestMethod.SessionList) {
                     channel.send(

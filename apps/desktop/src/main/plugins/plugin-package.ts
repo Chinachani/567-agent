@@ -95,6 +95,7 @@ export type PluginVersionProjection = Pick<
 	| "moduleFederation"
 	| "agent"
 	| "cliProviders"
+	| "agentBridgeProviders"
 	| "serviceProviders"
 	| "guidingWords"
 	| "defaultLocale"
@@ -130,6 +131,7 @@ export function projectPluginVersion(input: {
 		moduleFederation: manifest.moduleFederation,
 		agent: manifest.agent,
 		cliProviders: manifest.providers?.cli ?? [],
+		agentBridgeProviders: manifest.providers?.agentBridge ?? [],
 		serviceProviders: manifest.providers?.services ?? [],
 		guidingWords: manifest.guidingWords,
 		defaultLocale: manifest.defaultLocale ?? "zh",

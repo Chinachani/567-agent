@@ -27,7 +27,7 @@ import org.agent567.android.domain.conversation.RemoteDesktopHistoryMessage
 import org.agent567.android.domain.conversation.RemoteDesktopSessionSummary
 import org.agent567.android.domain.conversation.RemotePromptFileAttachment
 import org.agent567.android.domain.conversation.RemoteSessionModelCatalog
-import org.agent567.android.domain.conversation.RemoteTurnNotFoundException
+import org.agent567.android.domain.conversation.RemoteTurnUnresolvedException
 import org.agent567.android.domain.device.ConnectChannel
 import org.agent567.android.domain.device.DesktopDevice
 import org.agent567.android.domain.device.DeviceStatus
@@ -36,6 +36,7 @@ import org.agent567.android.domain.session.ConversationOrigin
 import org.agent567.android.domain.session.LocalMessage
 import org.agent567.android.domain.session.MessageStatus
 import org.agent567.android.domain.session.PendingRemoteTurn
+import org.agent567.android.domain.session.ToolTrace
 import org.agent567.android.ui.i18n.Str
 import org.agent567.android.ui.navigation.ChatSurface
 import kotlin.test.AfterTest
@@ -146,71 +147,102 @@ class AppViewModelRemoteTurnRecoveryTest {
         }
 
     @Test
-    fun unreceivedTurnOffersResendReusingTurnIdWithoutOverwritingPriorTurn() =
+    fun missingReceiptKeepsOriginalTurnAndLegacyMarkerOnlyAllowsReadOnlyRecovery() =
         runTest(dispatcher) {
             val settings = MapSettings()
             val store = SettingsSessionStore(settings, dispatcher)
-            val other = store.createSession(title = "other")
             val session = store.createSession(
-                title = "未送达会话",
+                title = "回执未知",
                 origin = ConversationOrigin.Desktop,
                 remoteDeviceId = "desktop-1",
                 remoteSessionId = "remote-1",
             )
-            store.upsertMessage(LocalMessage("u1", session.id, ChatRole.User, "第一条成功", MessageStatus.Complete, 1L))
-            store.upsertMessage(LocalMessage("a1", session.id, ChatRole.Assistant, "第一条回答", MessageStatus.Complete, 2L))
-            store.upsertMessage(LocalMessage("u2", session.id, ChatRole.User, "第二条未达", MessageStatus.Complete, 3L))
-            store.upsertMessage(LocalMessage("a2", session.id, ChatRole.Assistant, "", MessageStatus.Aborted, 4L))
-            store.updateSession(
-                session.copy(
-                    pendingRemoteTurn = PendingRemoteTurn(
-                        turnId = "turn-2",
-                        deviceId = "desktop-1",
-                        remoteSessionId = "remote-1",
-                        assistantMessageId = "a2",
-                        createdAtEpochMs = 4L,
-                        retryPreviousTurn = false,
-                    ),
-                ),
-            )
+            val user = LocalMessage("u1", session.id, ChatRole.User, "执行任务", MessageStatus.Complete, 1L)
+            val assistant = LocalMessage("a1", session.id, ChatRole.Assistant, "已收到部分回复", MessageStatus.Aborted, 2L)
+            store.upsertMessage(user)
+            store.upsertMessage(assistant)
+            val pending = PendingRemoteTurn("turn-1", "desktop-1", "remote-1", "a1", 2L)
+            store.updateSession(session.copy(pendingRemoteTurn = pending))
+            val sessionIndex = "agent567.session.index"
+            settings.putString(sessionIndex, settings.getString(sessionIndex, "").replace(
+                "\"turnId\":\"turn-1\"",
+                "\"turnId\":\"turn-1\",\"confirmedNotReceived\":true,\"retryPreviousTurn\":true",
+            ))
 
-            val gateway = RecoveryGateway().apply {
-                recoverError = RemoteTurnNotFoundException("未找到")
-            }
-            val vm = AppViewModel(container(settings, store, gateway))
+            val restartedStore = SettingsSessionStore(settings, dispatcher)
+            val gateway = RecoveryGateway().apply { recoverError = RemoteTurnUnresolvedException() }
+            val vm = AppViewModel(container(settings, restartedStore, gateway))
             advanceUntilIdle()
             vm.openChat(session.id, ChatSurface.Desktop, session.title, "desktop-1")
             advanceUntilIdle()
 
             assertEquals(1, gateway.recoverCalls.size)
             assertEquals(Str.remoteTurnUnconfirmedTitle, vm.state.value.chatError?.title)
-            assertEquals(UiErrorAction.ResendRemoteTurn, vm.state.value.chatError?.action)
-            assertTrue(store.getSession(session.id)?.pendingRemoteTurn?.confirmedNotReceived == true)
-
-            // Reopening after switching sessions surfaces ResendRemoteTurn immediately without extra polling.
-            vm.openChat(other.id)
+            assertEquals(UiErrorAction.ResumeRemoteTurn, vm.state.value.chatError?.action)
+            vm.retryLastError("a1")
             advanceUntilIdle()
-            vm.openChat(session.id, ChatSurface.Desktop, session.title, "desktop-1")
-            advanceUntilIdle()
-            assertEquals(1, gateway.recoverCalls.size)
-            assertEquals(UiErrorAction.ResendRemoteTurn, vm.state.value.chatError?.action)
-
-            gateway.streamHandler = {
-                listOf(ChatStreamEvent.Delta("重发成功"), ChatStreamEvent.Done)
-            }
-            vm.handleErrorAction(UiErrorAction.ResendRemoteTurn)
+            vm.handleErrorAction(assertNotNull(vm.state.value.chatError).action)
             advanceUntilIdle()
 
-            val resentCall = gateway.streamCalls.single()
-            assertEquals("turn-2", resentCall.remoteTurnId)
-            assertFalse(resentCall.retryPreviousTurn, "Unreceived normal send must not replace prior completed turn")
-            assertEquals("第二条未达", resentCall.promptText)
-            assertNull(store.getSession(session.id)?.pendingRemoteTurn)
-            assertEquals(MessageStatus.Complete, vm.state.value.messages.last().status)
+            assertTrue(gateway.recoverCalls.all { it.turnId == pending.turnId })
+            assertEquals(3, gateway.recoverCalls.size)
+            assertTrue(gateway.streamCalls.isEmpty())
+            assertTrue(gateway.historyCalls.isEmpty())
+            assertEquals(listOf(user, assistant), restartedStore.getMessages(session.id))
+            assertEquals(pending.turnId, restartedStore.getSession(session.id)?.pendingRemoteTurn?.turnId)
         }
 
     @Test
-    fun transientRecoveryFailureAutoResumesWhenDeviceReconnectsAndFallsBackInOneTap() =
+    fun idlessRecoveryPersistsAnAcceptedSessionMappingWithoutReadingHistoryOrResending() =
+        runTest(dispatcher) {
+            val settings = MapSettings()
+            val store = SettingsSessionStore(settings, dispatcher)
+            val session = store.createSession(
+                title = "会话身份未知",
+                origin = ConversationOrigin.Desktop,
+                remoteDeviceId = "desktop-1",
+                remoteSessionCreatedOnMobile = true,
+            )
+            val pending = PendingRemoteTurn("turn-unknown-session", "desktop-1", null, "a1", 2L)
+            store.upsertMessage(LocalMessage("u1", session.id, ChatRole.User, "执行任务", MessageStatus.Complete, 1L))
+            store.upsertMessage(LocalMessage("a1", session.id, ChatRole.Assistant, "", MessageStatus.Aborted, 2L))
+            store.updateSession(session.copy(pendingRemoteTurn = pending))
+            val gateway = RecoveryGateway().apply {
+                resolvedRemoteId = null
+                recoverError = RemoteTurnUnresolvedException()
+            }
+            val vm = AppViewModel(container(settings, store, gateway))
+            advanceUntilIdle()
+            vm.openChat(session.id, ChatSurface.Desktop, session.title, "desktop-1")
+            advanceUntilIdle()
+
+            assertEquals(UiErrorAction.ResumeRemoteTurn, vm.state.value.chatError?.action)
+            vm.handleErrorAction(assertNotNull(vm.state.value.chatError).action)
+            advanceUntilIdle()
+
+            assertEquals(UiErrorAction.ResumeRemoteTurn, vm.state.value.chatError?.action)
+            assertEquals(pending, store.getSession(session.id)?.pendingRemoteTurn)
+            assertNull(store.getSession(session.id)?.remoteSessionId)
+            assertTrue(gateway.createdSessions.isEmpty())
+            assertEquals(listOf(null, null), gateway.recoverCalls.map { it.remoteSessionId })
+
+            gateway.recoverError = RemoteTurnUnresolvedException(accepted = true, remoteSessionId = "remote-admitted")
+            vm.handleErrorAction(assertNotNull(vm.state.value.chatError).action)
+            advanceUntilIdle()
+            assertEquals(Str.remoteTurnAcceptedTitle, vm.state.value.chatError?.title)
+            val persisted = SettingsSessionStore(settings, dispatcher).getSession(session.id)
+            assertEquals("remote-admitted", persisted?.remoteSessionId)
+            assertEquals(pending.copy(remoteSessionId = "remote-admitted"), persisted?.pendingRemoteTurn)
+
+            vm.handleErrorAction(assertNotNull(vm.state.value.chatError).action)
+            advanceUntilIdle()
+            assertEquals(listOf(null, null, null, "remote-admitted"), gateway.recoverCalls.map { it.remoteSessionId })
+            assertTrue(gateway.historyCalls.isEmpty())
+            assertTrue(gateway.streamCalls.isEmpty())
+        }
+
+    @Test
+    fun reconnectAndManualRecoveryOnlyReadTheOriginalTurn() =
         runTest(dispatcher) {
             val settings = MapSettings()
             val store = SettingsSessionStore(settings, dispatcher)
@@ -236,7 +268,6 @@ class AppViewModelRemoteTurnRecoveryTest {
             advanceUntilIdle()
 
             assertEquals(UiErrorAction.ResumeRemoteTurn, vm.state.value.chatError?.action)
-            assertFalse(store.getSession(session.id)?.pendingRemoteTurn?.confirmedNotReceived ?: true)
 
             // Reconnect resumes automatically without manual resend.
             gateway.recoverError = null
@@ -253,11 +284,11 @@ class AppViewModelRemoteTurnRecoveryTest {
             assertNull(store.getSession(session.id)?.pendingRemoteTurn)
             assertEquals("断线后继续完成", store.getMessages(session.id).single { it.id == "a1" }.content)
 
-            // Second turn fails recovery transiently, then user clicks ResumeRemoteTurn -> NotFound -> 1-tap resend!
-            store.upsertMessage(LocalMessage("u2", session.id, ChatRole.User, "一键重发", MessageStatus.Complete, 3L))
+            // A later recovery lookup can miss even after a successful reconnect.
+            store.upsertMessage(LocalMessage("u2", session.id, ChatRole.User, "查询回执", MessageStatus.Complete, 3L))
             store.upsertMessage(LocalMessage("a2", session.id, ChatRole.Assistant, "", MessageStatus.Aborted, 4L))
             store.updateSession(
-                session.copy(pendingRemoteTurn = PendingRemoteTurn("turn-onetap", "desktop-1", "remote-1", "a2", 4L)),
+                session.copy(pendingRemoteTurn = PendingRemoteTurn("turn-missing", "desktop-1", "remote-1", "a2", 4L)),
             )
             gateway.recoverHandler = { emptyList() }
             gateway.recoverError = RemoteConversationException("临时超时")
@@ -265,14 +296,186 @@ class AppViewModelRemoteTurnRecoveryTest {
             advanceUntilIdle()
             assertEquals(UiErrorAction.ResumeRemoteTurn, vm.state.value.chatError?.action)
 
-            gateway.recoverError = RemoteTurnNotFoundException("未找到")
-            gateway.streamHandler = { listOf(ChatStreamEvent.Delta("一键重发完成"), ChatStreamEvent.Done) }
+            gateway.recoverError = RemoteTurnUnresolvedException()
             vm.handleErrorAction(UiErrorAction.ResumeRemoteTurn)
             advanceUntilIdle()
 
-            assertEquals("turn-onetap", gateway.streamCalls.single().remoteTurnId)
-            assertFalse(gateway.streamCalls.single().retryPreviousTurn)
+            assertEquals("turn-missing", gateway.recoverCalls.last().turnId)
+            assertEquals("turn-missing", store.getSession(session.id)?.pendingRemoteTurn?.turnId)
+            assertEquals(UiErrorAction.ResumeRemoteTurn, vm.state.value.chatError?.action)
+            assertTrue(gateway.streamCalls.isEmpty())
+            assertTrue(gateway.historyCalls.isEmpty())
+
+            gateway.recoverError = RemoteTurnUnresolvedException(accepted = true)
+            vm.handleErrorAction(assertNotNull(vm.state.value.chatError).action)
+            advanceUntilIdle()
+            assertEquals(Str.remoteTurnAcceptedTitle, vm.state.value.chatError?.title)
+            assertEquals(UiErrorAction.ResumeRemoteTurn, vm.state.value.chatError?.action)
+            assertEquals("turn-missing", store.getSession(session.id)?.pendingRemoteTurn?.turnId)
+            assertTrue(gateway.streamCalls.isEmpty())
+            assertTrue(gateway.historyCalls.isEmpty())
+        }
+
+    @Test
+    fun terminalReceiptUsesHistoryWithoutErasingLocalToolsWhenHistoryIsTemporarilyUnavailable() =
+        runTest(dispatcher) {
+            val settings = MapSettings()
+            val store = SettingsSessionStore(settings, dispatcher)
+            val session = store.createSession(
+                title = "桌面重启",
+                origin = ConversationOrigin.Desktop,
+                remoteDeviceId = "desktop-1",
+            )
+            val tool = ToolTrace("completed", "tool-1", "read_file", result = "已读取")
+            val pending = PendingRemoteTurn("turn-restart", "desktop-1", null, "a1", 2L)
+            store.upsertMessage(LocalMessage("u1", session.id, ChatRole.User, "读取文件", MessageStatus.Complete, 1L))
+            store.upsertMessage(LocalMessage(
+                "a1", session.id, ChatRole.Assistant,
+                "本机已有部分\n\n[恢复内容较长，任务结束后将读取完整记录]",
+                MessageStatus.Aborted, 2L, toolEvents = listOf(tool),
+            ))
+            store.updateSession(session.copy(pendingRemoteTurn = pending))
+            val gateway = RecoveryGateway().apply {
+                resolvedRemoteId = null
+                history = null
+                recoverHandler = {
+                    listOf(
+                        ChatStreamEvent.Snapshot(
+                            "", emptyList(), null, "completed", null,
+                            truncated = true, historyRequired = true, remoteSessionId = "remote-1",
+                        ),
+                        ChatStreamEvent.State("completed"),
+                        ChatStreamEvent.Done,
+                    )
+                }
+            }
+            val vm = AppViewModel(container(settings, store, gateway))
+            advanceUntilIdle()
+            vm.openChat(session.id, ChatSurface.Desktop, session.title, "desktop-1")
+            advanceUntilIdle()
+
+            assertEquals(listOf("remote-1"), gateway.historyCalls)
+            val cached = store.getMessages(session.id).single { it.id == "a1" }
+            assertEquals("本机已有部分", cached.content)
+            assertEquals(listOf(tool), cached.toolEvents)
+            assertEquals(MessageStatus.Complete, cached.status)
+            assertEquals(pending.copy(remoteSessionId = "remote-1"), store.getSession(session.id)?.pendingRemoteTurn)
+            assertEquals("remote-1", store.getSession(session.id)?.remoteSessionId)
+            assertEquals(Str.remoteTurnHistoryUnavailable, vm.state.value.chatError?.title)
+
+            gateway.history = listOf(
+                RemoteDesktopHistoryMessage("remote-user", ChatRole.User, "读取文件", 1L),
+                RemoteDesktopHistoryMessage("remote-assistant", ChatRole.Assistant, "电脑历史中的完整回复", 5L),
+            )
+            vm.handleErrorAction(assertNotNull(vm.state.value.chatError).action)
+            advanceUntilIdle()
+
+            val finalRows = SettingsSessionStore(settings, dispatcher).getMessages(session.id)
+            assertEquals(listOf("desktop-remote-1-remote-user", "desktop-remote-1-remote-assistant"), finalRows.map { it.id })
+            assertEquals("电脑历史中的完整回复", finalRows.last().content)
+            assertEquals(listOf(tool), finalRows.last().toolEvents)
             assertNull(store.getSession(session.id)?.pendingRemoteTurn)
+            assertNull(vm.state.value.chatError)
+            assertEquals(listOf(pending.turnId, pending.turnId), gateway.recoverCalls.map { it.turnId })
+            assertEquals(listOf(null, "remote-1"), gateway.recoverCalls.map { it.remoteSessionId })
+            assertEquals(listOf("remote-1", "remote-1"), gateway.historyCalls)
+            assertTrue(gateway.streamCalls.isEmpty())
+        }
+
+    @Test
+    fun liveRecoveryRetainsLocalOutputAcrossRestartUntilDesktopHistoryIncludesTheReply() =
+        runTest(dispatcher) {
+            val settings = MapSettings()
+            val store = SettingsSessionStore(settings, dispatcher)
+            val session = store.createSession(
+                title = "任务中断后恢复",
+                origin = ConversationOrigin.Desktop,
+                remoteDeviceId = "desktop-1",
+                remoteSessionId = "remote-1",
+            )
+            val gateway = RecoveryGateway()
+            val vm = AppViewModel(container(settings, store, gateway))
+            advanceUntilIdle()
+            vm.openChat(session.id, ChatSurface.Desktop, session.title, "desktop-1")
+            advanceUntilIdle()
+            gateway.historyCalls.clear()
+            gateway.streamHandler = {
+                listOf(
+                    ChatStreamEvent.Delta("已收到的部分"),
+                    ChatStreamEvent.Tool("completed", "tool-1", "read_file", result = "已读取"),
+                    ChatStreamEvent.State("reconnecting"),
+                    ChatStreamEvent.Snapshot("", emptyList(), null, "aborted", null, truncated = true, historyRequired = true),
+                    ChatStreamEvent.State("aborted"),
+                )
+            }
+            vm.onDraftChange("读取文件")
+            vm.sendMessage()
+            advanceUntilIdle()
+
+            assertEquals(1, gateway.streamCalls.size)
+            assertEquals(listOf("remote-1"), gateway.historyCalls)
+            val cached = store.getMessages(session.id).single { it.role == ChatRole.Assistant }
+            assertEquals("已收到的部分", cached.content)
+            assertEquals("tool-1", cached.toolEvents.single().toolCallId)
+            assertEquals(MessageStatus.Aborted, cached.status)
+            assertNull(store.getSession(session.id)?.pendingRemoteTurn)
+
+            val restartedStore = SettingsSessionStore(settings, dispatcher)
+            val restartedVm = AppViewModel(container(settings, restartedStore, gateway))
+            advanceUntilIdle()
+            restartedVm.openChat(session.id, ChatSurface.Desktop, session.title, "desktop-1")
+            advanceUntilIdle()
+            assertEquals(cached, restartedStore.getMessages(session.id).single { it.role == ChatRole.Assistant })
+
+            val prompt = restartedStore.getMessages(session.id).single { it.role == ChatRole.User }
+            gateway.history = listOf(
+                RemoteDesktopHistoryMessage("remote-user", ChatRole.User, prompt.content, prompt.createdAtEpochMs),
+                RemoteDesktopHistoryMessage("remote-assistant", ChatRole.Assistant, "电脑上的部分回复", cached.createdAtEpochMs),
+            )
+            restartedVm.openChat(session.id, ChatSurface.Desktop, session.title, "desktop-1")
+            advanceUntilIdle()
+            val recovered = restartedStore.getMessages(session.id).single { it.role == ChatRole.Assistant }
+            assertEquals("desktop-remote-1-remote-assistant", recovered.id)
+            assertEquals("电脑上的部分回复", recovered.content)
+            assertEquals(MessageStatus.Aborted, recovered.status)
+            assertEquals(cached.toolEvents, recovered.toolEvents)
+            assertFalse(recovered.awaitingDesktopHistory)
+            assertTrue(gateway.recoverCalls.isEmpty())
+            assertEquals(1, gateway.streamCalls.size)
+        }
+
+    @Test
+    fun liveRecoveryLosingAnEarlierTruncatedSnapshotDoesNotReadHistory() =
+        runTest(dispatcher) {
+            val settings = MapSettings()
+            val store = SettingsSessionStore(settings, dispatcher)
+            val session = store.createSession(
+                origin = ConversationOrigin.Desktop,
+                remoteDeviceId = "desktop-1",
+                remoteSessionId = "remote-1",
+            )
+            val gateway = RecoveryGateway().apply {
+                streamHandlerWithEmit = { emit ->
+                    emit(ChatStreamEvent.Snapshot("本地已有的片段", emptyList(), null, "running", null, truncated = true))
+                    throw RemoteTurnUnresolvedException(accepted = true)
+                }
+            }
+            val vm = AppViewModel(container(settings, store, gateway))
+            advanceUntilIdle()
+            vm.openChat(session.id, ChatSurface.Desktop, session.title, "desktop-1")
+            advanceUntilIdle()
+            gateway.historyCalls.clear()
+
+            vm.onDraftChange("运行任务")
+            vm.sendMessage()
+            advanceUntilIdle()
+
+            assertTrue(gateway.historyCalls.isEmpty())
+            val pending = assertNotNull(store.getSession(session.id)?.pendingRemoteTurn)
+            assertEquals(gateway.streamCalls.single().remoteTurnId, pending.turnId)
+            assertTrue(store.getMessages(session.id).single { it.id == pending.assistantMessageId }.content.startsWith("本地已有的片段"))
+            assertEquals(Str.remoteTurnAcceptedTitle, vm.state.value.chatError?.title)
+            assertEquals(UiErrorAction.ResumeRemoteTurn, vm.state.value.chatError?.action)
         }
 
     @Test
@@ -314,8 +517,7 @@ class AppViewModelRemoteTurnRecoveryTest {
             // Restart and verify recovery runs against resolved remoteSessionId using original turnId.
             val turnId = saved.pendingRemoteTurn.turnId
             val reloadedBeforeRestart = SettingsSessionStore(settings, dispatcher).getSession(session.id)?.pendingRemoteTurn
-            assertEquals(false, reloadedBeforeRestart?.retryPreviousTurn)
-            assertEquals(false, reloadedBeforeRestart?.confirmedNotReceived)
+            assertEquals(turnId, reloadedBeforeRestart?.turnId)
             gateway.recoverHandler = {
                 listOf(
                     ChatStreamEvent.Snapshot("完整恢复结果", emptyList(), null, "completed", null),
@@ -390,7 +592,7 @@ private data class RecordedStreamCall(
 
 private data class RecordedRecoverCall(
     val deviceId: String,
-    val remoteSessionId: String,
+    val remoteSessionId: String?,
     val turnId: String,
 )
 
@@ -407,19 +609,27 @@ private class RecoveryGateway : RemoteConversationGateway {
     val streamCalls = mutableListOf<RecordedStreamCall>()
     val recoverCalls = mutableListOf<RecordedRecoverCall>()
     val aborted = mutableListOf<String>()
+    val createdSessions = mutableListOf<String>()
+    val historyCalls = mutableListOf<String>()
+    var history: List<RemoteDesktopHistoryMessage>? = emptyList()
 
     override suspend fun connect(target: String): Boolean = true
     override suspend fun disconnect(deviceId: String) = Unit
     override suspend fun listDesktopSessions(deviceId: String): List<RemoteDesktopSessionSummary> = emptyList()
     override suspend fun deleteEmptyDesktopSession(deviceId: String, remoteSessionId: String): Boolean = true
     override suspend fun deleteDesktopSession(deviceId: String, remoteSessionId: String): Boolean = true
-    override suspend fun createDesktopSession(localSessionId: String, deviceId: String): Pair<String, RemoteSessionModelCatalog> =
-        (resolvedRemoteId ?: "remote-1") to RemoteSessionModelCatalog(
-            currentModelId = null,
-            models = listOf(LlmModel(id = "p/m", modelId = "m", name = "M", providerName = "P")),
-        )
-    override suspend fun readDesktopSessionHistory(localSessionId: String, remoteSessionId: String): List<RemoteDesktopHistoryMessage> =
-        emptyList()
+    override suspend fun createDesktopSession(localSessionId: String, deviceId: String): Pair<String, RemoteSessionModelCatalog> {
+        createdSessions += localSessionId
+        return (resolvedRemoteId ?: "remote-1") to readDesktopSessionModels(localSessionId, resolvedRemoteId ?: "remote-1")
+    }
+
+    override suspend fun readDesktopSessionModels(localSessionId: String, remoteSessionId: String): RemoteSessionModelCatalog =
+        RemoteSessionModelCatalog(currentModelId = null, models = listOf(LlmModel(id = "p/m", modelId = "m", name = "M", providerName = "P")))
+
+    override suspend fun readDesktopSessionHistory(localSessionId: String, remoteSessionId: String): List<RemoteDesktopHistoryMessage>? {
+        historyCalls += remoteSessionId
+        return history
+    }
 
     override fun stream(
         localSessionId: String,
@@ -462,7 +672,7 @@ private class RecoveryGateway : RemoteConversationGateway {
     override fun recoverRemoteTurn(
         localSessionId: String,
         deviceId: String,
-        remoteSessionId: String,
+        remoteSessionId: String?,
         turnId: String,
     ): Flow<ChatStreamEvent> = flow {
         recoverCalls += RecordedRecoverCall(deviceId, remoteSessionId, turnId)

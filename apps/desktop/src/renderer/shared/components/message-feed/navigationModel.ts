@@ -10,6 +10,7 @@ export interface MessageFeedNavigationEntry {
 export interface MessageFeedNavigationTurn {
 	readonly entries: readonly MessageFeedNavigationEntry[];
 	readonly id: string;
+	readonly timestamp?: number;
 	readonly turnNumber: number;
 }
 
@@ -17,8 +18,11 @@ export interface MessageFeedNavigationOutlineItem {
 	readonly id: string;
 	readonly matchPreview: string | null;
 	readonly preview: string;
+	readonly replyPreview?: string;
 	readonly targetItemIndex: number;
+	readonly timestamp?: number;
 	readonly turnNumber: number;
+	readonly day?: number;
 }
 
 export interface MessageFeedNavigationLabels {
@@ -31,6 +35,10 @@ export interface MessageFeedNavigationLabels {
 	readonly searchLabel: string;
 	readonly jumpTo: (preview: string) => string;
 	readonly emptyRequest: string;
+	readonly formatDay: (day: number) => string;
+	readonly formatTime: (timestamp: number) => string;
+	readonly dayDetails: (count: number, timeRange: string) => string;
+	readonly viewDay: (day: string, count: number) => string;
 }
 
 function compactText(text: string): string {
@@ -54,6 +62,12 @@ function headlineEntry(turn: MessageFeedNavigationTurn): MessageFeedNavigationEn
 	return turn.entries.find((entry) => entry.role === "request") ?? turn.entries[0];
 }
 
+function localDay(timestamp: number | undefined): number | undefined {
+	if (typeof timestamp !== "number" || !Number.isFinite(timestamp)) return undefined;
+	const start = new Date(timestamp).setHours(0, 0, 0, 0);
+	return Number.isFinite(start) ? start : undefined;
+}
+
 export function buildMessageFeedNavigationOutline(
 	turns: readonly MessageFeedNavigationTurn[],
 	query: string,
@@ -65,12 +79,17 @@ export function buildMessageFeedNavigationOutline(
 		if (!headline) continue;
 		const match = normalized ? turn.entries.find((entry) => entry.searchText.includes(normalized)) : headline;
 		if (!match) continue;
+		const day = localDay(turn.timestamp);
 		items.push({
 			id: turn.id,
 			matchPreview: match.id === headline.id || match.preview === headline.preview ? null : match.preview,
 			preview: headline.preview,
+			replyPreview: turn.entries.find((entry) => entry !== headline && entry.role === "response" && entry.preview)
+				?.preview,
 			targetItemIndex: match.itemIndex,
+			timestamp: day === undefined ? undefined : turn.timestamp,
 			turnNumber: turn.turnNumber,
+			day,
 		});
 	}
 	return items;

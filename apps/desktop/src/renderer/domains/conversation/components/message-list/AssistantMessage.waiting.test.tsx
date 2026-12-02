@@ -5,7 +5,7 @@ import { createConversationAgentMessage } from "@shared/conversation";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const useExpansionMock = vi.hoisted(() => vi.fn(() => [false, vi.fn()] as const));
+const useExpansionMock = vi.hoisted(() => vi.fn((): [boolean, () => void] => [false, vi.fn()]));
 
 vi.mock("react-i18next", () => ({
 	useTranslation: () => ({
@@ -43,7 +43,10 @@ vi.mock("./MessageActions", () => ({
 }));
 vi.mock("./MessageTokenUsage", () => ({ MessageTokenUsage: () => null }));
 vi.mock("./MessageBlockSegments", () => ({ SegmentRenderer: ({ children }: { children?: ReactNode }) => children }));
-vi.mock("./expansionStore", () => ({ useExpansion: useExpansionMock }));
+vi.mock(import("./expansionStore"), async (importOriginal) => ({
+	...(await importOriginal()),
+	useExpansion: useExpansionMock,
+}));
 vi.mock("./WorkSegmentRenderer", () => ({ WorkSegmentRenderer: () => null }));
 
 import { AssistantMessage } from "./AssistantMessage";

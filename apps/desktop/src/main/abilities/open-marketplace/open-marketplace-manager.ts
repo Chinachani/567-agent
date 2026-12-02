@@ -7,11 +7,11 @@ import type {
 	OpenMarketplaceCatalog,
 	OpenMarketplaceDiscoverySearch,
 	OpenMarketplaceMcpRuntimeProgress,
+	OpenMarketplacePreparedMcp,
 	OpenMarketplaceSnapshot,
 	OpenMarketplaceSourceSnapshot,
 	UpdateMarketplaceSourceInput,
 } from "../../../preload/api-types/abilities.js";
-import type { McpServerConfigData } from "../../../preload/api-types/mcp.js";
 import type { McpDiscoveryQuery, McpDiscoveryReference } from "../../../shared/mcp-discovery.js";
 import type { AgentPresetPackage } from "../../agent-teams/plugin-agent-presets.js";
 import { getApplicationCacheService } from "../../cache/application-cache-service.js";
@@ -45,7 +45,7 @@ interface MarketplaceWorker {
 	prepareMcp(
 		slug: string,
 		onProgress?: (progress: OpenMarketplaceMcpRuntimeProgress) => void,
-	): Promise<McpServerConfigData>;
+	): Promise<OpenMarketplacePreparedMcp>;
 	mcpSetupStatus(): Promise<Record<string, boolean>>;
 	listExpertPresetPackages?(): Promise<AgentPresetPackage[]>;
 }
@@ -227,7 +227,7 @@ export class OpenMarketplaceManager {
 		slug: string,
 		sourceId = DEFAULT_MARKETPLACE_SOURCE_ID,
 		onProgress?: (progress: OpenMarketplaceMcpRuntimeProgress) => void,
-	): Promise<McpServerConfigData> {
+	): Promise<OpenMarketplacePreparedMcp> {
 		const source = this.requireSource(sourceId);
 		if (!source.enabled) throw new Error(`Marketplace source is disabled: ${sourceId}`);
 		const worker = this.workerFor(source);

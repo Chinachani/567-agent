@@ -47,6 +47,22 @@ function storedTeamRoot(root: string, team: { readonly id: string; readonly name
 }
 
 describe("Agent Team file repository", () => {
+	it("returns the validated stored team if optional plugin preset reconciliation cannot start", async () => {
+		const { repository, root } = await createRepository();
+		await repository.write(createAgentTeamFixture());
+		const previous = await repository.read();
+		const index = await readAgentTeamStorageIndex(root);
+		const failed = vi.spyOn(agentBlueprintRegistry, "listPluginAgents").mockImplementationOnce(() => {
+			throw new Error("preset registry unavailable");
+		});
+		try {
+			await expect(repository.read()).resolves.toEqual(previous);
+			await expect(readAgentTeamStorageIndex(root)).resolves.toEqual(index);
+		} finally {
+			failed.mockRestore();
+		}
+	});
+
 	it("writes metadata and long descriptions as separate files and reloads them", async () => {
 		const { repository, root } = await createRepository();
 		const document = createAgentTeamFixture();

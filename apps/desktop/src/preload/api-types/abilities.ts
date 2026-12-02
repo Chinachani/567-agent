@@ -167,6 +167,29 @@ export interface OpenMarketplaceBundleMember {
 	version: string;
 }
 
+export interface OpenMarketplaceMcpParameter {
+	key: string;
+	label: string;
+	required: boolean;
+	secret: boolean;
+	placeholder?: string;
+	helpUrl?: string;
+	valueTemplate?: string;
+}
+
+export interface OpenMarketplaceMcpConnection {
+	server: McpServerConfigData;
+	parameters: OpenMarketplaceMcpParameter[];
+	browserAuth: boolean;
+	setup?: { kind: "http-qrcode" };
+}
+
+export interface OpenMarketplacePreparedMcp extends OpenMarketplaceMcpConnection {
+	version: string;
+	configVersion: number;
+	marketplaceVersion: string;
+}
+
 export interface OpenMarketplaceAbilityConfig {
 	mcp?: Record<string, unknown>;
 	mcp_browser_auth?: boolean;
@@ -174,15 +197,8 @@ export interface OpenMarketplaceAbilityConfig {
 		kind: "managed-binary";
 		supported: boolean;
 	};
-	mcp_parameters?: Array<{
-		key: string;
-		label: string;
-		required: boolean;
-		secret: boolean;
-		placeholder?: string;
-		helpUrl?: string;
-		valueTemplate?: string;
-	}>;
+	mcp_parameters?: OpenMarketplaceMcpParameter[];
+	mcp_setup?: OpenMarketplaceMcpConnection["setup"];
 	api_version?: string;
 	permissions?: string[];
 	commands?: string[];
@@ -358,8 +374,8 @@ export interface DesktopAbilitiesApi {
 	onOpenMarketplacesUpdated(handler: () => void): () => void;
 	/** 从当前已校验快照安装 skill / plugin；bundle 由客户端逐成员安装。 */
 	installOpenAbility(type: "skill" | "plugin", slug: string, sourceId?: string): Promise<void>;
-	/** 下载并校验开源市场 MCP 的受管运行时，返回可直接写入 mcp.json 的标准 server 配置。 */
-	prepareOpenMcpAbility(slug: string, sourceId?: string): Promise<McpServerConfigData>;
+	/** 从同一已校验快照返回 MCP 连接和安装表单，按需准备受管运行时。 */
+	prepareOpenMcpAbility(slug: string, sourceId?: string): Promise<OpenMarketplacePreparedMcp>;
 	/** 监听受管 MCP 运行时准备阶段；返回取消订阅函数。 */
 	onMcpRuntimeProgress(handler: (progress: OpenMarketplaceMcpRuntimeProgress) => void): () => void;
 	/**

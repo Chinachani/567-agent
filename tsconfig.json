@@ -143,6 +143,13 @@
 			"@567agent/agent-core/*": [
 				"./packages/agent/src/*"
 			],
+			"@567agent/agent-bridge": [
+				"./packages/agent-bridge/src/index.ts"
+			],
+			"@567agent/agent-bridge/node": ["./packages/agent-bridge/src/node/index.ts"],
+			"@567agent/agent-bridge/*": [
+				"./packages/agent-bridge/src/*"
+			],
 			"@567agent/ecosystem-adapter": [
 				"./packages/ecosystem-adapter/src/index.ts"
 			],
@@ -1128,6 +1135,8 @@
 		"packages/ai/test/**/*",
 		"packages/agent/src/**/*",
 		"packages/agent/test/**/*",
+		"packages/agent-bridge/src/**/*",
+		"packages/agent-bridge/test/**/*",
 		"packages/ecosystem-adapter/src/**/*",
 		"packages/ecosystem-adapter/test/**/*",
 		"packages/coding-agent/src/**/*",

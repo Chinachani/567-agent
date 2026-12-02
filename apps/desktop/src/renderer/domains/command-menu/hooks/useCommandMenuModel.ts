@@ -7,15 +7,16 @@ import {
 	commandMenuOpenAtom,
 	defaultImConversationCwdAtom,
 	isPersonalModeAtom,
+	type openSessionFnRef,
 	pluginWorkspaceViewsAtom,
 	projectsAtom,
-	type SessionExecutionMode,
+	sessionSearchFocusAtom,
 	sessionsMapAtom,
 } from "@shared/store/atoms";
 import { authUserAtom } from "@shared/store/auth-atoms";
 import { useNavigate } from "@tanstack/react-router";
 import type { CommandMenuGroupView, CommandMenuViewLabels } from "@vetta-org/theme-ui/overlays";
-import { atom, useAtom, useAtomValue } from "jotai";
+import { atom, useAtom, useAtomValue, useSetAtom } from "jotai";
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { resolveDesktopSessionOpenTarget } from "@/shared/session-access";
@@ -122,13 +123,14 @@ function useInstalledAbilities(enabled: boolean): {
 }
 
 export interface UseCommandMenuModelArgs {
-	readonly onOpenSession: (cwd: string, sessionPath?: string, executionMode?: SessionExecutionMode) => Promise<void>;
+	readonly onOpenSession: NonNullable<typeof openSessionFnRef.current>;
 }
 
 export function useCommandMenuModel({ onOpenSession }: UseCommandMenuModelArgs): CommandMenuModel {
 	const { t } = useTranslation("common");
 	const { t: tSettings } = useTranslation("settings");
 	const navigate = useNavigate();
+	const setSearchFocus = useSetAtom(sessionSearchFocusAtom);
 
 	const [open, setOpen] = useAtom(commandMenuOpenAtom);
 	const [query, setQuery] = useState("");
@@ -280,6 +282,7 @@ export function useCommandMenuModel({ onOpenSession }: UseCommandMenuModelArgs):
 							return;
 						}
 						if (latest?.target === "viewer") {
+							setSearchFocus(null);
 							await navigate({
 								to: "/viewer/$path",
 								params: { path: encodeURIComponent(latest.session.path) },
@@ -316,7 +319,12 @@ export function useCommandMenuModel({ onOpenSession }: UseCommandMenuModelArgs):
 				case "openSession": {
 					const { result } = action;
 					const target = resolveDesktopSessionOpenTarget(result.session.access);
+					const entryId =
+						result.session.access.readHistory && result.match?.field !== "title"
+							? result.match?.entryId
+							: undefined;
 					if (target === "viewer") {
+						setSearchFocus(entryId ? { entryId, sessionPath: result.session.path, runtimeId: null } : null);
 						void navigate({
 							to: "/viewer/$path",
 							params: { path: encodeURIComponent(result.session.path) },
@@ -326,14 +334,16 @@ export function useCommandMenuModel({ onOpenSession }: UseCommandMenuModelArgs):
 					if (target === "interactive") {
 						// batch 会话的落点是它自己的 cwd，其余取侧栏分桶的 sourceCwd。
 						const cwd = result.sourceKind === "batch" ? result.session.cwd : result.sourceCwd;
-						void onOpenSession(cwd, result.session.path, result.executionMode);
+						if (entryId)
+							void onOpenSession(cwd, result.session.path, result.executionMode, { focusEntryId: entryId });
+						else void onOpenSession(cwd, result.session.path, result.executionMode);
 						return true;
 					}
 					return false;
 				}
 			}
 		},
-		[navigate, onOpenSession],
+		[navigate, onOpenSession, setSearchFocus],
 	);
 
 	const activate = useCallback(

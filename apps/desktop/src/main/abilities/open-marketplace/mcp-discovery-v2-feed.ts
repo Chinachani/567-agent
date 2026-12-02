@@ -1,10 +1,12 @@
 import { mkdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { setImmediate as yieldTask } from "node:timers/promises";
+import { normalizeAbilityKeyword } from "../../../shared/ability-search.js";
 import {
 	discoveryFacetsMatch,
 	discoveryRecordMatches,
 	emptyDiscoveryFacets,
+	MCP_DISCOVERY_FACETS,
 	type McpDiscoveryProgress,
 	type McpDiscoveryQuery,
 	type McpDiscoveryReference,
@@ -41,6 +43,21 @@ export interface DiscoverySearchResult {
 	rows: DiscoveryResultRow[];
 	progress: McpDiscoveryProgress;
 }
+interface SearchShard {
+	category: DiscoveryCategory;
+	entry: DiscoveryEntryV2;
+	start: number;
+	end: number;
+}
+interface CompletedSearch {
+	shards: SearchShard[];
+	offset: number;
+	limit: number;
+	result: DiscoverySearchResult;
+}
+const MAX_CACHED_SEARCHES = 4;
+const MAX_CACHED_SEARCH_SHARDS = 2048;
+
 interface Options extends DiscoveryTransportOptions {
 	rootDir: string;
 	repository: string;
@@ -51,6 +68,7 @@ export class McpDiscoveryV2Feed {
 	private current: PinnedDiscoveryV2 | null = null;
 	private restore: Promise<PinnedDiscoveryV2 | null> | undefined;
 	private readonly detailRequests = new Map<string, Promise<DiscoveryAbilityV2[]>>();
+	private readonly completedSearches = new Map<string, CompletedSearch>();
 	private readonly root: string;
 	private readonly coordinates: string;
 	private readonly transport: DiscoveryTransport;
@@ -118,6 +136,7 @@ export class McpDiscoveryV2Feed {
 			await writeDiscoveryCache(join(this.root, "previous.json"), JSON.stringify(previous));
 		await writeDiscoveryCache(join(this.root, "active.json"), JSON.stringify(next));
 		this.current = next;
+		if (previous?.revision !== revision) this.completedSearches.clear();
 		return next;
 	}
 	private async file<T>(
@@ -180,6 +199,63 @@ export class McpDiscoveryV2Feed {
 			throw new Error("Discovery category count mismatch");
 		assertEqualFacets(facets, info.facets);
 	}
+	private readSearchShard(
+		pinned: PinnedDiscoveryV2,
+		category: DiscoveryCategory,
+		entry: DiscoveryEntryV2,
+		signal: AbortSignal,
+	) {
+		return this.file(
+			pinned,
+			entry.search,
+			(raw) => parseDiscoveryDataV2(raw, pinned.index, category, entry, "search"),
+			signal,
+		);
+	}
+	private async readSearchWindow(
+		pinned: PinnedDiscoveryV2,
+		search: CompletedSearch,
+		query: McpDiscoveryQuery,
+		excludedSlugs: ReadonlySet<string>,
+		signal: AbortSignal,
+	): Promise<DiscoverySearchResult> {
+		if (search.offset === query.offset && search.limit === query.limit) return search.result;
+		const end = query.offset + query.limit;
+		const shards = search.shards.filter((shard) => shard.end > query.offset && shard.start < end);
+		const rows: DiscoveryResultRow[] = [];
+		const failures: McpDiscoveryProgress["failures"] = [];
+		for (let offset = 0; offset < shards.length; offset += 4) {
+			const batch = shards.slice(offset, offset + 4);
+			const parts = await Promise.allSettled(
+				batch.map(({ category, entry }) => this.readSearchShard(pinned, category, entry, signal)),
+			);
+			signal.throwIfAborted();
+			for (const [i, part] of parts.entries()) {
+				const { category, entry, start } = batch[i];
+				if (part.status === "rejected") {
+					failures.push({ path: entry.search.path, code: discoveryErrorCode(part.reason) });
+					continue;
+				}
+				const matches = part.value.filter(
+					(ability) => !excludedSlugs.has(ability.slug) && discoveryRecordMatches(ability, query),
+				);
+				for (const ability of matches.slice(Math.max(query.offset - start, 0), end - start)) {
+					rows.push({
+						ability,
+						reference: { revision: pinned.revision, category, searchPath: entry.search.path },
+					});
+				}
+			}
+		}
+		return { rows, progress: { ...search.result.progress, complete: failures.length === 0, failures } };
+	}
+	private rememberSearch(key: string, search: CompletedSearch): void {
+		this.completedSearches.delete(key);
+		this.completedSearches.set(key, search);
+		const oldest = this.completedSearches.keys().next().value;
+		if (this.completedSearches.size > MAX_CACHED_SEARCHES && oldest !== undefined)
+			this.completedSearches.delete(oldest);
+	}
 	async search(
 		query: McpDiscoveryQuery,
 		signal: AbortSignal,
@@ -188,6 +264,24 @@ export class McpDiscoveryV2Feed {
 	): Promise<DiscoverySearchResult> {
 		const pinned = await this.cached();
 		if (!pinned) throw new Error("Discovery v2 is unavailable");
+		signal.throwIfAborted();
+		const key = JSON.stringify([
+			pinned.revision,
+			normalizeAbilityKeyword(query.keyword),
+			query.category,
+			MCP_DISCOVERY_FACETS.map((facet) => [...new Set(query.filters[facet])].sort()),
+			[...excludedSlugs].sort(),
+		]);
+		const cached = this.completedSearches.get(key);
+		if (cached) {
+			const result = await this.readSearchWindow(pinned, cached, query, excludedSlugs, signal);
+			signal.throwIfAborted();
+			if (result.progress.complete && this.current?.revision === pinned.revision) {
+				this.rememberSearch(key, { shards: cached.shards, offset: query.offset, limit: query.limit, result });
+			}
+			update(result);
+			return result;
+		}
 		const categories = Object.entries(pinned.index.categories).filter(
 			([key, info]) =>
 				(!query.category || query.category === key) && discoveryFacetsMatch(info.facets, query.filters),
@@ -203,6 +297,7 @@ export class McpDiscoveryV2Feed {
 			failures: [],
 		};
 		const rows: DiscoveryResultRow[] = [];
+		const matchingShards: SearchShard[] = [];
 		const slugs = new Set<string>();
 		let searchBytes = 0;
 		let detailBytes = 0;
@@ -229,12 +324,7 @@ export class McpDiscoveryV2Feed {
 						const parts = await Promise.allSettled(
 							entries.map((entry) =>
 								discoveryFacetsMatch(entry.facets, query.filters)
-									? this.file(
-											pinned,
-											entry.search,
-											(raw) => parseDiscoveryDataV2(raw, pinned.index, category, entry, "search"),
-											signal,
-										)
+									? this.readSearchShard(pinned, category, entry, signal)
 									: Promise.resolve(null),
 							),
 						);
@@ -250,6 +340,7 @@ export class McpDiscoveryV2Feed {
 									progress.failures.push({ path: entry.search.path, code: "content-invalid" });
 									continue;
 								}
+								const start = progress.matched;
 								for (const ability of part.value) {
 									slugs.add(ability.slug);
 									lastSlug = ability.slug;
@@ -260,6 +351,9 @@ export class McpDiscoveryV2Feed {
 											reference: { revision: pinned.revision, category, searchPath: entry.search.path },
 										});
 									progress.matched++;
+								}
+								if (progress.matched > start && matchingShards.length <= MAX_CACHED_SEARCH_SHARDS) {
+									matchingShards.push({ category, entry, start, end: progress.matched });
 								}
 							}
 							progress.scanned += entry.count;
@@ -283,6 +377,13 @@ export class McpDiscoveryV2Feed {
 		progress.running = false;
 		progress.complete = progress.failures.length === 0;
 		const result = snapshot();
+		if (
+			progress.complete &&
+			this.current?.revision === pinned.revision &&
+			matchingShards.length <= MAX_CACHED_SEARCH_SHARDS
+		) {
+			this.rememberSearch(key, { shards: matchingShards, offset: query.offset, limit: query.limit, result });
+		}
 		update(result);
 		return result;
 	}

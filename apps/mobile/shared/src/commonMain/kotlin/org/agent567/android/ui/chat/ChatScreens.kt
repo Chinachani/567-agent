@@ -421,6 +421,7 @@ fun ChatScreen(
 
     val canSend =
         !isStreaming &&
+            !pendingRemoteTurn &&
             !dictatingBusy &&
             (surface == ChatSurface.Desktop || selectedModel != null) &&
             (draft.isNotBlank() || pendingImages.isNotEmpty() || pendingFiles.isNotEmpty())
@@ -850,7 +851,7 @@ fun ChatScreen(
                             onEdit = { onDraftChange(it) },
                             reader = if (dictatingBusy) null else reader,
                             hasDraft = draft.isNotBlank() || pendingImages.isNotEmpty() || pendingFiles.isNotEmpty(),
-                            canRetry = msg.id == retryableAssistantId,
+                            canRetry = !pendingRemoteTurn && msg.id == retryableAssistantId,
                             onRetry = { onRetryAssistant(msg.id) },
                             onLongClick = if (surface == ChatSurface.Cloud && draftHandoff.selectionMode && isMessageSelectableForDraftHandoff(msg))
                                 { id -> onToggleDraftHandoffMessage(id) } else null,

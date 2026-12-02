@@ -53,6 +53,19 @@ bun apps/cli-host/src/cli.ts action run appearance.query '{"type":"get"}'
 bun apps/cli-host/src/cli.ts action run navigation.query '{"type":"help"}'
 ```
 
+能力市场搜索使用位置查询或兼容别名 `--query`，运行 Action 时传一个 JSON 输入，
+也可使用兼容别名 `--data`：
+
+```powershell
+& '567-agent' action search "skill marketplace"
+& '567-agent' action search --query "skill marketplace"
+& '567-agent' action describe marketplace.search
+& '567-agent' action run marketplace.search --data '{"query":"teardown","type":"skill"}'
+```
+
+Windows PowerShell 中，程序名包含连字符时使用 `&` 调用运算符。`action search` 的
+查询值和 `action run` 的 JSON 输入都应作为完整参数传入。
+
 无需 Playwright，也不应弹出授权。
 
 > **注意**：`appearance.theme` / `navigation.open` 仅保留写操作；`help`/`get` 已拆到 `appearance.query`、`navigation.query`（`effect: read`）。其余域本来就是 `*.query`（read）+ `*.manage`（write）分离。

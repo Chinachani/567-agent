@@ -11,6 +11,7 @@ import type {
 	PluginManifest,
 	PluginPermission,
 } from "../../../preload/api-types/plugins.js";
+import { initializeMainMessages } from "../../i18n/messages.js";
 import { createInstalledPluginFromManifest } from "../../plugins/plugin-package.js";
 import { parseMarketplaceManifest } from "./marketplace-schema";
 
@@ -43,7 +44,10 @@ vi.mock("../../skills/skill-service", () => ({
 	writeSkillsManifest: vi.fn(),
 }));
 
-import { installOpenMarketplaceAbilityInDesktop } from "./open-marketplace-production";
+import {
+	installOpenMarketplaceAbilityInDesktop,
+	prepareOpenMarketplaceMcpInDesktop,
+} from "./open-marketplace-production";
 
 const temporaryRoots: string[] = [];
 
@@ -55,6 +59,52 @@ afterEach(async () => {
 	mocks.logAbilityInstallStarted.mockClear();
 	mocks.logAbilityInstallFailed.mockClear();
 	await Promise.all(temporaryRoots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
+});
+
+it("only prepares a marketplace MCP that declares how to complete its required authentication", async () => {
+	initializeMainMessages("en");
+	const root = await mkdtemp(join(tmpdir(), "vetta-mcp-preflight-"));
+	temporaryRoots.push(root);
+	const sourceDir = join(root, "mcps/demo-mcp");
+	await mkdir(sourceDir, { recursive: true });
+	const ability = parseMarketplaceManifest({
+		schemaVersion: 3,
+		name: "test-market",
+		marketplaceVersion: "1",
+		repository: "https://github.com/example/test-market",
+		minAppVersion: "1.0.0",
+		abilities: [
+			{
+				type: "mcp",
+				slug: "demo-mcp",
+				name: "Demo MCP",
+				version: "1.0.0",
+				mcpMetadata: { authentication: "api-key" },
+				source: { path: "mcps/demo-mcp" },
+			},
+		],
+	}).abilities[0];
+	if (ability.type !== "mcp") throw new Error("Missing MCP fixture");
+	const server = { type: "stdio", command: "node" };
+	const config = { schemaVersion: 1, slug: ability.slug, version: ability.version, server };
+	const manifestPath = join(sourceDir, "mcp.json");
+	await writeFile(manifestPath, JSON.stringify(config));
+	await expect(prepareOpenMarketplaceMcpInDesktop(root, ability, "test-source")).rejects.toThrow(
+		/authentication|认证/,
+	);
+	await expect(
+		prepareOpenMarketplaceMcpInDesktop(root, { ...ability, mcpMetadata: undefined }, "test-source"),
+	).resolves.toEqual({ server, parameters: [], browserAuth: false });
+	const updatedServer = { type: "http", url: "https://api.githubcopilot.com/mcp/" };
+	const parameters = [
+		{ key: "Authorization", label: "Token", required: true, secret: true, valueTemplate: "Bearer {value}" },
+	];
+	await writeFile(manifestPath, JSON.stringify({ ...config, server: updatedServer, parameters }));
+	await expect(prepareOpenMarketplaceMcpInDesktop(root, ability, "test-source")).resolves.toEqual({
+		server: updatedServer,
+		parameters,
+		browserAuth: false,
+	});
 });
 
 describe("installOpenMarketplaceAbilityInDesktop", () => {

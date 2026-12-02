@@ -4,10 +4,18 @@
  * 按真实接线（useMcpSettingsModel + useAbilityActions + buildMcpAbilities）验证。
  * 台账不在装完那一刻刷新时，卡片会停在「未安装」并让用户装出第二个同名 server。
  */
-import type { AbilityLedger, McpConfigData } from "@preload/api";
+import type {
+	AbilityLedger,
+	McpConfigData,
+	OpenMarketplaceAbilityConfig,
+	OpenMarketplaceMcpParameter,
+	OpenMarketplacePreparedMcp,
+} from "@preload/api";
 import type { MarketAbility } from "@shared/lib/api";
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { act, render, renderHook, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { McpToolsSection } from "../components/detail/McpToolsSection";
 import type { McpAbility } from "../types";
 import { buildMcpAbilities } from "../lib/build-ability-items";
 import { useMcpSettingsModel } from "../../settings/components/useMcpSettingsModel";
@@ -26,15 +34,8 @@ vi.mock("../../settings/components/recordSettingsUsage", () => ({ recordSettings
 
 const t = ((key: string) => key) as never;
 
-interface Parameter {
-	key: string;
-	label: string;
-	required: boolean;
-	secret: boolean;
-}
-
 /** 受管二进制 MCP 的市场行（小红书即此形态：参数全可选，登录靠运行期工具）。 */
-function marketEntry(parameters: Parameter[]): MarketAbility {
+function marketEntry(parameters: OpenMarketplaceMcpParameter[]): MarketAbility {
 	return {
 		slug: "demo-mcp",
 		type: "mcp",
@@ -71,8 +72,16 @@ function marketEntry(parameters: Parameter[]): MarketAbility {
 	} as unknown as MarketAbility;
 }
 
-function setupHarness(entry: MarketAbility) {
+function setupHarness(entry: MarketAbility, prepareOpenMcpAbility: () => Promise<OpenMarketplacePreparedMcp> = async () => ({
+	server: { command: "/runtime/demo", args: ["-transport=stdio"] },
+	parameters: (entry.config as OpenMarketplaceAbilityConfig).mcp_parameters ?? [],
+	browserAuth: false,
+	version: entry.version,
+	configVersion: 2,
+	marketplaceVersion: "1",
+})) {
 	const disk = { mcp: { mcpServers: {} } as McpConfigData, ledger: {} as AbilityLedger };
+	const listTools = vi.fn<() => ReturnType<typeof window.agent567.mcp.listTools>>().mockResolvedValue([]);
 	// 渲染层持有的台账快照：只有 refresh() 才与磁盘同步，与 useAbilityData 一致。
 	let ledgerSnapshot: AbilityLedger = {};
 	(window as unknown as { vetta: unknown }).vetta = {
@@ -82,6 +91,7 @@ function setupHarness(entry: MarketAbility) {
 				disk.mcp = structuredClone(next);
 			},
 			authStatus: async () => ({}),
+			listTools,
 		},
 		abilities: {
 			// 主进程只认已经写进 mcp.json 的 server（见 ipc/abilities.ts）
@@ -94,7 +104,7 @@ function setupHarness(entry: MarketAbility) {
 					runtimeName: name,
 				} as never;
 			},
-			prepareOpenMcpAbility: async () => ({ command: "/runtime/demo", args: ["-transport=stdio"] }),
+			prepareOpenMcpAbility,
 		},
 	};
 
@@ -122,7 +132,7 @@ function setupHarness(entry: MarketAbility) {
 			t,
 		)[0] as McpAbility;
 
-	return { disk, rendered, card };
+	return { disk, rendered, card, listTools };
 }
 
 describe("市场 MCP 添加闭环", () => {
@@ -145,7 +155,7 @@ describe("市场 MCP 添加闭环", () => {
 	});
 
 	it("引导弹窗完成安装后卡片立即变为已安装，重复点击不会装出第二个 server", async () => {
-		const entry = marketEntry([{ key: "API_KEY", label: "API Key", required: true, secret: true }]);
+		const entry = marketEntry([{ key: "BRAVE_API_KEY", label: "Brave Search API Key", required: true, secret: true }]);
 		const { disk, rendered, card } = setupHarness(entry);
 		await waitFor(() => expect(rendered.result.current.mcp.config).not.toBeNull());
 
@@ -154,19 +164,89 @@ describe("市场 MCP 添加闭环", () => {
 		});
 		await waitFor(() => expect(rendered.result.current.mcp.secretsDialogPreset).not.toBeNull());
 		expect(disk.mcp.mcpServers).toEqual({});
+		await act(async () => rendered.result.current.mcp.onConfirmSecretsDialog({ BRAVE_API_KEY: "  " }));
+		expect(disk.mcp.mcpServers).toEqual({});
+		expect(rendered.result.current.mcp.secretsDialogError).toBe("mcpPresets.requiredConnectionParams");
 
 		await act(async () => {
-			await rendered.result.current.mcp.onConfirmSecretsDialog({ API_KEY: "secret" });
+			await rendered.result.current.mcp.onConfirmSecretsDialog({ BRAVE_API_KEY: "test-placeholder" });
 		});
 
 		const installed = card();
 		expect(installed.installed).toBe(true);
 		expect(installed.serverName).toBe("demo-mcp");
+		expect(disk.mcp.mcpServers[installed.serverName]).toMatchObject({ env: { BRAVE_API_KEY: "test-placeholder" } });
 
 		await act(async () => {
 			rendered.result.current.actions.install(installed);
 		});
 		await waitFor(() => expect(rendered.result.current.mcp.saving).toBe(false));
 		expect(Object.keys(disk.mcp.mcpServers)).toEqual(["demo-mcp"]);
+	});
+
+	it("uses the refreshed package's credential form, endpoint and revision when installing from a stale catalog card", async () => {
+		const entry = marketEntry([]);
+		const { disk, rendered, card } = setupHarness(entry, async () => ({
+			server: { type: "http", url: "https://api.githubcopilot.com/mcp/" },
+			parameters: [{ key: "Authorization", label: "GitHub Personal Access Token", required: true, secret: true, valueTemplate: "Bearer {value}" }],
+			browserAuth: false,
+			version: entry.version,
+			configVersion: 3,
+			marketplaceVersion: "2",
+		}));
+		await waitFor(() => expect(rendered.result.current.mcp.config).not.toBeNull());
+		act(() => rendered.result.current.actions.install(card()));
+		await waitFor(() => expect(rendered.result.current.mcp.secretsDialogPreset?.secrets).toEqual([
+			expect.objectContaining({ envKey: "Authorization", required: true, secret: true }),
+		]));
+		expect(disk.mcp.mcpServers).toEqual({});
+		await act(async () => rendered.result.current.mcp.onConfirmSecretsDialog({ Authorization: "synthetic-token" }));
+		expect(disk.mcp.mcpServers[card().serverName]).toMatchObject({
+			type: "http",
+			url: "https://api.githubcopilot.com/mcp/",
+			headers: { Authorization: "Bearer synthetic-token" },
+		});
+		expect(disk.ledger[`mcp:${card().serverName}`]).toMatchObject({ configVersion: 3, origin: { marketplaceVersion: "2" } });
+	});
+
+	it("keeps an invalid MCP uninstalled and shows the source's error without the internal IPC method", async () => {
+		const message = "This MCP requires authentication, but its package is missing the setup instructions.";
+		const { disk, rendered, card } = setupHarness(marketEntry([]), async () => {
+			throw new Error(`Error invoking remote method 'vetta:abilities:prepare-open-mcp-ability': Error: ${message}`);
+		});
+		await waitFor(() => expect(rendered.result.current.mcp.config).not.toBeNull());
+		act(() => rendered.result.current.actions.install(card()));
+		await waitFor(() => expect(rendered.result.current.actions.error).toBe(message));
+		expect(disk.mcp.mcpServers).toEqual({});
+		expect(disk.ledger).toEqual({});
+	});
+
+	it("opens the config editor from a legacy MCP startup error and can retry tool discovery", async () => {
+		const entry = marketEntry([]);
+		const { rendered, card, listTools } = setupHarness(entry);
+		await waitFor(() => expect(rendered.result.current.mcp.config).not.toBeNull());
+		await act(async () => {
+			rendered.result.current.actions.install(card());
+		});
+		await waitFor(() => expect(card().installed).toBe(true));
+		const error = "MCP server exited: code=1, signal=null";
+		listTools.mockRejectedValueOnce(new Error(`Error invoking remote method 'vetta:mcp:list-tools': Error: ${error}`));
+		listTools.mockResolvedValueOnce([{ name: "search", description: "Search" }]);
+		const { mcp } = rendered.result.current;
+		const item = card();
+		render(
+			<McpToolsSection
+				item={item}
+				model={{ mcp, edit: (item) => mcp.onToggleEditServer(item.serverName), configure: vi.fn() }}
+			/>,
+		);
+		const user = userEvent.setup();
+		const alert = await screen.findByRole("alert");
+		expect(alert.textContent).toContain(error);
+		expect(alert.textContent).not.toContain("vetta:mcp:list-tools");
+		await user.click(screen.getByRole("button", { name: "actions.edit" }));
+		expect(rendered.result.current.mcp.editingServer).toBe(item.serverName);
+		await user.click(screen.getByRole("button", { name: "mcp.tools.retry" }));
+		expect(await screen.findByRole("heading", { name: "search" })).toBeTruthy();
 	});
 });

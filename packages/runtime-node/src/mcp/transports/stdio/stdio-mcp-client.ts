@@ -46,6 +46,7 @@ import {
 	isMcpToolCallResult,
 	isMcpToolsListResult,
 	MCP_SUBSCRIPTION_ID_META_KEY,
+	MCP_TOOL_LIST_CHANGED,
 	McpInteractionInvalidRequestError,
 	McpInteractionUnsupportedError,
 	resolveMcpInputRequests,
@@ -62,6 +63,7 @@ export interface StdioMcpClientOptions {
 	readonly interactionHandlers?: McpServerInteractionHandlers;
 	readonly maxInteractionRounds?: number;
 	readonly onDiagnostic?: (message: string) => void;
+	readonly onToolListChanged?: () => void;
 }
 
 /** MCP JSON-RPC client over the Node stdio process adapter. */
@@ -72,6 +74,7 @@ export class StdioMcpClient implements McpClientHandle {
 	private readonly debug: boolean;
 	private readonly timeout: number;
 	private readonly onDiagnostic?: (message: string) => void;
+	private readonly onToolListChanged?: () => void;
 	private readonly interactionHandlers?: McpServerInteractionHandlers;
 	private readonly maxInteractionRounds: number;
 	private clientInfo: McpInitializeParams["clientInfo"] | undefined;
@@ -88,6 +91,7 @@ export class StdioMcpClient implements McpClientHandle {
 		this.debug = options.debug || options.config.debug || false;
 		this.timeout = options.timeout || DEFAULT_TIMEOUT_MS;
 		this.onDiagnostic = options.onDiagnostic;
+		this.onToolListChanged = options.onToolListChanged;
 		this.interactionHandlers = options.interactionHandlers;
 		this.maxInteractionRounds = Math.max(1, options.maxInteractionRounds ?? 3);
 		this.process = new StdioMcpProcess({ config: options.config, name: options.name, debug: this.debug });
@@ -443,6 +447,10 @@ export class StdioMcpClient implements McpClientHandle {
 		const meta = params && isRecord(params._meta) ? params._meta : undefined;
 		const subscriptionId = meta?.[MCP_SUBSCRIPTION_ID_META_KEY];
 		if (typeof subscriptionId !== "string" && typeof subscriptionId !== "number") {
+			if (notification.jsonrpc === "2.0" && this.resolvedEra !== "modern" && method === MCP_TOOL_LIST_CHANGED) {
+				this.onToolListChanged?.();
+				return;
+			}
 			this.log(`Received notification: ${method}`);
 			return;
 		}

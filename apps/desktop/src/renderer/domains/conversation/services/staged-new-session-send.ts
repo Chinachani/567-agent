@@ -10,6 +10,8 @@ import {
 	clearCurrentSessionInputDraft,
 	inputSegmentsAtom,
 	inputValueAtom,
+	isSessionInputDraftEmpty,
+	loadSessionInputDraft,
 	mentionedFilesAtom,
 	persistCurrentSessionInputDraft,
 	persistSessionInputDraft,
@@ -143,16 +145,12 @@ export function cancelStagedPendingSessionSend(messageId: string): StagedSendInp
 }
 
 /** Restores a staged draft when runtime creation fails before dispatch. */
-export function restoreStagedNewSessionSend(staged: StagedSendInput): void {
+export function restoreStagedNewSessionSend(staged: StagedSendInput, assistantId?: string): void {
 	const store = getDefaultStore();
-	store.set(chatMessagesAtom, []);
-	if (staged.hasOverride) return;
-	store.set(inputSegmentsAtom, staged.inputSegments.slice());
-	store.set(inputValueAtom, staged.rawText);
-	store.set(attachedImagesAtom, staged.attachedImages.slice());
-	store.set(mentionedFilesAtom, staged.mentionedFiles.slice());
-	store.set(appshotAttachmentAtom, staged.appshot);
-	persistCurrentSessionInputDraft();
+	store.set(chatMessagesAtom, (messages) =>
+		messages.filter((message) => message.id !== staged.optimisticMessage.id && message.id !== assistantId),
+	);
+	restoreStagedComposer(staged);
 }
 
 /**
@@ -167,9 +165,15 @@ export function restoreStagedPendingSessionSend(
 	pendingSessionSends.delete(staged.optimisticMessage.id);
 	const store = getDefaultStore();
 	store.set(chatMessagesAtom, (messages) => messages.filter((message) => message.id !== staged.optimisticMessage.id));
+	restoreStagedComposer(staged, options);
+}
+
+function restoreStagedComposer(staged: StagedSendInput, options?: { overwriteComposer?: boolean }): void {
 	if (staged.hasOverride || !staged.draftKey) return;
+	const store = getDefaultStore();
 	const activeDraftKey = store.get(activeInputDraftKeyAtom);
 	if (activeDraftKey !== staged.draftKey) {
+		if (!isSessionInputDraftEmpty(loadSessionInputDraft(staged.draftKey))) return;
 		persistSessionInputDraft(staged.draftKey, {
 			text: staged.rawText,
 			segments: staged.inputSegments.slice(),

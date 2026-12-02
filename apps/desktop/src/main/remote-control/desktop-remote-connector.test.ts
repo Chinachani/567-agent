@@ -1,4 +1,7 @@
 import { createHash } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { FakeRelay, RemoteConnection } from "@567agent/remote-control";
 import { describe, expect, it, vi } from "vitest";
 import zhMain from "../../shared/i18n/locales/zh/main.json";
@@ -11,8 +14,119 @@ vi.mock("../i18n/index.js", () => ({
 }));
 
 import { DesktopRemoteConnector, type DesktopRemoteOperations } from "./desktop-remote-connector.js";
+import { RemotePromptLedger } from "./remote-prompt-ledger.js";
+import { RemotePromptRecovery } from "./remote-prompt-recovery.js";
 
 describe("DesktopRemoteConnector", () => {
+	it("admits a concurrent session-less retry once and acknowledges it across a desktop restart", async () => {
+		const root = await mkdtemp(join(tmpdir(), "remote-connector-receipts-"));
+		const relay = new FakeRelay();
+		const capabilities = { chat: true, sessionRead: true };
+		let mobile = new RemoteConnection(relay.createTransport("receipts", "mobile"), {
+			role: "mobile",
+			deviceId: "phone",
+			deviceName: "Phone",
+			capabilities,
+		});
+		const createSession = vi.fn(async () => ({ sessionId: "session-new" }));
+		const prompt = vi.fn(async function* () {
+			yield { type: "state" as const, payload: { state: "completed" } };
+		});
+		const operations: DesktopRemoteOperations = {
+			listSessions: async () => [],
+			createSession,
+			openSession: async (sessionId) => ({ sessionId }),
+			prompt,
+			abort: async () => undefined,
+			resume: async () => undefined,
+			diagnostics: async () => ({}),
+		};
+		function makeConnector(ledgerRoot = root) {
+			return new DesktopRemoteConnector(
+				new RemoteConnection(relay.createTransport("receipts", "desktop"), {
+					role: "desktop",
+					deviceId: "pc",
+					deviceName: "PC",
+					capabilities,
+				}),
+				operations,
+				new RemotePromptRecovery(new RemotePromptLedger(ledgerRoot)),
+			);
+		}
+		let connector = makeConnector();
+		const payload = { text: "hello", turnId: "retry-id" };
+		const admitted = { accepted: true, sessionId: "session-new", turnId: "retry-id" };
+		try {
+			let completed = false;
+			mobile.onEvent((event) => {
+				if (event.type === "remote-event" && event.event.name === "session.state") completed = true;
+			});
+			await mobile.connect();
+			await connector.start();
+			await expect(
+				Promise.all([mobile.request("session.prompt", payload), mobile.request("session.prompt", payload)]),
+			).resolves.toEqual([admitted, admitted]);
+			await waitFor(() => completed);
+			await connector.stop();
+			await mobile.connect();
+			connector = makeConnector();
+			await connector.start();
+			await expect(
+				mobile.request("session.turn.read", { turnId: payload.turnId }, "session-new"),
+			).resolves.toMatchObject({
+				found: true,
+				state: "completed",
+				historyRequired: true,
+			});
+			await expect(mobile.request("session.turn.read", { turnId: payload.turnId })).resolves.toMatchObject({
+				found: true,
+				sessionId: "session-new",
+				state: "completed",
+				historyRequired: true,
+			});
+			await expect(mobile.request("session.prompt", payload)).resolves.toEqual(admitted);
+			await expect(mobile.request("session.prompt", { ...payload, text: "changed" })).rejects.toThrow(
+				"different request",
+			);
+			expect(createSession).toHaveBeenCalledOnce();
+			expect(prompt).toHaveBeenCalledOnce();
+
+			await connector.stop();
+			await mobile.close();
+			mobile = new RemoteConnection(relay.createTransport("receipts", "mobile"), {
+				role: "mobile",
+				deviceId: "different-phone",
+				deviceName: "Another phone",
+				capabilities,
+			});
+			await mobile.connect();
+			connector = makeConnector();
+			await connector.start();
+			const receiptRequest = { turnId: payload.turnId, supportsUncertainReceipt: true };
+			await expect(mobile.request("session.turn.read", receiptRequest)).resolves.toEqual({
+				found: false,
+				eventCursor: expect.any(Object),
+			});
+			await expect(mobile.request("session.turn.read", receiptRequest, "session-new")).resolves.toEqual({
+				found: false,
+				eventCursor: expect.any(Object),
+			});
+			await expect(mobile.request("session.prompt", payload)).rejects.toThrow("different request");
+			await connector.stop();
+			await mobile.connect();
+			const inaccessibleRoot = join(root, "regular-file");
+			await writeFile(inaccessibleRoot, "cannot persist a receipt here");
+			connector = makeConnector(inaccessibleRoot);
+			await connector.start();
+			await expect(mobile.request("session.prompt", { ...payload, turnId: "new" }, "session-new")).rejects.toThrow();
+			expect(prompt).toHaveBeenCalledOnce();
+		} finally {
+			await connector.stop();
+			await mobile.close();
+			await rm(root, { recursive: true, force: true });
+		}
+	});
+
 	it("keeps old scene toolbox entries inert across the paired RPC while normal skill installation still works", async () => {
 		const relay = new FakeRelay();
 		const mobile = new RemoteConnection(relay.createTransport("retired-toolbox", "mobile"), {

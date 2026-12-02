@@ -1,5 +1,5 @@
 import { Button } from "@vetta-org/ui";
-import { useState, type JSX } from "react";
+import { useState, type JSX, type ReactNode } from "react";
 import { ListPagination, type ListPaginationLabels } from "../shared/ListPagination";
 import { useListPagination } from "../shared/useListPagination";
 
@@ -104,6 +104,8 @@ export interface ProjectCollaborationViewLabels {
 }
 
 export interface ProjectCollaborationViewProps {
+	/** Optional project-level action rendered beside the collaboration status. */
+	worktreeAction?: ReactNode;
 	createExpert?: {
 		readonly label: string;
 		readonly hint: string;
@@ -145,6 +147,7 @@ export interface ProjectCollaborationViewProps {
 }
 
 export function ProjectCollaborationView({
+	worktreeAction,
 	enabled,
 	paused,
 	memberCount,
@@ -226,15 +229,18 @@ export function ProjectCollaborationView({
 								{labels.runningTasks}: {runningTaskCount}
 							</span>
 						</div>
-						<label className="inline-flex items-center gap-2 text-[12px] text-muted-foreground">
-							<input
-								type="checkbox"
-								checked={enabled}
-								disabled={saving || loading}
-								onChange={(event) => onToggleEnabled(event.target.checked)}
-							/>
-							{labels.enabled}
-						</label>
+						<div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+							{worktreeAction}
+							<label className="inline-flex items-center gap-2 text-[12px] text-muted-foreground">
+								<input
+									type="checkbox"
+									checked={enabled}
+									disabled={saving || loading}
+									onChange={(event) => onToggleEnabled(event.target.checked)}
+								/>
+								{labels.enabled}
+							</label>
+						</div>
 					</div>
 
 					{loading && (

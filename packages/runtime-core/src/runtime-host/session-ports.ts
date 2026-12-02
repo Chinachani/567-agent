@@ -89,6 +89,12 @@ export type RuntimeSessionState = Pick<
 export interface RuntimeSessionStateReader {
 	readState(): RuntimeSessionState;
 	readMessages(): readonly Message[];
+	readDialogueMessagePage?(offset: number, limit: number): readonly PositionedDialogueMessage[];
+}
+
+export interface PositionedDialogueMessage {
+	readonly index: number;
+	readonly message: Extract<Message, { role: "user" | "assistant" }>;
 }
 
 /** 当前活动分支的宿主稳定历史投影，只读且不负责分支导航。 */

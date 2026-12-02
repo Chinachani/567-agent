@@ -62,8 +62,12 @@ it("paints before loading and saves off/on with the previous count across reopen
 	expect(list).not.toHaveBeenCalled();
 	await act(async () => release());
 	const input = (await screen.findByRole("textbox", { name: "最大调用次数" })) as HTMLInputElement;
-	await waitFor(() => expect(input.disabled).toBe(false));
+	const toggle = screen.getByRole("switch", { name: "单轮模型调用上限" });
+	await waitFor(() => expect(toggle.hasAttribute("disabled")).toBe(false));
+	expect(toggle.getAttribute("aria-checked")).toBe("false");
+	expect(input.disabled).toBe(true);
 	expect(input.value).toBe("100");
+	await user.click(toggle);
 	await user.click(screen.getByRole("button", { name: "200" }));
 	expect(set).not.toHaveBeenCalled();
 	await user.click(screen.getByRole("switch", { name: "单轮模型调用上限" }));
@@ -87,7 +91,8 @@ it("validates input, retains a failed-save draft, retries once and can reset to 
 	const user = userEvent.setup();
 	render(<Settings />);
 	const input = screen.getByRole("textbox") as HTMLInputElement;
-	await waitFor(() => expect(input.disabled).toBe(false));
+	await waitFor(() => expect(screen.getByRole("switch").hasAttribute("disabled")).toBe(false));
+	await user.click(screen.getByRole("switch"));
 	for (const value of ["0", "-1", "1.5", "words", "9007199254740992"]) {
 		await user.clear(input);
 		await user.type(input, value);
@@ -105,11 +110,12 @@ it("validates input, retains a failed-save draft, retries once and can reset to 
 	await screen.findByText("已保存，将从下一轮运行生效。");
 	expect(set).toHaveBeenCalledTimes(2);
 	expect(service.readModelCallLimit()).toEqual({ enabled: true, maxCalls: 300 });
-	await user.click(screen.getByRole("button", { name: "恢复默认（100 次）" }));
+	await user.click(screen.getByRole("button", { name: "恢复默认（关闭上限）" }));
+	expect(input.disabled).toBe(true);
 	expect(input.value).toBe("100");
 	expect(service.readModelCallLimit().maxCalls).toBe(300);
 	await user.click(screen.getByRole("button", { name: "保存" }));
-	await waitFor(() => expect(service.readModelCallLimit().maxCalls).toBe(100));
+	await waitFor(() => expect(service.readModelCallLimit()).toEqual({ enabled: false, maxCalls: 100 }));
 });
 
 it("recovers a read failure without writing and keeps an edited draft when language changes", async () => {
@@ -119,7 +125,8 @@ it("recovers a read failure without writing and keeps an edited draft when langu
 	expect((await screen.findByRole("alert")).textContent).toContain("未能读取");
 	await user.click(screen.getByRole("button", { name: "重试" }));
 	const input = screen.getByRole("textbox") as HTMLInputElement;
-	await waitFor(() => expect(input.disabled).toBe(false));
+	await waitFor(() => expect(screen.getByRole("switch").hasAttribute("disabled")).toBe(false));
+	await user.click(screen.getByRole("switch"));
 	await user.clear(input);
 	await user.type(input, "450");
 	await act(async () => {

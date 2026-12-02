@@ -9,7 +9,6 @@ import type {
 	McpServerInfo,
 	McpServerInteractionHandlers,
 	McpServerStatus,
-	McpTool,
 } from "../protocol/index.js";
 import type {
 	McpDynamicServerSet,
@@ -20,6 +19,7 @@ import type {
 	McpServerSupervisorStats,
 	McpServerView,
 } from "./contracts.js";
+import { McpToolCatalog } from "./tool-catalog.js";
 
 interface ManagedMcpServer {
 	name: string;
@@ -27,7 +27,7 @@ interface ManagedMcpServer {
 	status: McpServerStatus;
 	serverInfo?: McpServerInfo;
 	client?: McpClientHandle;
-	tools: McpTool[];
+	readonly toolCatalog: McpToolCatalog;
 	resources: McpResource[];
 	error?: string;
 	pid?: number;
@@ -146,13 +146,32 @@ export class McpServerSupervisor {
 		return this.lastSignature !== this.combinedSignature();
 	}
 
-	async reloadIfChanged(): Promise<boolean> {
+	async reloadIfChanged(options?: { readonly toolCatalogWaitMs?: number }): Promise<boolean> {
 		if (!this.enabled) return false;
 		const signature = this.combinedSignature();
-		if (this.lastSignature !== undefined && this.lastSignature === signature) return false;
-		if (this.failedSignature === signature && Date.now() < this.retryNotBefore) return false;
-		this.log("MCP config changed, diff-reloading");
-		return this.reconcileToEffectiveConfig();
+		let reconfigured = false;
+		if (
+			this.lastSignature !== signature &&
+			(this.failedSignature !== signature || Date.now() >= this.retryNotBefore)
+		) {
+			this.log("MCP config changed, diff-reloading");
+			reconfigured = await this.reconcileToEffectiveConfig();
+		}
+		const refresh = Promise.all(
+			[...this.servers.values()].map(({ status, client, toolCatalog }) =>
+				status === "ready" && client ? toolCatalog.refresh(client) : false,
+			),
+		).then((results) => results.some(Boolean));
+		if (options?.toolCatalogWaitMs === undefined) return (await refresh) || reconfigured;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		try {
+			const budget = new Promise<false>((resolve) => {
+				timer = setTimeout(() => resolve(false), options.toolCatalogWaitMs);
+			});
+			return (await Promise.race([refresh, budget])) || reconfigured;
+		} finally {
+			clearTimeout(timer);
+		}
 	}
 
 	async reload(): Promise<void> {
@@ -260,7 +279,7 @@ export class McpServerSupervisor {
 		for (const server of this.servers.values()) {
 			if (server.status === "ready") {
 				readyServers++;
-				totalTools += server.tools.length;
+				totalTools += server.toolCatalog.tools.length;
 				totalResources += server.resources.length;
 			} else if (server.status === "error") {
 				errorServers++;
@@ -306,7 +325,9 @@ export class McpServerSupervisor {
 
 	private async startServer(name: string, config: McpServerConfig, publish = true): Promise<ManagedMcpServer> {
 		this.log(`Initializing server: ${name}`);
-		const server = createManagedServer(name, config, "starting");
+		const server = createManagedServer(name, config, "starting", undefined, (message) =>
+			this.log(`${name}: ${message}`),
+		);
 		if (publish) this.servers.set(name, server);
 
 		try {
@@ -314,6 +335,7 @@ export class McpServerSupervisor {
 				debug: this.debug || config.debug,
 				onDiagnostic: (message) => this.log(message),
 				interactionHandlers: this.interactionHandlers,
+				onToolListChanged: () => server.toolCatalog.notifyLegacyChange(),
 			});
 			server.client = client;
 			server.startedAt = Date.now();
@@ -326,12 +348,8 @@ export class McpServerSupervisor {
 			server.pid = client.getPid();
 
 			if (result.capabilities?.tools) {
-				try {
-					server.tools = (await client.listTools()).tools;
-					this.log(`Server ${name} provides ${server.tools.length} tools`);
-				} catch (error) {
-					this.log(`Failed to list tools for ${name}: ${getErrorMessage(error)}`);
-				}
+				await server.toolCatalog.initialize(client, result);
+				this.log(`Server ${name} provides ${server.toolCatalog.tools.length} tools`);
 			}
 			if (result.capabilities?.resources) {
 				try {
@@ -350,6 +368,7 @@ export class McpServerSupervisor {
 			}
 			this.log(`Server ${name} is ready`);
 		} catch (error) {
+			server.toolCatalog.close();
 			const failedClient = server.client;
 			if (failedClient) {
 				try {
@@ -465,6 +484,7 @@ export class McpServerSupervisor {
 	private async retireServer(server: ManagedMcpServer): Promise<void> {
 		if (!server.retired) {
 			server.retired = true;
+			server.toolCatalog.close();
 			this.retiredServers.add(server);
 		}
 		await this.disposeRetiredServer(server);
@@ -500,7 +520,7 @@ function toView(server: ManagedMcpServer): McpServerView {
 		config: server.config,
 		status: server.status,
 		serverInfo: server.serverInfo,
-		tools: server.tools,
+		tools: server.toolCatalog.tools,
 		resources: server.resources,
 		error: server.error,
 		pid: server.pid,
@@ -517,12 +537,13 @@ function createManagedServer(
 	config: McpServerConfig,
 	status: McpServerStatus,
 	error?: string,
+	diagnostic = (_message: string) => {},
 ): ManagedMcpServer {
 	return {
 		name,
 		config: { ...config },
 		status,
-		tools: [],
+		toolCatalog: new McpToolCatalog(diagnostic),
 		resources: [],
 		...(error === undefined ? {} : { error }),
 		activeLeases: 0,

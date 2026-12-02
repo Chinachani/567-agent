@@ -11,7 +11,7 @@ export interface SessionSearchMessage {
 	readonly text: string;
 }
 
-function messageText(content: unknown, role: SessionSearchMessage["role"]): string {
+export function visibleSessionMessageText(content: unknown, role: SessionSearchMessage["role"]): string {
 	if (typeof content === "string") return content;
 	if (!Array.isArray(content)) return "";
 	return content
@@ -30,7 +30,7 @@ export function extractSearchMessages(history: readonly HistoryEntry[]): Session
 		if (entry.type !== "message") return [];
 		const { role, content } = entry.message;
 		if (role !== "user" && role !== "assistant") return [];
-		const text = messageText(content, role).replace(/\s+/g, " ").trim();
+		const text = visibleSessionMessageText(content, role).replace(/\s+/g, " ").trim();
 		return text ? [{ role, entryId: entry.entryId, normalizedText: normalizeSearchText(text), text }] : [];
 	});
 }

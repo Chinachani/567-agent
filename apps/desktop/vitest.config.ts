@@ -175,6 +175,14 @@ export default defineConfig({
 				replacement: resolve(__dirname, "../../packages/runtime-node/src/mcp/index.ts"),
 			},
 			{
+				find: "@567agent/agent-bridge/node",
+				replacement: resolve(__dirname, "../../packages/agent-bridge/src/node/index.ts"),
+			},
+			{
+				find: "@567agent/agent-bridge",
+				replacement: resolve(__dirname, "../../packages/agent-bridge/src/index.ts"),
+			},
+			{
 				find: "@567agent/runtime-subagents",
 				replacement: resolve(__dirname, "../../packages/runtime-subagents/src/index.ts"),
 			},

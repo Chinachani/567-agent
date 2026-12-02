@@ -345,6 +345,25 @@ export interface PluginOpenActivityTabOptions extends PluginActivityTabTargetOpt
 	 * the user's current width.
 	 */
 	width?: number | "max";
+	/**
+	 * The session on whose behalf the tab opens — pass `session.id` from the
+	 * tool handler context. When that session is not the one the user is
+	 * looking at, the host waits until that session's view mounts before
+	 * attaching and opening the tab. Omit for buttons and menus that open
+	 * a tab directly. Requires 567 Agent Plugin API `^2.11.0`.
+	 */
+	sessionId?: string;
+}
+
+/** Options for {@link PluginUiApi.setActivityPanelWidth}. */
+export interface PluginActivityPanelWidthOptions {
+	/**
+	 * Same as {@link PluginOpenActivityTabOptions.sessionId}: when that session
+	 * is in the background the width is held and applied together with the
+	 * session's next `openActivityTab`, so it never resizes the panel the user
+	 * is looking at. Requires 567 Agent Plugin API `^2.11.0`.
+	 */
+	sessionId?: string;
 }
 
 export interface PluginCaptureRegion {
@@ -875,7 +894,14 @@ export interface PluginUiApi {
 	 * 时生效（避免 activate 重放覆盖用户手拖的宽度）；这个是命令式的，每次调用都
 	 * 生效，供插件在自己的标签卡被激活、进入某种视图时按需调整。用户随后仍可拖动。
 	 */
-	setActivityPanelWidth(width: number | "max"): void;
+	setActivityPanelWidth(width: number | "max", options?: PluginActivityPanelWidthOptions): void;
+	/**
+	 * 这个会话此刻是否在用户眼前：普通会话就是正在显示的那一个，团队会话里任一成员都算。
+	 * 传工具 handler 上下文里的 `session.id`。用来决定一个工具的副作用该不该落到用户
+	 * 眼前的界面上（例如把画布切到刚建好的设计），同时跑着几个会话时尤其要分清。
+	 * 567 Agent Plugin API `^2.11.0`。如需兼容旧宿主，调用前先判断是否存在。
+	 */
+	isSessionInView?(sessionId: string): boolean;
 	/**
 	 * Bind or clear plugin-owned context for outgoing prompts. The host renders
 	 * its label/icon and carries a structured `context` as a versioned snapshot.

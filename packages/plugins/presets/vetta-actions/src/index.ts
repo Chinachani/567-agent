@@ -2,6 +2,7 @@ import { definePlugin } from "@vetta-org/plugin-sdk";
 import { registerAgentActions } from "./domains/agent";
 import { registerAppearanceActions } from "./domains/appearance";
 import { registerBatchTasksActions } from "./domains/batch-tasks";
+import { registerCrossAgentActions } from "./domains/cross-agent";
 import { registerDownloadsActions } from "./domains/downloads";
 import { registerGeneralActions } from "./domains/general";
 import { registerImActions } from "./domains/im";
@@ -35,6 +36,7 @@ export default definePlugin({
 		registerKnowledgeActions(ctx);
 		registerPluginsActions(ctx);
 		registerBatchTasksActions(ctx);
+		registerCrossAgentActions(ctx);
 		registerSchedulerActions(ctx);
 		registerAppearanceActions(ctx);
 		registerNavigationActions(ctx);

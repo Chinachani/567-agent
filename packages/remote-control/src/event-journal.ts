@@ -14,26 +14,46 @@ export interface RemoteEventInput {
  */
 export class RemoteEventJournal {
 	private nextSequence = 0;
-	private readonly events = new Map<number, RemoteEvent>();
-	private readonly maxEvents: number;
+	private epoch = 0;
+	private bytes = 0;
+	private readonly encoder = new TextEncoder();
+	private readonly events = new Map<number, { frame: RemoteEvent; bytes: number }>();
 
 	constructor(
-		readonly publisherId: string,
-		maxEvents = 256,
+		private readonly initialPublisherId: string,
+		private readonly maxEvents = 256,
+		private readonly maxBytes = 2 * 1024 * 1024,
 	) {
-		if (!/^[A-Za-z0-9._:-]{1,256}$/.test(publisherId)) throw new Error("Invalid remote event publisher id");
+		if (!/^[A-Za-z0-9._:-]{1,256}$/.test(initialPublisherId)) throw new Error("Invalid remote event publisher id");
 		if (!Number.isSafeInteger(maxEvents) || maxEvents < 1 || maxEvents > 4096) {
 			throw new Error("Invalid remote event journal size");
 		}
-		this.maxEvents = maxEvents;
+		if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new Error("Invalid remote event journal byte budget");
 	}
 
 	get sequence(): number {
 		return this.nextSequence;
 	}
 
+	get publisherId(): string {
+		return this.epoch === 0 ? this.initialPublisherId : `${this.initialPublisherId.slice(0, 236)}-r${this.epoch}`;
+	}
+
+	canReplayFrom(sequence: number): boolean {
+		const first = this.events.keys().next().value ?? this.nextSequence + 1;
+		return Number.isSafeInteger(sequence) && sequence >= first - 1 && sequence <= this.nextSequence;
+	}
+
+	/** Invoked when the peer must recover from the authoritative conversation instead of replay. */
+	reset(): void {
+		this.epoch += 1;
+		this.nextSequence = 0;
+		this.bytes = 0;
+		this.events.clear();
+	}
+
 	append(input: RemoteEventInput): RemoteEvent {
-		const sequence = ++this.nextSequence;
+		const sequence = this.nextSequence + 1;
 		const event: RemoteEvent = {
 			type: "event",
 			eventId: `${this.publisherId}-event-${sequence}`,
@@ -42,24 +62,29 @@ export class RemoteEventJournal {
 			...(input.sessionId === undefined ? {} : { sessionId: input.sessionId }),
 			...(input.payload === undefined ? {} : { payload: input.payload }),
 		};
-		this.events.set(sequence, event);
-		while (this.events.size > this.maxEvents) {
-			const oldest = this.events.keys().next().value;
-			if (oldest === undefined) break;
-			this.events.delete(oldest);
+		const bytes = this.encoder.encode(JSON.stringify(event)).byteLength;
+		this.nextSequence = sequence;
+		this.events.set(sequence, { frame: event, bytes });
+		this.bytes += bytes;
+		for (const [candidate, entry] of this.events) {
+			if (this.events.size <= this.maxEvents && this.bytes <= this.maxBytes) break;
+			this.events.delete(candidate);
+			this.bytes -= entry.bytes;
 		}
 		return event;
 	}
 
 	after(sequence: number): readonly RemoteEvent[] {
 		if (!Number.isSafeInteger(sequence) || sequence < 0) return [];
-		return [...this.events].filter(([candidate]) => candidate > sequence).map(([, event]) => event);
+		return [...this.events].filter(([candidate]) => candidate > sequence).map(([, event]) => event.frame);
 	}
 
 	acknowledge(sequence: number): void {
-		if (!Number.isSafeInteger(sequence) || sequence < 1) return;
-		for (const candidate of this.events.keys()) {
-			if (candidate <= sequence) this.events.delete(candidate);
+		if (!Number.isSafeInteger(sequence) || sequence < 1 || sequence > this.nextSequence) return;
+		for (const [candidate, entry] of this.events) {
+			if (candidate > sequence) break;
+			this.events.delete(candidate);
+			this.bytes -= entry.bytes;
 		}
 	}
 }

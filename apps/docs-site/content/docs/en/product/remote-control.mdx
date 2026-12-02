@@ -14,3 +14,11 @@ Remote control is a developer preview. The current public path is Desktop host p
 5. Revoke stale pairings and regenerate a request when the device or operator changes.
 
 Never share a pairing QR code or token in a ticket, chat, screenshot, or public issue. Remote control inherits the host's workspace and permission boundaries; pairing is not an authorization to access every project.
+
+If the computer moves to a different network, refresh the QR code and scan it with the phone that was already paired. The phone can update the computer's address with its existing authorization.
+
+## Host your own relay
+
+In **Settings → Remote connection**, expand **Host your own relay**. Copy the commands to build, check, and deploy the relay to your own Cloudflare account, or copy the prompt to get help from an AI assistant. Sign in to Cloudflare in your own browser and confirm the deployment. [Relay deployment guide](https://github.com/Chinachani/567-agent/blob/main/apps/remote-relay/README.md)
+
+After deploying, verify that `/health` reports `status: ok` and `protocolVersion: 1`. If you are switching relays, revoke the previous pairing. Then paste the new HTTPS base URL into Desktop and scan the new pairing QR code with your phone.

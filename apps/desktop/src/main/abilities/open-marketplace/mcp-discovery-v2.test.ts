@@ -2,7 +2,7 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { discoveryQuerySchema } from "../../../shared/mcp-discovery.js";
+import { discoveryQuerySchema, discoveryRecordMatches } from "../../../shared/mcp-discovery.js";
 import { DiscoveryFileCache } from "./mcp-discovery-cache.js";
 import { McpDiscoveryCatalogFeed } from "./mcp-discovery-catalog-feed.js";
 import { DiscoveryTransport } from "./mcp-discovery-transport.js";
@@ -127,6 +127,9 @@ describe("MCP v2 browse/search/details flow", () => {
 		expect((await pending).progress).toMatchObject({ revision: TEST_REVISION, complete: true, matched: 2 });
 		expect(urls.filter((url) => url.includes("/search/")).every((url) => url.includes(TEST_REVISION))).toBe(true);
 		expect((await feed.cached())?.revision).toBe("b".repeat(40));
+		const latest = await feed.search(query(), signal(), () => undefined);
+		expect(latest.rows.map(({ reference }) => reference.revision)).toEqual(Array(2).fill("b".repeat(40)));
+		expect(urls.some((url) => url.includes(`${"b".repeat(40)}/v2/search/`))).toBe(true);
 	});
 	it.each(["version", "category"])("rejects detail %s mismatches before caching the shard", async (field) => {
 		const { files, index, entries } = generatedCatalog(1, 2);
@@ -172,6 +175,60 @@ describe("MCP v2 browse/search/details flow", () => {
 		expect(filtered.rows.map((row) => row.ability.slug)).toEqual(["item-00000064"]);
 		expect(fresh.fetcher.mock.calls.filter(([url]) => url.includes("/search/"))).toHaveLength(1);
 		expect(fetcher.mock.calls.filter(([url]) => url.includes("/shards/"))).toHaveLength(0);
+	});
+	it("loads only the result shards on the next page, reuses the same page and retries failed page reads", async () => {
+		const { files, entries } = generatedCatalog(3, 35);
+		const { feed, fetcher, corrupt } = await setup(files, 0);
+		const loadedPaths = () => fetcher.mock.calls.map(([url]) => new URL(url).pathname.split("/v2/")[1]);
+		await feed.sync(TEST_REVISION);
+		const first = await feed.search(query("ITEM"), signal(), () => undefined);
+		expect(first.rows).toHaveLength(60);
+		expect(first.progress).toMatchObject({ complete: true, matched: 105 });
+
+		await feed.sync(TEST_REVISION);
+		fetcher.mockClear();
+		const update = vi.fn<(result: Awaited<ReturnType<typeof feed.search>>) => void>();
+		const pageTwo = query(" item ", 60);
+		corrupt.add(entries[1].search.path);
+		const partial = await feed.search(pageTwo, signal(), update);
+		expect(partial.progress).toMatchObject({ complete: false, matched: 105 });
+		expect(partial.rows[0]?.ability.slug).toBe("item-00000070");
+		expect(loadedPaths()).toEqual(["search/mcp-cad-3d-000001.json", "search/mcp-cad-3d-000002.json"]);
+
+		corrupt.clear();
+		fetcher.mockClear();
+		const second = await feed.search(pageTwo, signal(), update);
+		expect(second.progress).toMatchObject({ complete: true, matched: 105 });
+		expect(second.rows).toHaveLength(45);
+		expect(second.rows[0]?.ability.slug).toBe("item-00000060");
+		expect(loadedPaths()).toEqual(["search/mcp-cad-3d-000001.json", "search/mcp-cad-3d-000002.json"]);
+		expect(update.mock.calls.every(([result]) => !result.progress.running)).toBe(true);
+
+		fetcher.mockClear();
+		expect(await feed.search(pageTwo, signal(), update)).toEqual(second);
+		expect(fetcher).not.toHaveBeenCalled();
+		expect(await feed.search(query("item"), signal(), update)).toEqual(first);
+		expect(loadedPaths()).toEqual(["search/mcp-cad-3d-000000.json", "search/mcp-cad-3d-000001.json"]);
+
+		const revised = await feed.search(pageTwo, signal(), update, new Set(["item-00000000"]));
+		expect(revised.progress.matched).toBe(104);
+		expect(revised.rows[0]?.ability.slug).toBe("item-00000061");
+	});
+	it("matches short keywords against name prefixes and retains longer or Chinese summary matches", () => {
+		const { files, entries, index } = generatedCatalog(1);
+		const [fixture] = parseDiscoveryDataV2(
+			JSON.parse(files.get(entries[0].search.path)!().toString()),
+			index,
+			"cad-3d",
+			entries[0],
+			"search",
+		);
+		const other = { ...fixture, name: "Web Search", description: "Run background jobs" };
+		const grok = { ...fixture, detail: { i18n: { zh: { name: "Grok 搜索", description: "实时检索" } } } };
+		expect(discoveryRecordMatches(grok, query("GrO"))).toBe(true);
+		expect(discoveryRecordMatches(other, query("gro"))).toBe(false);
+		expect(discoveryRecordMatches(other, query("background"))).toBe(true);
+		expect(discoveryRecordMatches(grok, query("实时检索"))).toBe(true);
 	});
 	it("allows more than 100000 records, 250 shards and 100 MiB detail data with bounded result windows", async () => {
 		const { files, index } = generatedCatalog(251, 401, 1200);

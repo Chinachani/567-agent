@@ -74,6 +74,8 @@ globalThis.fetch = async (input, init) => {
 	let child: ReturnType<typeof spawn> | undefined;
 	try {
 		bundleDesktopAgentRpc(entry);
+		const bundledSource = readFileSync(entry, "utf8");
+		expect(bundledSource).not.toContain("Electron failed to install correctly");
 		child = spawn(
 			process.execPath,
 			[

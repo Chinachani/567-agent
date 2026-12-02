@@ -1,4 +1,45 @@
 {
+	"agentBridge": {
+		"archiveReadOnly": "该客户端的已保存历史仅供查看。启用扩展后请重新选择会话，才能继续发送。",
+		"catalogExpired": "会话目录分页已过期，请刷新会话列表。",
+		"projectRequired": "请先在 567 Agent 中登记这个项目目录。",
+		"projectHostMismatch": "该项目不在选中的主机上。",
+		"hostRemoved": "该 SSH 主机已移除，请检查主机设置。",
+		"invalidProjectPath": "项目工作目录必须是绝对路径。",
+		"selectionExpired": "会话选择已过期，请刷新会话列表。",
+		"sessionScopeMismatch": "该会话属于其他项目或主机。",
+		"sessionBusy": "此会话已有一条消息正在处理。",
+		"requestInputMismatch": "此投递编号已用于另一条消息。发送新消息时请使用新编号。",
+		"capacity": "请等一条正在执行的外部会话消息结束后再发送。",
+		"checkOriginal": "请先在原客户端核对上一次投递，再发送新消息。",
+		"projectMoved": "项目目录已变更，请刷新会话列表。",
+		"clientCwdMismatch": "客户端打开的会话属于其他项目目录。",
+		"piFileMismatch": "Pi 打开了另一个会话文件，请刷新列表。",
+		"sessionMoved": "客户端会话已移动或变更，请刷新列表。",
+		"acpCheckUnavailable": "当前会话无法核对投递记录。",
+		"acpDeliveryMissing": "在所选会话中找不到该投递记录。",
+		"hostChanged": "SSH 主机配置已变更，请刷新会话列表。",
+		"sessionSettingsUnavailable": "无法读取远程客户端的会话目录设置。",
+		"localCatalogUnavailable": "无法读取本机会话数据库。请确认 CLI 和桌面客户端已更新，并检查会话数据库是否可读。",
+		"acpListUnavailable": "该客户端不支持通过 ACP 列出会话，所选项目也没有发现本机会话。请更新客户端或切换到建立会话时的项目。",
+		"acpRemoteListUnavailable": "SSH 主机上的客户端不支持通过 ACP 列出会话。请在该主机上更新 CLI 后重试。",
+		"antigravityDesktop": "Antigravity 桌面版（只读）",
+		"antigravityInsiders": "Antigravity Insiders（只读）",
+		"desktopHistoryUnavailable": "Antigravity 桌面版没有为这条会话保存可读取的历史记录。",
+		"desktopSessionReadOnly": "此会话由 Antigravity 桌面版创建。请回到原客户端继续对话。",
+		"localClientMissing": "本机找不到 {{command}}。请安装客户端命令行工具并加入登录环境 PATH，或在「设置 → 扩展 → 外部会话桥接」中选择 CLI 文件，再刷新列表。",
+		"sshFrameTooLarge": "远程客户端发送了一条过大的协议消息。",
+		"sshDisconnected": "与远程客户端的 SSH 连接已中断。",
+		"sshClientMissing": "远程登录环境的 PATH 中找不到 {{command}}。",
+		"sshClientClosed": "远程客户端已关闭输入通道。",
+		"writerConflict": "Codex 正在其他客户端使用这个会话。请先结束原客户端的当前回合或关闭该会话，再重试。",
+		"clientUnavailable": "外部会话桥接客户端 {{client}} 尚未检测到可用的本地入口。",
+		"sendDisabled": "外部会话桥接的外部消息授权已关闭，请先在设置 → 扩展 → 外部会话桥接中开启。",
+		"forkUnsupported": "只有 Codex 会话支持创建由 567 Agent 控制的分支。",
+		"savedLocalOnly": "仅支持保存本机客户端的会话。",
+		"codexSessionUnavailable": "当前 Codex 账号在此项目中找不到该会话。请刷新列表并确认登录账号。",
+		"historyUnsupported": "当前客户端暂不支持读取历史上下文。"
+	},
 	"ssh": {
 		"pickPrivateKey": "选择 SSH 私钥",
 		"privateKeyErrors": {
@@ -79,6 +120,7 @@
 	},
 	"remote": {
 		"conversationProject": "对话",
+		"turnStatusUncertain": "暂时无法核实本次发送。请查看电脑上的会话，或重新检查发送状态。",
 		"modelConnectionInterrupted": "电脑与模型服务的连接中断，消息已保留。请检查电脑网络或稍后重试。"
 	},
 	"pet": {
@@ -128,6 +170,9 @@
 	},
 	"markdown": {
 		"previewTitle": "HTML 预览 · 30 秒后自动关闭"
+	},
+	"runtime": {
+		"noAvailableModel": "当前没有可用模型，这个对话暂时无法继续。请先在设置里添加模型服务商后再试。"
 	},
 	"api567": {
 		"loginEncryptionFailed": "无法验证服务器的登录加密配置，请稍后重试。"
@@ -210,6 +255,9 @@
 		"target-exists": "同名目录已存在，请更换存放位置。",
 		"clone-failed": "克隆失败，请检查仓库地址、网络和 Git 凭据后重试。",
 		"cancelled": "已取消克隆。"
+	},
+	"marketplace": {
+		"mcpMissingAuthSetup": "此 MCP 需要认证，但安装包缺少凭证设置。请刷新能力市场后重试。如果问题仍然存在，请联系该来源的维护者。"
 	},
 	"mcpPreview": {
 		"notFound": "找不到该 MCP 服务。",

@@ -4,21 +4,28 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { cn } from "@shared/lib/utils";
 import { formatTokenCount } from "@vetta-org/theme-ui/settings";
 import {
+	ChevronDown,
 	ChevronLeft,
 	ChevronRight,
 	Filter,
 	RotateCcw,
 	Search,
 } from "lucide-react";
+import { Fragment, useEffect, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
+import type { LocalUsageCallDetail } from "@/shared/local-usage-log";
 import { UNASSIGNED_GROUP_KEY } from "../hooks/useUsageLogData";
 import type { UsageCallRecord } from "../types";
+import { formatCallCacheHitRate, getCacheHitParts } from "../usage-cache-rate";
 import {
 	USAGE_PRIMARY_ACCENT,
 	USAGE_TOKEN_SEGMENT_COLORS,
 	usageAccentTextStyle,
 	usageBadgeStyle,
 } from "../usage-palette";
+import { UsageCallDetail } from "./UsageCallDetail";
+
+const COLUMN_COUNT = 12;
 
 export interface UsageCallDetailsTableProps {
 	records: UsageCallRecord[];
@@ -41,6 +48,7 @@ export interface UsageCallDetailsTableProps {
 	currentPage: number;
 	totalPages: number;
 	onPageChange: (page: number) => void;
+	loadDetail: (id: string) => Promise<LocalUsageCallDetail | null>;
 	className?: string;
 }
 
@@ -65,9 +73,15 @@ export function UsageCallDetailsTable({
 	currentPage,
 	totalPages,
 	onPageChange,
+	loadDetail,
 	className,
 }: UsageCallDetailsTableProps): JSX.Element {
 	const { t } = useTranslation("settings");
+	const detailPrefix = useId();
+	const [expandedId, setExpandedId] = useState<string>();
+	useEffect(() => {
+		if (expandedId && !records.some((record) => record.id === expandedId)) setExpandedId(undefined);
+	}, [expandedId, records]);
 
 	const isFiltered =
 		selectedSessionId !== "all" ||
@@ -165,19 +179,20 @@ export function UsageCallDetailsTable({
 			</div>
 
 			{/* 表格内容 */}
-			<div className="overflow-x-auto">
-				<table className="w-full min-w-[850px] table-fixed text-left text-xs">
+			<div className="@container overflow-x-auto">
+				<table className="w-full min-w-[960px] table-fixed text-left text-xs">
 					<colgroup>
-						<col className="w-[13%]" />
-						<col className="w-[13%]" />
-						<col className="w-[8%]" />
-						<col className="w-[14%]" />
+						<col className="w-[15%]" />
+						<col className="w-[12%]" />
+						<col className="w-[7%]" />
+						<col className="w-[12%]" />
+						<col className="w-[7%]" />
+						<col className="w-[6%]" />
+						<col className="w-[6%]" />
+						<col className="w-[7%]" />
 						<col className="w-[8%]" />
 						<col className="w-[7%]" />
 						<col className="w-[7%]" />
-						<col className="w-[8%]" />
-						<col className="w-[8%]" />
-						<col className="w-[8%]" />
 						<col className="w-[6%]" />
 					</colgroup>
 					<thead className="border-b border-border/50 bg-muted/45 text-[11px] font-medium text-muted-foreground">
@@ -198,6 +213,9 @@ export function UsageCallDetailsTable({
 							<th className="px-3 py-2.5 text-right">
 								{t("usageLog.table.colCacheRead")}
 							</th>
+							<th className="px-3 py-2.5 text-right" title={t("usageLog.table.cacheHitRateHint")}>
+								{t("usageLog.table.colCacheHitRate")}
+							</th>
 							<th className="px-3 py-2.5 text-right">
 								{t("usageLog.table.colDuration")}
 							</th>
@@ -213,7 +231,7 @@ export function UsageCallDetailsTable({
 						{records.length === 0 ? (
 							<tr>
 								<td
-									colSpan={11}
+									colSpan={COLUMN_COUNT}
 									className="py-12 text-center text-muted-foreground"
 								>
 									<div className="flex flex-col items-center justify-center gap-1.5">
@@ -225,7 +243,7 @@ export function UsageCallDetailsTable({
 								</td>
 							</tr>
 						) : (
-							records.map((r) => {
+							records.map((r, index) => {
 								const hasTokens =
 									r.total != null ||
 									r.input != null ||
@@ -241,21 +259,38 @@ export function UsageCallDetailsTable({
 									: null;
 								const isSuccess = r.status === "success";
 								const isAborted = r.status === "aborted";
+								const cache = getCacheHitParts(r);
+								const expanded = expandedId === r.id;
+								const detailId = `${detailPrefix}-${index}`;
+								const when = new Date(r.timestamp).toLocaleString(undefined, {
+									month: "2-digit",
+									day: "2-digit",
+									hour: "2-digit",
+									minute: "2-digit",
+									second: "2-digit",
+								});
 
-								return (
+								const summary = (
 									<tr
-										key={r.id}
-										className="font-mono transition-colors hover:bg-muted/35"
+										className={cn("font-mono transition-colors hover:bg-muted/35", expanded && "bg-muted/30")}
 									>
 										{/* 时间 */}
-										<td className="px-3.5 py-2 text-muted-foreground font-sans text-[11px] whitespace-nowrap">
-											{new Date(r.timestamp).toLocaleString(undefined, {
-												month: "2-digit",
-												day: "2-digit",
-												hour: "2-digit",
-												minute: "2-digit",
-												second: "2-digit",
-											})}
+										<td className="px-2 py-1 text-muted-foreground font-sans">
+											<button
+												type="button"
+												className="flex min-h-7 w-full items-center gap-1 rounded-md px-1 text-left text-[11px] whitespace-nowrap hover:bg-muted focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+												aria-expanded={expanded}
+												aria-controls={expanded ? detailId : undefined}
+												aria-label={`${t(expanded ? "usageLog.table.hideDetail" : "usageLog.table.showDetail")} · ${when} · ${r.model || r.sessionName}`}
+												onClick={() => setExpandedId(expanded ? undefined : r.id)}
+											>
+												{expanded ? (
+													<ChevronDown className="size-3 shrink-0" aria-hidden="true" />
+												) : (
+													<ChevronRight className="size-3 shrink-0" aria-hidden="true" />
+												)}
+												<span className="truncate">{when}</span>
+											</button>
 										</td>
 
 										{/* 会话 */}
@@ -317,6 +352,12 @@ export function UsageCallDetailsTable({
 										>
 											{r.cacheRead != null ? formatTokenCount(r.cacheRead) : "—"}
 										</td>
+										<td
+											className="px-3 py-2 text-right tabular-nums"
+											style={cache ? usageAccentTextStyle(USAGE_TOKEN_SEGMENT_COLORS.cacheRead) : undefined}
+										>
+											{formatCallCacheHitRate(cache)}
+										</td>
 
 										{/* 耗时 */}
 										<td className="px-3 py-2 text-right text-muted-foreground tabular-nums whitespace-nowrap">
@@ -359,6 +400,24 @@ export function UsageCallDetailsTable({
 											</span>
 										</td>
 									</tr>
+								);
+								return (
+									<Fragment key={r.id}>
+										{summary}
+										{expanded && (
+											<tr className="bg-muted/30">
+												<td colSpan={COLUMN_COUNT} className="p-0">
+													<section
+														id={detailId}
+														aria-label={t("usageLog.detail.title")}
+														className="sticky left-0 w-[100cqw] max-w-full"
+													>
+														<UsageCallDetail record={r} loadDetail={loadDetail} />
+													</section>
+												</td>
+											</tr>
+										)}
+									</Fragment>
 								);
 							})
 						)}

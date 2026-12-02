@@ -4,14 +4,15 @@ import org.agent567.android.core.error.Agent567Exception
 import org.agent567.android.core.error.isContextLimitError
 import org.agent567.android.core.net.ChatNetworkLostException
 import org.agent567.android.domain.conversation.RemoteConversationException
+import org.agent567.android.domain.conversation.RemoteTurnUnresolvedException
 import org.agent567.android.domain.remote.connection.RemoteRequestException
 import org.agent567.android.domain.remote.protocol.RemoteErrorCode
+import org.agent567.android.ui.i18n.Str
 
 enum class UiErrorAction {
     None,
     Retry,
     ResumeRemoteTurn,
-    ResendRemoteTurn,
     OpenPlan,
     ReLogin,
     OpenSettings,
@@ -57,6 +58,11 @@ object ErrorMapper {
                     action = UiErrorAction.Retry,
                 )
             is Agent567Exception.Api -> mapApi(e)
+            is RemoteTurnUnresolvedException -> UiError(
+                title = if (e.accepted) Str.remoteTurnAcceptedTitle else Str.remoteTurnUnconfirmedTitle,
+                message = if (e.accepted) Str.remoteTurnAcceptedMessage else Str.remoteTurnUnconfirmedMessage,
+                action = UiErrorAction.ResumeRemoteTurn,
+            )
             is RemoteConversationException ->
                 UiError(
                     title = "桌面连接不可用",

@@ -14,6 +14,7 @@ export const createMcpClient: RuntimeMcpClientFactory = (name, config, options) 
 			authProviderFactory: options?.httpAuthProviderFactory,
 			onDiagnostic: options?.onDiagnostic,
 			interactionHandlers: options?.interactionHandlers,
+			onToolListChanged: options?.onToolListChanged,
 		});
 	}
 	return new StdioMcpClient({
@@ -23,5 +24,6 @@ export const createMcpClient: RuntimeMcpClientFactory = (name, config, options) 
 		timeout: options?.timeout,
 		onDiagnostic: options?.onDiagnostic,
 		interactionHandlers: options?.interactionHandlers,
+		onToolListChanged: options?.onToolListChanged,
 	});
 };

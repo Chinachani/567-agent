@@ -166,6 +166,7 @@ function toNavItem(
 	}
 	return {
 		key: item.path,
+		locked: false,
 		type: item.type,
 		path: item.path,
 		label,

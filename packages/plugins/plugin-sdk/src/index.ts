@@ -12,8 +12,19 @@ export { PLUGIN_PERMISSIONS } from "./permissions.js";
 export type { PluginPermission } from "./permissions.js";
 export type { Disposable } from "./disposable.js";
 export type {
+	PluginExternalAgentApi,
+	PluginExternalAgentCatalog,
+	PluginExternalAgentClient,
+	PluginExternalAgentDelivery,
+	PluginExternalAgentHistory,
+	PluginExternalAgentScope,
+	PluginExternalAgentSession,
+	PluginExternalAgentSources,
+} from "./external-agent.js";
+export type {
 	PluginAgentManifest,
 	PluginBrowserManifest,
+	PluginAgentBridgeProviderManifest,
 	PluginCliProviderManifest,
 	PluginServiceArtifact,
 	PluginServicePlatform,
@@ -60,6 +71,7 @@ export type {
 export type {
 	PluginGlobalSlotContribution,
 	PluginAbilityDetailSlotContribution,
+	PluginActivityPanelWidthOptions,
 	PluginAbilityDetailSlotProps,
 	PluginNavBadge,
 	PluginNavBadgeTone,

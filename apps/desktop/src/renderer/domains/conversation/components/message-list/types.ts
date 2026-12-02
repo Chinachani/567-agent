@@ -15,6 +15,8 @@ export interface MessageListProps {
 	sessionId?: string | null;
 	initialTargetKey?: string | null;
 	onInitialTargetHandled?: () => void;
+	/** Opts this viewport into search focus. Null identifies the read-only viewer. */
+	searchFocusRuntimeId?: string | null;
 	pendingLabel?: string;
 	onAbort?: () => void;
 	participants?: readonly ConversationParticipantViewModel[];

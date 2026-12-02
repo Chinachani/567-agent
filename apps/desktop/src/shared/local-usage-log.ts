@@ -21,6 +21,17 @@ export interface LocalUsageSnapshot {
 	partial: boolean;
 }
 
+export interface LocalUsageCallText {
+	text: string;
+	truncated: boolean;
+}
+
+export interface LocalUsageCallDetail {
+	userMessage?: LocalUsageCallText;
+	reply?: LocalUsageCallText;
+	error?: string;
+}
+
 export interface Api567BilledSnapshot {
 	status: "ready" | "stale" | "unavailable" | "signed-out" | "restricted";
 	checkedAt?: number;

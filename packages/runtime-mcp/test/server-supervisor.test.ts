@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+	createMcpServerRuntimeToolSource,
 	McpAuthRequiredError,
 	type McpClientHandle,
 	type McpConfig,
@@ -10,11 +11,158 @@ import {
 	type McpResourceReadResult,
 	type McpServerConfig,
 	McpServerSupervisor,
+	type McpSubscriptionHandler,
+	type McpSubscriptionsListenResult,
 	type McpToolCallResult,
+	type McpToolsListResult,
 	type RuntimeMcpClientFactory,
 } from "../src/index.js";
 
 describe("McpServerSupervisor", () => {
+	it("publishes a complete changed tool list at refresh and keeps earlier leases and the last good list", async () => {
+		vi.useFakeTimers();
+		const client = new FakeClient("docs");
+		let notify: (() => void) | undefined;
+		const supervisor = createSupervisor(
+			new MutableConfigSource({ docs: stdio("docs") }),
+			(_name, _config, options) => {
+				notify = options?.onToolListChanged;
+				return client;
+			},
+		);
+		try {
+			vi.spyOn(client, "initialize").mockResolvedValue({
+				protocolVersion: "2025-11-25",
+				serverInfo: { name: "docs", version: "1" },
+				capabilities: { tools: { listChanged: true } },
+			});
+			const page = (name: string, nextCursor?: string): McpToolsListResult => ({
+				tools: [{ name, inputSchema: { type: "object" } }],
+				nextCursor,
+			});
+			const listing = vi.spyOn(client, "listTools").mockResolvedValueOnce(page("original"));
+			await supervisor.initialize();
+			const lease = supervisor.getReadyServerBindings()[0].acquireLease();
+			const names = () => supervisor.getReadyServerBindings()[0].view.tools.map((tool) => tool.name);
+			try {
+				listing.mockResolvedValueOnce(page("new-first", "offset-2")).mockRejectedValueOnce(new Error("offline"));
+				expect(notify).toBeTypeOf("function");
+				notify?.();
+				notify?.();
+				await Promise.all([supervisor.reloadIfChanged(), supervisor.reloadIfChanged()]);
+				expect(names()).toEqual(["original"]);
+				expect(listing).toHaveBeenCalledTimes(3);
+				await supervisor.reloadIfChanged();
+				expect(listing).toHaveBeenCalledTimes(3);
+				await vi.advanceTimersByTimeAsync(30_001);
+				listing.mockResolvedValueOnce(page("new-first", "offset-2")).mockResolvedValueOnce(page("new-last"));
+				expect(await supervisor.reloadIfChanged()).toBe(true);
+				expect(names()).toEqual(["new-first", "new-last"]);
+				expect(lease.view.tools.map((tool) => tool.name)).toEqual(["original"]);
+				expect(lease.client).toBe(client);
+				expect(listing).toHaveBeenLastCalledWith("offset-2", expect.objectContaining({ forceRefresh: true }));
+				await supervisor.reloadIfChanged();
+				expect(listing).toHaveBeenCalledTimes(5);
+			} finally {
+				await lease.release();
+			}
+		} finally {
+			await supervisor.shutdown();
+			vi.useRealTimers();
+		}
+	});
+
+	it("keeps a model turn usable when discovery stalls, then applies the next complete tool list", async () => {
+		vi.useFakeTimers();
+		const client = new FakeClient("docs");
+		let notify: (() => void) | undefined;
+		const supervisor = createSupervisor(
+			new MutableConfigSource({ docs: stdio("docs") }),
+			(_name, _config, options) => {
+				notify = options?.onToolListChanged;
+				return client;
+			},
+		);
+		try {
+			vi.spyOn(client, "initialize").mockResolvedValue({
+				protocolVersion: "2025-11-25",
+				serverInfo: { name: "docs", version: "1" },
+				capabilities: { tools: { listChanged: true } },
+			});
+			const listing = vi.spyOn(client, "listTools");
+			await supervisor.initialize();
+			const names = async () => (await source.refresh()).tools.map(({ tool }) => tool.name);
+			const source = createMcpServerRuntimeToolSource(supervisor);
+			const initial = await names();
+			let finishList: ((result: McpToolsListResult) => void) | undefined;
+			listing.mockReturnValueOnce(
+				new Promise((resolve) => {
+					finishList = resolve;
+				}),
+			);
+			notify?.();
+			const during = names();
+			await vi.advanceTimersByTimeAsync(200);
+			await expect(during).resolves.toEqual(initial);
+			// A change while discovery is running invalidates that result, even if all its pages returned.
+			notify?.();
+			const pending = supervisor.reloadIfChanged();
+			finishList?.({ tools: [{ name: "obsolete", inputSchema: { type: "object" } }] });
+			await expect(pending).resolves.toBe(false);
+			expect(supervisor.getServerBinding("docs")?.view.tools.map((tool) => tool.name)).toEqual(["tool-docs"]);
+			listing.mockResolvedValueOnce({ tools: [{ name: "current", inputSchema: { type: "object" } }] });
+			const next = await names();
+			expect(next).toHaveLength(1);
+			expect(next[0]).toContain("current");
+		} finally {
+			await supervisor.shutdown();
+			vi.useRealTimers();
+		}
+	});
+
+	it("subscribes only on a modern connection, refreshes after notifications and cancels on retirement", async () => {
+		const legacy = new FakeClient("legacy");
+		let notify: McpSubscriptionHandler | undefined;
+		let signal: AbortSignal | undefined;
+		const listenSubscriptions = vi.fn<NonNullable<McpClientHandle["listenSubscriptions"]>>(
+			(_filter, receive, options) => {
+				notify = receive;
+				signal = options?.signal;
+				return new Promise<McpSubscriptionsListenResult>((_resolve, reject) => {
+					signal?.addEventListener("abort", () => reject(signal?.reason), { once: true });
+				});
+			},
+		);
+		const modern = Object.assign(new FakeClient("modern"), { listenSubscriptions });
+		vi.spyOn(modern, "initialize").mockResolvedValue({
+			protocolVersion: "2026-07-28",
+			serverInfo: { name: "modern", version: "1" },
+			capabilities: { tools: { listChanged: true } },
+		});
+		const listing = vi.spyOn(modern, "listTools");
+		const supervisor = createSupervisor(
+			new MutableConfigSource({ modern: http("modern"), legacy: stdio("legacy") }),
+			(name) => (name === "modern" ? modern : legacy),
+		);
+		try {
+			await supervisor.initialize();
+			expect(listenSubscriptions).toHaveBeenCalledOnce();
+			expect(listenSubscriptions.mock.calls[0]?.[0]).toEqual({ toolsListChanged: true });
+			await notify?.({ jsonrpc: "2.0", method: "notifications/tools/list_changed" });
+			listing.mockResolvedValueOnce({ tools: [] });
+			expect(await supervisor.reloadIfChanged()).toBe(true);
+			expect(supervisor.getServerBinding("modern")?.view.tools).toEqual([]);
+			expect(supervisor.getServerBinding("legacy")?.view.tools).toHaveLength(1);
+			await supervisor.disableServer("modern");
+			expect(signal?.aborted).toBe(true);
+			await notify?.({ jsonrpc: "2.0", method: "notifications/tools/list_changed" });
+			expect(await supervisor.reloadIfChanged()).toBe(false);
+			expect(listing).toHaveBeenCalledTimes(2);
+		} finally {
+			await supervisor.shutdown();
+		}
+	});
+
 	it("owns startup state while isolating server and discovery failures", async () => {
 		const source = new MutableConfigSource({
 			ready: stdio("ready"),
@@ -313,7 +461,7 @@ class FakeClient implements McpClientHandle {
 		};
 	}
 
-	async listTools() {
+	async listTools(): Promise<McpToolsListResult> {
 		if (this.toolListError) throw new Error("tool discovery failed");
 		return { tools: [{ name: `tool-${this.name}`, inputSchema: { type: "object" as const } }] };
 	}

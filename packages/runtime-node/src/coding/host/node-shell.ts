@@ -11,6 +11,7 @@ export interface ResolveNodeShellOptions {
 	readonly customShellPath?: string;
 	readonly settingsPath?: string;
 	readonly platform?: NodeJS.Platform;
+	readonly environment?: NodeJS.ProcessEnv;
 	readonly fileExists?: (path: string) => boolean;
 	readonly findExecutable?: (command: string, platform: NodeJS.Platform) => string | undefined;
 }
@@ -54,6 +55,9 @@ export function resolveNodeShell(options: ResolveNodeShellOptions = {}): NodeShe
 	if (platform === "win32") {
 		const pwsh = findExecutable("pwsh.exe", platform);
 		if (pwsh) return { executable: pwsh, args: ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"] };
+		const installedPwsh = findInstalledPowerShell7(options.environment ?? process.env, fileExists);
+		if (installedPwsh)
+			return { executable: installedPwsh, args: ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"] };
 		const powershell = findExecutable("powershell.exe", platform);
 		if (powershell) {
 			return {
@@ -67,6 +71,21 @@ export function resolveNodeShell(options: ResolveNodeShellOptions = {}): NodeShe
 	if (fileExists("/bin/bash")) return { executable: "/bin/bash", args: ["-c"] };
 	const bash = findExecutable("bash", platform);
 	return bash ? { executable: bash, args: ["-c"] } : { executable: "sh", args: ["-c"] };
+}
+
+function findInstalledPowerShell7(
+	environment: NodeJS.ProcessEnv,
+	fileExists: (path: string) => boolean,
+): string | undefined {
+	const candidates = [
+		...[environment.ProgramW6432, environment.ProgramFiles]
+			.filter((root): root is string => Boolean(root))
+			.map((root) => `${root.replace(/[\\/]+$/, "")}\\PowerShell\\7\\pwsh.exe`),
+		...(environment.LOCALAPPDATA
+			? [`${environment.LOCALAPPDATA.replace(/[\\/]+$/, "")}\\Programs\\PowerShell\\7\\pwsh.exe`]
+			: []),
+	];
+	return candidates.find((candidate) => fileExists(candidate));
 }
 
 export function createNodeShellEnvironment(

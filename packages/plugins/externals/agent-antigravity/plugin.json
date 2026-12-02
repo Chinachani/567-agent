@@ -1,0 +1,34 @@
+{
+	"id": "agent-antigravity",
+	"name": "%plugin.name%",
+	"version": "0.1.1",
+	"pluginApiVersion": "^2.10.0",
+	"entry": "dist/mf-manifest.json",
+	"moduleFederation": {
+		"remoteName": "agent_antigravity",
+		"expose": "./plugin"
+	},
+	"providers": {
+		"agentBridge": [
+			{
+				"id": "antigravity",
+				"adapter": "antigravity-acp-v1",
+				"label": "Antigravity",
+				"capabilities": [
+					"catalog",
+					"groups",
+					"resume",
+					"prompt",
+					"status"
+				]
+			}
+		]
+	},
+	"permissions": [
+		"agent.session.read",
+		"agent.session.write"
+	],
+	"description": "%plugin.description%",
+	"author": "567 Agent",
+	"defaultLocale": "zh"
+}

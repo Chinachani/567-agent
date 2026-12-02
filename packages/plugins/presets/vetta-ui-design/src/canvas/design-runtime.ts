@@ -11,6 +11,8 @@ import type { ElementQuery, SelectedElementPayload } from "./bridge-client";
 export type FrameActivity = "reading" | "modifying" | "creating" | "updated";
 
 export interface CanvasController {
+	/** 画布所在会话的 cwd；工具闸门用它区分「这个项目的画布开着」还是别的项目。 */
+	cwd: string;
 	session: DesignSession;
 	/** 当前打开设计的备注（vetd_notes / vetd_status 都从这里读写）。 */
 	notes: NotesStore;
@@ -46,6 +48,17 @@ export function setCanvasController(next: CanvasController | null): void {
 
 export function getCanvasController(): CanvasController | null {
 	return controller;
+}
+
+/** 宿主正在展示的会话（conversation-changed 的最后一份快照）；工具据此判断前台。 */
+let displayedConversation: { id: string; cwd: string } | null = null;
+
+export function setDisplayedConversation(conversation: { id: string; cwd: string } | null): void {
+	displayedConversation = conversation;
+}
+
+export function getDisplayedConversation(): { id: string; cwd: string } | null {
+	return displayedConversation;
 }
 
 /** Hand-off from tools (vetd_create) to the canvas: open this design when the matching cwd mounts/refreshes. */

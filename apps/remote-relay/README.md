@@ -4,11 +4,34 @@ Cloudflare Worker and Durable Object implementation for relaying the 567 Agent r
 
 ## Security model
 
-The desktop creates a random pairing identifier and a high-entropy pairing secret. The secret remains in the local pairing link fragment and is sent as a WebSocket subprotocol, rather than being placed in a URL query string. The Worker forwards it only to the owning Durable Object, which stores a SHA-256 hash and compares later connections against that hash. Neither the Worker nor the Durable Object logs secrets or frame payloads.
+The desktop creates a random pairing identifier and high-entropy credentials. The mobile bootstrap credential is in the pairing link fragment and is sent as a WebSocket subprotocol. The Worker forwards credentials only to the owning Durable Object, which stores SHA-256 hashes for authentication. Neither the Worker nor the Durable Object logs credentials or frame payloads.
 
-The first connection for a room must be the desktop. A room expires after 24 hours without active WebSockets. Re-pairing requires a new desktop connection and secret.
+The first connection for a room must be the desktop. An unfinished pairing expires after 24 hours of inactivity. A paired control room keeps the mobile resume credential hash so the same phone can reconnect after both clients go offline. Screen signaling uses a separate room with its own lifecycle.
 
-The production deployment uses `relay.flowerwine.dpdns.org`. The custom domain is configured in `wrangler.jsonc`; credentials and pairing identifiers are still generated locally by the desktop.
+## Deploy to your own Cloudflare account
+
+Install Git, [Bun](https://bun.sh/), and Node.js 22 or later. Use a Cloudflare account that supports Workers and Durable Objects. Run the commands one at a time. If you already have the source, start at `bun install` in the repository root.
+
+```bash
+git clone https://github.com/Chinachani/567-agent.git
+cd 567-agent
+bun install --frozen-lockfile
+bun x turbo run build --filter=@567agent/remote-control --filter=@567agent/remote-desktop
+bun run --cwd apps/remote-relay deploy:dry --name my-567-relay
+```
+
+Keep both Durable Object bindings and their migrations in `wrangler.jsonc`. After the dry run succeeds, sign in through Wrangler, verify the account, and deploy under a Worker name you choose. Replace `my-567-relay` if that example name is already in use in your account. Enable your `workers.dev` subdomain if Cloudflare prompts you to set one up.
+
+```bash
+cd apps/remote-relay
+bunx wrangler login
+bunx wrangler whoami
+bunx wrangler deploy --name my-567-relay
+```
+
+Open the HTTPS URL printed by Wrangler with `/health` appended. Expect `{"status":"ok","protocolVersion":1}`. In Desktop, open **Settings → Remote connection**. If you are switching from another relay, revoke the current pairing first. Enter the deployed HTTPS base URL and generate a QR code for your phone to scan.
+
+The **Host your own relay** section on that page also provides a prompt for an AI assistant. Sign in to Cloudflare in your own browser and review the target account and Worker before approving deployment. Keep account tokens and pairing credentials private.
 
 ## Routes
 

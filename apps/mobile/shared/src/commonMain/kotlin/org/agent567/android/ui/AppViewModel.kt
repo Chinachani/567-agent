@@ -57,14 +57,17 @@ import org.agent567.android.domain.chat.shouldClearPendingImagesOnSessionChange
 import org.agent567.android.domain.conversation.RemoteSessionModelCatalog
 import org.agent567.android.domain.conversation.RemotePromptFileAttachment
 import org.agent567.android.domain.conversation.RemoteDesktopSessionSummary
+import org.agent567.android.domain.conversation.RemoteDesktopHistoryMessage
 import org.agent567.android.domain.conversation.RemoteToolboxAbility
 import org.agent567.android.domain.conversation.RemoteConversationException
-import org.agent567.android.domain.conversation.RemoteTurnNotFoundException
+import org.agent567.android.domain.conversation.RemoteTurnUnresolvedException
 import org.agent567.android.domain.remote.connection.RemotePairingIdentityChanged
 import org.agent567.android.domain.error.ErrorMapper
 import org.agent567.android.domain.error.UiError
 import org.agent567.android.domain.error.UiErrorAction
-import org.agent567.android.domain.remote.createSecureRemoteResumeSecret
+import org.agent567.android.domain.remote.PairedDesktopCredentials
+import org.agent567.android.domain.remote.PairingInvite
+import org.agent567.android.domain.remote.parsePairingInvite
 import org.agent567.android.domain.device.DesktopDevice
 import org.agent567.android.domain.device.DeviceStatus
 import org.agent567.android.domain.device.SessionListItem
@@ -233,6 +236,7 @@ private const val NEW_SESSION_SEND_RESERVATION = "__new-session-send__"
 private const val REMOTE_GENERATED_IMAGE_CHUNK_BYTES = 48 * 1024
 private const val REMOTE_GENERATED_IMAGE_MAX_BYTES = 12 * 1024 * 1024
 private const val MAX_ASSISTANT_MESSAGE_CHARS = 1_000_000
+private const val RECOVERY_TRUNCATION_NOTICE = "\n\n[恢复内容较长，任务结束后将读取完整记录]"
 private const val MAX_TOOL_TRACE_FIELD_CHARS = 8 * 1024
 private const val MAX_TOOL_TRACE_EVENTS = 80
 private const val MAX_REQUEST_IMAGE_COUNT = 6
@@ -274,6 +278,7 @@ class AppViewModel(
     private var authJob: Job? = null
     private var workspaceJob: Job? = null
     private var pairingRestoreJob: Job? = null
+    private var pairingConnectJob: Job? = null
     private var serviceRouteJob: Job? = null
     private var serviceRouteRevision = 0L
     private var serviceRouteCatalogJob: Job? = null
@@ -614,7 +619,6 @@ class AppViewModel(
                     val pending = visibleSession?.pendingRemoteTurn
                     if (
                         pending != null &&
-                        !pending.confirmedNotReceived &&
                         pending.deviceId in newlyOnlineDeviceIds &&
                         (_state.value.route as? AppRoute.Chat)?.sessionId == visibleSessionId
                     ) {
@@ -1110,125 +1114,115 @@ class AppViewModel(
     }
 
     fun handlePairingInvite(target: String) {
-        if (org.agent567.android.domain.remote.parsePairingInvite(target) == null) {
+        val invite = parsePairingInvite(target)
+        if (invite == null) {
             _state.update {
-                it.copy(
-                    route = AppRoute.Welcome,
-                    remoteError =
-                        UiError(
-                            title = Str.invalidPairingInvite,
-                            message = Str.invalidPairingInviteHint,
-                            action = UiErrorAction.None,
-                        ),
-                )
+                it.copy(route = AppRoute.Welcome, remoteError = UiError(Str.invalidPairingInvite, Str.invalidPairingInviteHint))
             }
             return
         }
-        connectDesktop(target)
+        connectDesktop(target, invite)
     }
 
     fun connectDesktop(target: String) {
+        val value = target.trim()
+        if (value.startsWith("agent567://") || value.startsWith("vetta://")) handlePairingInvite(value)
+        else connectDesktop(value, invite = null)
+    }
+
+    private fun connectDesktop(target: String, invite: PairingInvite?) {
         val previousRestore = pairingRestoreJob
         if (_state.value.remoteConnecting && previousRestore == null) return
         pairingRestoreJob = null
         previousRestore?.cancel()
         val routeBeforeConnect = _state.value.route
         _state.update { it.copy(remoteConnecting = true, remoteError = null) }
-        viewModelScope.launch {
+        val connect = viewModelScope.launch(start = CoroutineStart.LAZY) {
             try {
                 previousRestore?.join()
-                val invite = org.agent567.android.domain.remote.parsePairingInvite(target)
-                val savedResume =
-                    invite?.let {
-                        container.preferences.remoteResumeSecret?.takeIf { secret ->
-                            container.preferences.remotePairingId == it.pairingId && secret.isNotBlank()
-                        }
+                val connected = if (invite == null) container.remoteConversationGateway.connect(target) else {
+                    val saved = container.preferences.pairedDesktop?.takeIf { it.invite.pairingId == invite.pairingId }
+                    val pending = container.preferences.pendingDesktopPairing?.takeIf { it.invite.pairingId == invite.pairingId }
+                    val existing = saved ?: pending
+                    val updated = existing?.refreshAddresses(invite)
+                    if (existing != null && updated == null) throw RemotePairingIdentityChanged()
+                    if (updated == null && invite.bootstrapSecret == null) {
+                        showRemoteConnectError(Str.remoteResumeInviteNeedsPairing)
+                        return@launch
                     }
-                val resume = invite?.let { savedResume ?: newRemoteResumeSecret() }
-                val candidateTargets =
-                    if (invite == null) {
-                        listOf(target)
-                    } else {
-                        buildList {
-                            if (!invite.lanBaseUrl.isNullOrBlank()) {
-                                val lanInvite = invite.copy(relayBaseUrl = invite.lanBaseUrl)
-                                if (savedResume != null) {
-                                    add(org.agent567.android.domain.remote.buildMobileResumeTarget(lanInvite, savedResume))
-                                }
-                                add(org.agent567.android.domain.remote.buildMobileBootstrapTarget(lanInvite, requireNotNull(resume)))
-                            }
-                            if (invite.relayBaseUrl.isNotBlank() && invite.relayBaseUrl != invite.lanBaseUrl) {
-                                val cloudInvite = invite.copy(lanCertificateFingerprint = null)
-                                if (savedResume != null) {
-                                    add(org.agent567.android.domain.remote.buildMobileResumeTarget(cloudInvite, savedResume))
-                                }
-                                add(org.agent567.android.domain.remote.buildMobileBootstrapTarget(cloudInvite, requireNotNull(resume)))
-                            }
-                        }
+                    val credentials = updated ?: PairedDesktopCredentials.enroll(invite).also {
+                        // The relay can bind this secret before the first hello acknowledgement arrives.
+                        container.preferences.pendingDesktopPairing = it
                     }
-                var failureHint = Str.remoteConnectFailedHint
-                val connected =
-                    try {
-                        container.remoteConversationGateway.connect(candidateTargets)
-                    } catch (error: Throwable) {
-                        if (error is CancellationException) throw error
-                        if (error is RemotePairingIdentityChanged) failureHint = Str.remotePairingChangedHint
-                        org.agent567.android.domain.remote.connection.PlatformRemoteLogger.warn(
-                            "remote pairing connection failed",
-                            mapOf(
-                                "errorType" to error::class.simpleName,
-                                "error" to safeRemoteConnectionError(error),
-                            ),
-                        )
-                        false
-                    }
-                if (connected) {
-                    container.preferences.welcomed = true
-                    _state.update { it.copy(mainAccessGranted = true) }
-                    if (invite != null && resume != null) {
-                        container.preferences.remotePairingId = invite.pairingId
-                        container.preferences.remoteResumeSecret = resume
-                        container.preferences.remoteRelayBaseUrl = invite.relayBaseUrl
-                        container.preferences.remoteLanBaseUrl = invite.lanBaseUrl
-                        container.preferences.remoteLanCertificateFingerprint = invite.lanCertificateFingerprint
-                    }
-                    val device = container.remoteConversationGateway.devices.value.firstOrNull()
-                    when {
-                        routeBeforeConnect is AppRoute.Chat -> Unit
-                        (routeBeforeConnect is AppRoute.Welcome ||
-                            routeBeforeConnect is AppRoute.Main && routeBeforeConnect.tab == MainTab.Discover) && device != null ->
-                            openDeviceDetail(device.id)
-                        routeBeforeConnect is AppRoute.Welcome -> navigate(AppRoute.Main(MainTab.Discover))
-                    }
+                    connectPairedDesktop(credentials, resumeFirst = updated != null)
+                }
+                if (!connected) {
+                    showRemoteConnectError(Str.remoteConnectFailedHint)
                     return@launch
                 }
-                _state.update {
-                    it.copy(
-                        remoteError =
-                            UiError(
-                                title = Str.remoteConnectFailed,
-                                message = failureHint,
-                                action = UiErrorAction.None,
-                            ),
-                    )
+                container.preferences.welcomed = true
+                _state.update { it.copy(mainAccessGranted = true) }
+                val device = container.remoteConversationGateway.devices.value.firstOrNull()
+                when {
+                    routeBeforeConnect is AppRoute.Chat -> Unit
+                    (routeBeforeConnect is AppRoute.Welcome ||
+                        routeBeforeConnect is AppRoute.Main && routeBeforeConnect.tab == MainTab.Discover) && device != null ->
+                        openDeviceDetail(device.id)
+                    routeBeforeConnect is AppRoute.Welcome -> navigate(AppRoute.Main(MainTab.Discover))
                 }
+            } catch (error: Throwable) {
+                if (error is CancellationException) throw error
+                showRemoteConnectError(if (error is RemotePairingIdentityChanged) Str.remotePairingChangedHint else Str.remoteConnectFailedHint)
+                org.agent567.android.domain.remote.connection.PlatformRemoteLogger.warn(
+                    "remote pairing connection failed",
+                    mapOf("errorType" to error::class.simpleName, "error" to safeRemoteConnectionError(error)),
+                )
             } finally {
-                _state.update { it.copy(remoteConnecting = false) }
+                if (pairingConnectJob === currentCoroutineContext()[Job]) {
+                    pairingConnectJob = null
+                    _state.update { it.copy(remoteConnecting = false) }
+                }
+            }
+        }
+        pairingConnectJob = connect
+        connect.start()
+    }
+
+    private fun showRemoteConnectError(message: String) {
+        _state.update { it.copy(remoteError = UiError(Str.remoteConnectFailed, message)) }
+    }
+
+    private suspend fun connectPairedDesktop(credentials: PairedDesktopCredentials, resumeFirst: Boolean): Boolean {
+        var authenticated = credentials
+        return container.remoteConversationGateway.connectPaired(credentials.targets(), credentials.mobileDeviceId, resumeFirst) { route ->
+            withContext(Dispatchers.Main.immediate) {
+                val preferences = container.preferences
+                val pairing = preferences.pairedDesktop
+                val pending = preferences.pendingDesktopPairing
+                val isPending = pending?.mobileDeviceId == credentials.mobileDeviceId
+                if (!isPending && pairing?.mobileDeviceId != credentials.mobileDeviceId) return@withContext
+                authenticated = authenticated.authenticated(route)
+                preferences.pairedDesktop = authenticated
+                if (isPending) preferences.pendingDesktopPairing = null
             }
         }
     }
 
-    private fun newRemoteResumeSecret(): String = createSecureRemoteResumeSecret()
-
     fun disconnectDesktop(deviceId: String) {
+        val restoring = pairingRestoreJob
+        val connecting = pairingConnectJob
+        pairingRestoreJob = null
+        pairingConnectJob = null
+        restoring?.cancel()
+        connecting?.cancel()
+        container.preferences.pendingDesktopPairing = null
+        container.preferences.pairedDesktop = null
+        _state.update { it.copy(remoteConnecting = false) }
         viewModelScope.launch {
+            restoring?.join()
+            connecting?.join()
             runCatching { container.remoteConversationGateway.disconnect(deviceId) }
             resultInboxCoordinator.removeDevice(deviceId)
-            container.preferences.remotePairingId = null
-            container.preferences.remoteResumeSecret = null
-            container.preferences.remoteRelayBaseUrl = null
-            container.preferences.remoteLanBaseUrl = null
-            container.preferences.remoteLanCertificateFingerprint = null
             navigateBackFromSecondary()
         }
     }
@@ -1238,35 +1232,7 @@ class AppViewModel(
                 it.status == org.agent567.android.domain.device.DeviceStatus.Online
             }
         ) return
-        val pairingId = container.preferences.remotePairingId ?: return
-        val resumeSecret = container.preferences.remoteResumeSecret ?: return
-        val relayUrl = container.preferences.remoteRelayBaseUrl ?: return
-        val lanUrl = container.preferences.remoteLanBaseUrl
-        val fingerprint = container.preferences.remoteLanCertificateFingerprint
-        val invite = org.agent567.android.domain.remote.PairingInvite(
-            relayBaseUrl = relayUrl,
-            pairingId = pairingId,
-            bootstrapSecret = "",
-            lanBaseUrl = lanUrl,
-            lanCertificateFingerprint = fingerprint,
-        )
-        val targets = buildList {
-            if (!lanUrl.isNullOrBlank() && !fingerprint.isNullOrBlank()) {
-                add(
-                    org.agent567.android.domain.remote.buildMobileResumeTarget(
-                        invite.copy(relayBaseUrl = lanUrl),
-                        resumeSecret,
-                    ),
-                )
-            }
-            if (relayUrl != lanUrl) add(
-                org.agent567.android.domain.remote.buildMobileResumeTarget(
-                    invite.copy(lanBaseUrl = null, lanCertificateFingerprint = null),
-                    resumeSecret,
-                ),
-            )
-        }
-        if (targets.isEmpty()) return
+        val credentials = container.preferences.pairedDesktop ?: container.preferences.pendingDesktopPairing ?: return
         _state.update { it.copy(remoteConnecting = true, remoteError = null) }
         val restore = viewModelScope.launch(start = CoroutineStart.LAZY) {
             try {
@@ -1274,7 +1240,7 @@ class AppViewModel(
                 for (attempt in 0..2) {
                     if (attempt > 0) delay(attempt * 2_000L)
                     connected = try {
-                        container.remoteConversationGateway.connect(targets)
+                        connectPairedDesktop(credentials, resumeFirst = true)
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (_: RemotePairingIdentityChanged) {
@@ -1657,7 +1623,7 @@ class AppViewModel(
                 val session = container.sessionStore.sessions.value.firstOrNull { it.id == sessionId }
                 if (session?.remoteSessionId != null && session.pendingRemoteTurn == null) {
                     loadDesktopSessionDetail(sessionId, session.remoteSessionId)
-                } else if (session?.remoteSessionId == null) {
+                } else if (session?.remoteSessionId == null && session?.pendingRemoteTurn == null) {
                     refreshDesktopSessionModels(sessionId)
                 }
             }
@@ -2017,7 +1983,12 @@ class AppViewModel(
         job.start()
     }
 
-    private fun loadDesktopSessionDetail(localSessionId: String, remoteSessionId: String, recoveredMessageId: String? = null) {
+    private fun loadDesktopSessionDetail(
+        localSessionId: String,
+        remoteSessionId: String,
+        recoveredMessageId: String? = null,
+        receiptTurnId: String? = null,
+    ) {
         if (
             recoveredMessageId == null &&
             (isSessionBusy(localSessionId) || container.sessionStore.sessions.value.firstOrNull { it.id == localSessionId }?.pendingRemoteTurn != null)
@@ -2026,12 +1997,8 @@ class AppViewModel(
         }
         desktopHistoryJob?.cancel()
         desktopHistoryJob = viewModelScope.launch {
-            if (
-                recoveredMessageId == null &&
-                (isSessionBusy(localSessionId) || container.sessionStore.getSession(localSessionId)?.pendingRemoteTurn != null)
-            ) {
-                return@launch
-            }
+            val pending = container.sessionStore.getSession(localSessionId)?.pendingRemoteTurn
+            if (pending?.turnId != receiptTurnId || (recoveredMessageId == null && isSessionBusy(localSessionId))) return@launch
             _state.update { it.copy(desktopHistoryLoading = true) }
             try {
                 val history = container.remoteConversationGateway.readDesktopSessionHistory(localSessionId, remoteSessionId)
@@ -2039,21 +2006,33 @@ class AppViewModel(
                 val cachedMessageList = container.sessionStore.getMessages(localSessionId)
                 val cachedMessages = cachedMessageList.associateBy { it.id }
                 val matchedCachedMessageIds = mutableSetOf<String>()
-                val recovered = cachedMessages[recoveredMessageId]
-                val recoveredPrefix = recovered?.content?.removeSuffix("\n\n[恢复内容较长，任务结束后将读取完整记录]")
-                val recoveredRemoteId = if (!recoveredPrefix.isNullOrBlank()) {
-                    history.singleOrNull { it.role == ChatRole.Assistant && it.text.startsWith(recoveredPrefix) }?.id
-                } else null
+                val recovered = cachedMessages[recoveredMessageId]?.takeUnless { it.awaitingDesktopHistory }
+                val recoveredPrefix = recovered?.content?.removeSuffix(RECOVERY_TRUNCATION_NOTICE)
+                val recoveredRemoteId = history.singleOrNull {
+                    !recoveredPrefix.isNullOrBlank() && it.role == ChatRole.Assistant && it.text.startsWith(recoveredPrefix)
+                }?.id
+                val receiptMessages = cachedMessageList.filter { it.awaitingDesktopHistory }
+                val receiptMatches = receiptMessages.mapNotNull { message ->
+                    findReceiptHistoryMessage(history, cachedMessageList, message, remoteSessionId)?.let { it to message }
+                }.groupBy({ it.first }, { it.second }).mapValues { it.value.singleOrNull() }
+                val matchedReceiptIds = receiptMatches.values.mapNotNull { it?.id }.toSet()
+                if (container.sessionStore.getSession(localSessionId)?.pendingRemoteTurn?.turnId != receiptTurnId) return@launch
+                if (receiptTurnId != null && recoveredMessageId !in matchedReceiptIds) {
+                    // A successful history read can omit an aborted, failed, or tool-only reply.
+                    clearPendingRemoteTurn(localSessionId, receiptTurnId)
+                    return@launch
+                }
                 // An identical question can be sent with different files. Only adopt unmatched
                 // local file metadata for a unique exact echo on both sides of the pairing.
                 val localUserTexts = cachedMessageList.filter { it.role == ChatRole.User }.groupingBy { it.content }.eachCount()
                 val remoteUserTexts = history.filter { it.role == ChatRole.User }.groupingBy { it.text }.eachCount()
                 val remoteMessages = history.map { item ->
                     val messageId = "desktop-${remoteSessionId}-${item.id}"
-                    val cached = cachedMessages[messageId]
+                    val receiptMessage = receiptMatches[item.id]
+                    val cached = receiptMessage ?: cachedMessages[messageId]
                         ?: recovered?.takeIf { item.id == recoveredRemoteId }
                         ?: cachedMessageList.asSequence()
-                            .filter { it.id !in matchedCachedMessageIds && it.role == item.role }
+                            .filter { !it.awaitingDesktopHistory && it.id !in matchedCachedMessageIds && it.role == item.role }
                             .filter {
                                 it.content == item.text ||
                                     (it.role == ChatRole.User && it.images.isNotEmpty() && item.text.contains("[图片附件]"))
@@ -2068,12 +2047,13 @@ class AppViewModel(
                         sessionId = localSessionId,
                         role = item.role,
                         content = item.text,
-                        status = item.status,
+                        status = receiptMessage?.status ?: item.status,
+                        errorMessage = receiptMessage?.errorMessage,
                         createdAtEpochMs = item.timestamp,
                         processingDurationMs = cached?.processingDurationMs,
                         // Tool traces and usage arrive live and are cached locally; the
                         // compact remote history endpoint only returns text and timestamps.
-                        sources = item.sources.orEmpty(),
+                        sources = item.sources.orEmpty().ifEmpty { receiptMessage?.sources.orEmpty() },
                         images = cached?.images.orEmpty(),
                         files = cached?.takeIf { it.id == messageId || (it.role == ChatRole.User && it.content == item.text &&
                             localUserTexts[item.text] == 1 && remoteUserTexts[item.text] == 1) }?.files.orEmpty(),
@@ -2092,7 +2072,8 @@ class AppViewModel(
                         userMessage.role != ChatRole.User ||
                         assistantMessage?.role != ChatRole.Assistant ||
                         assistantMessage.status !in setOf(MessageStatus.Error, MessageStatus.Aborted) ||
-                        userMessage.id in remoteMessageIds
+                        userMessage.id in remoteMessageIds ||
+                        assistantMessage.id in matchedReceiptIds
                     ) {
                         return@mapIndexedNotNull null
                     }
@@ -2118,19 +2099,59 @@ class AppViewModel(
                             kotlin.math.abs(remote.createdAtEpochMs - local.createdAtEpochMs) <= 60_000L
                     }
                 }
-                val messages = (remoteMessages + unsyncedFailedTurnMessages.flatten() + inFlightMessages)
+                val unmatchedReceiptMessages = receiptMessages.filter { it.id !in matchedReceiptIds }.flatMap { message ->
+                    val prompt = cachedMessageList.getOrNull(cachedMessageList.indexOf(message) - 1)
+                        ?.takeIf { it.role == ChatRole.User && it.id !in matchedCachedMessageIds }
+                    listOfNotNull(prompt, message)
+                }
+                val messages = (remoteMessages + unsyncedFailedTurnMessages.flatten() + inFlightMessages + unmatchedReceiptMessages)
                     .distinctBy { it.id }
                     .sortedBy { it.createdAtEpochMs }
                 container.sessionStore.replaceMessages(localSessionId, messages)
-                refreshDesktopSessionModels(localSessionId)
+                clearPendingRemoteTurn(localSessionId, receiptTurnId)
+                if (recoveredMessageId == null) refreshDesktopSessionModels(localSessionId)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (error: Throwable) {
-                if (error !is CancellationException) {
+                if (receiptTurnId != null && container.sessionStore.getSession(localSessionId)?.pendingRemoteTurn?.turnId == receiptTurnId) {
+                    updateVisibleSession(localSessionId) {
+                        it.copy(chatError = UiError(Str.remoteTurnHistoryUnavailable, error.message ?: Str.remoteTurnUnconfirmedMessage, UiErrorAction.ResumeRemoteTurn))
+                    }
+                } else if (recoveredMessageId == null) {
                     setSessionError(localSessionId, error, desktopOnly = true)
                 }
             } finally {
                 _state.update { it.copy(desktopHistoryLoading = false) }
             }
         }
+    }
+
+    private fun findReceiptHistoryMessage(
+        history: List<RemoteDesktopHistoryMessage>,
+        cached: List<LocalMessage>,
+        recovered: LocalMessage,
+        remoteSessionId: String,
+    ): String? {
+        history.singleOrNull { recovered.id == "desktop-${remoteSessionId}-${it.id}" }?.let { return it.id }
+        val prefix = recovered.content
+        val prompt = cached.getOrNull(cached.indexOf(recovered) - 1)?.takeIf { it.role == ChatRole.User }
+        if (prompt != null && prompt.content.isNotBlank() && cached.count { it.role == ChatRole.User && it.content == prompt.content } == 1) {
+            val promptIndex = history.indices.singleOrNull { index ->
+                val item = history[index]
+                item.role == ChatRole.User && item.text == prompt.content &&
+                    kotlin.math.abs(item.timestamp - prompt.createdAtEpochMs) <= 60_000L
+            }
+            if (promptIndex != null) {
+                val replies = history.asSequence().drop(promptIndex + 1).takeWhile { it.role != ChatRole.User }
+                    .filter { it.role == ChatRole.Assistant }.toList()
+                return replies.singleOrNull()?.id
+                    ?: replies.singleOrNull { prefix.isNotBlank() && it.text.startsWith(prefix) }?.id
+            }
+        }
+        return history.singleOrNull {
+            prefix.isNotBlank() && it.role == ChatRole.Assistant && it.text.startsWith(prefix) &&
+                it.timestamp >= recovered.createdAtEpochMs - 60_000L && cached.none { message -> message.id == "desktop-${remoteSessionId}-${it.id}" }
+        }?.id
     }
 
     fun openCloudChat(sessionId: String? = null) {
@@ -2294,6 +2315,8 @@ class AppViewModel(
                 ) ?: throw RemoteConversationException("无法读取电脑端模型列表")
                 session.remoteSessionId to catalog
             } else {
+                // A missing ID for an unresolved send cannot identify a new Desktop session.
+                if (session.pendingRemoteTurn != null) return@async null
                 val deviceId = session.remoteDeviceId
                     ?: throw RemoteConversationException("此会话没有关联电脑设备")
                 container.remoteConversationGateway.createDesktopSession(localSessionId, deviceId)
@@ -2301,11 +2324,13 @@ class AppViewModel(
             }
             val (remoteSessionId, catalog) = result
             val current = catalog.models.firstOrNull { it.id == catalog.currentModelId }
+            val latestSession = container.sessionStore.getSession(localSessionId) ?: return@async null
+            if (latestSession.remoteSessionId != session.remoteSessionId) return@async null
             container.sessionStore.updateSession(
-                session.copy(
+                latestSession.copy(
                     remoteSessionId = remoteSessionId,
-                    modelId = current?.id ?: session.modelId,
-                    modelName = current?.name ?: session.modelName,
+                    modelId = current?.id ?: latestSession.modelId,
+                    modelName = current?.name ?: latestSession.modelName,
                 ),
             )
             _state.update {
@@ -3303,9 +3328,9 @@ class AppViewModel(
         }
     }
 
-    fun sendMessage() = sendMessage(retryPreviousTurn = false, remoteTurnId = null)
+    fun sendMessage() = sendMessage(retryPreviousTurn = false)
 
-    private fun sendMessage(retryPreviousTurn: Boolean, remoteTurnId: String?) {
+    private fun sendMessage(retryPreviousTurn: Boolean) {
         val stateAtSend = _state.value
         if ((stateAtSend.route as? AppRoute.Chat)?.surface == ChatSurface.Cloud) {
             if (stateAtSend.active567Group == null) { setGroupWizardOpen(true); return }
@@ -3400,6 +3425,7 @@ class AppViewModel(
 
             val sid = sessionId
             var session = container.sessionStore.getSession(sid) ?: return@launch
+            if (session.pendingRemoteTurn != null) return@launch
             if (session.origin == ConversationOrigin.Desktop &&
                 (session.remoteSessionId == null || desktopSessionModelJobs.containsKey(sid))
             ) {
@@ -3476,9 +3502,7 @@ class AppViewModel(
                 }
             }
             val assistantId = newMessageId()
-            val pendingTurnId = if (session.origin == ConversationOrigin.Desktop) {
-                remoteTurnId ?: newRemoteTurnId()
-            } else null
+            val pendingTurnId = if (session.origin == ConversationOrigin.Desktop) newRemoteTurnId() else null
             val assistantMsg =
                 LocalMessage(
                     id = assistantId,
@@ -3499,8 +3523,6 @@ class AppViewModel(
                             remoteSessionId = session.remoteSessionId,
                             assistantMessageId = assistantId,
                             createdAtEpochMs = assistantMsg.createdAtEpochMs,
-                            retryPreviousTurn = retryPreviousTurn,
-                            confirmedNotReceived = false,
                         ),
                     ),
                 )
@@ -3540,6 +3562,7 @@ class AppViewModel(
                     var responseTruncated = false
                     var generationError: String? = null
                     var recoveryNeedsHistory = false
+                    var historyRequired = false
                     var remoteSessionSynced = session.remoteSessionId != null
                     var latestReplayState: AssistantReplayState? = null
                     val handledLocalImageToolIds = mutableSetOf<String>()
@@ -3575,6 +3598,7 @@ class AppViewModel(
                             contextPercent = contextPercent,
                             pendingQuestion = pendingQuestion,
                             replayState = persistedReplayState,
+                            awaitingDesktopHistory = historyRequired,
                         )
                     }
 
@@ -3621,17 +3645,23 @@ class AppViewModel(
                             .collect { event ->
                                 if (terminalPublished) return@collect
                                 if (session.origin == ConversationOrigin.Desktop && !remoteSessionSynced) {
-                                    if (syncResolvedRemoteSessionMetadata(sid, pendingTurnId, fetchTitle = false) != null) {
-                                        remoteSessionSynced = true
-                                    }
+                                    val recoveredRemoteId = (event as? ChatStreamEvent.Snapshot)?.remoteSessionId
+                                    remoteSessionSynced = syncResolvedRemoteSessionMetadata(sid, pendingTurnId, fetchTitle = false, recoveredRemoteId = recoveredRemoteId) != null
                                 }
                                 when (event) {
                                     is ChatStreamEvent.Snapshot -> {
+                                        historyRequired = event.historyRequired
+                                        recoveryNeedsHistory = event.truncated || historyRequired
+                                        if (historyRequired) {
+                                            if (assembledBuilder.endsWith(RECOVERY_TRUNCATION_NOTICE)) {
+                                                assembledBuilder.setLength(assembledBuilder.length - RECOVERY_TRUNCATION_NOTICE.length)
+                                            }
+                                            return@collect
+                                        }
                                         assistantSources = event.sources
-                                        recoveryNeedsHistory = event.truncated
                                         assembledBuilder.clear()
                                         assembledBuilder.append(event.text.take(MAX_ASSISTANT_MESSAGE_CHARS))
-                                        if (event.truncated) assembledBuilder.append("\n\n[恢复内容较长，任务结束后将读取完整记录]")
+                                        if (event.truncated) assembledBuilder.append(RECOVERY_TRUNCATION_NOTICE)
                                         hasPublishedDelta = assembledBuilder.isNotEmpty()
                                         toolEvents = event.tools.map { tool ->
                                             ToolTrace(tool.phase, tool.toolCallId, tool.toolName, tool.detail?.boundedForStorage(), tool.durationMs, tool.arguments?.boundedForStorage(), tool.result?.boundedForStorage(), tool.phaseLabel)
@@ -3896,8 +3926,8 @@ class AppViewModel(
                                             "error" -> {
                                                 generationError = event.detail ?: "桌面执行失败"
                                                 pendingQuestion = null
-                                                clearPendingRemoteTurn(sid, pendingTurnId)
                                                 flushAllImmediate(MessageStatus.Error)
+                                                if (!historyRequired) clearPendingRemoteTurn(sid, pendingTurnId)
                                                 taskNotifications.interrupted(sid)
                                                 setStreamStatus(sid, null)
                                                 updateVisibleDesktopSession(sid) {
@@ -3915,8 +3945,8 @@ class AppViewModel(
                                             "aborted" -> {
                                                 taskNotifications.interrupted(sid)
                                                 pendingQuestion = null
-                                                clearPendingRemoteTurn(sid, pendingTurnId)
                                                 flushAllImmediate(MessageStatus.Aborted)
+                                                if (!historyRequired) clearPendingRemoteTurn(sid, pendingTurnId)
                                                 updateVisibleSession(sid) { it.copy(pendingQuestion = null) }
                                                 setStreamStatus(sid, null)
                                             }
@@ -3932,8 +3962,8 @@ class AppViewModel(
                                     }
                                     ChatStreamEvent.Done -> {
                                         pendingQuestion = null
-                                        clearPendingRemoteTurn(sid, pendingTurnId)
                                         flushAllImmediate(MessageStatus.Complete)
+                                        if (!historyRequired) clearPendingRemoteTurn(sid, pendingTurnId)
                                         if (generationError != null) taskNotifications.interrupted(sid) else taskNotifications.finished(sid, assistantImages.isNotEmpty())
                                         updateVisibleSession(sid) { it.copy(pendingQuestion = null) }
                                         setStreamStatus(sid, null)
@@ -3988,6 +4018,7 @@ class AppViewModel(
                                         } else if (
                                             container.preferences.inputPredictionEnabled.value &&
                                             session.origin == ConversationOrigin.Desktop &&
+                                            !historyRequired &&
                                             assembledBuilder.isNotBlank()
                                         ) {
                                             val remoteSessionId = session.remoteSessionId
@@ -4040,8 +4071,8 @@ class AppViewModel(
                         // A provider may close the flow normally without a separate Done event.
                         if (!terminalPublished) {
                             pendingQuestion = null
-                            clearPendingRemoteTurn(sid, pendingTurnId)
                             flushAllImmediate(MessageStatus.Complete)
+                            if (!historyRequired) clearPendingRemoteTurn(sid, pendingTurnId)
                         }
                     }
                     try {
@@ -4061,7 +4092,7 @@ class AppViewModel(
                         val history = if (session.origin == ConversationOrigin.Cloud) mobileContext.referenceMessages(context) + builtHistory else builtHistory
                         collectAssistant(history)
                         if (session.origin == ConversationOrigin.Desktop) {
-                            syncResolvedRemoteSessionMetadata(sid, pendingTurnId = null, fetchTitle = true)
+                            syncResolvedRemoteSessionMetadata(sid, pendingTurnId = null, fetchTitle = !historyRequired)
                         }
                         if (session.origin == ConversationOrigin.Cloud && isFirstUserMessage && titlePrompt.isNotBlank() && titleModelId != null) {
                             viewModelScope.launch {
@@ -4076,7 +4107,8 @@ class AppViewModel(
                             // metadata request must not turn a durable completed reply into a failure.
                             if (terminalPublished) return@withContext
                             if (session.origin == ConversationOrigin.Desktop) {
-                                syncResolvedRemoteSessionMetadata(sid, pendingTurnId, fetchTitle = false)
+                                val recoveredRemoteId = (t as? RemoteTurnUnresolvedException)?.remoteSessionId
+                                syncResolvedRemoteSessionMetadata(sid, pendingTurnId, fetchTitle = false, recoveredRemoteId = recoveredRemoteId)
                             }
                             val networkLost = t.isChatNetworkLoss()
                             val stopped = t is CancellationException && !networkLost
@@ -4111,9 +4143,12 @@ class AppViewModel(
                             taskNotifications.stopped(sid)
                             streamStatuses.remove(sid)
                             updateVisibleSession(sid) { it.copy(isStreaming = false, streamingStatus = null) }
-                            if (recoveryNeedsHistory && _state.value.currentSessionId == sid) {
-                                val remoteId = session.remoteSessionId ?: container.conversationRouter.resolvedRemoteSessionId(sid)
-                                if (remoteId != null) loadDesktopSessionDetail(sid, remoteId, assistantId)
+                            if (terminalPublished && recoveryNeedsHistory && _state.value.currentSessionId == sid) {
+                                val remoteId = container.sessionStore.getSession(sid)?.remoteSessionId
+                                    ?: container.conversationRouter.resolvedRemoteSessionId(sid)
+                                if (remoteId != null) {
+                                    loadDesktopSessionDetail(sid, remoteId, assistantId, pendingTurnId.takeIf { historyRequired })
+                                }
                             }
                         }
                     }
@@ -4487,23 +4522,7 @@ class AppViewModel(
         if (isSessionBusy(sid) || sid in pendingSendReservations || sid in contextOperations || !retryPreparingSessions.add(sid)) return
         viewModelScope.launch {
             try {
-                executeRetryTurn(sid, retryRoute, assistantMessageId, resendUnconfirmed = false)
-            } finally {
-                retryPreparingSessions.remove(sid)
-            }
-        }
-    }
-
-    fun resendPendingRemoteTurn() {
-        val retryRoute = _state.value.route
-        val sid = _state.value.currentSessionId ?: return
-        remoteRecoveryJobs.remove(sid)?.cancel()
-        updateRunningSessions()
-        if (isSessionBusy(sid) || sid in pendingSendReservations || sid in contextOperations || !retryPreparingSessions.add(sid)) return
-        viewModelScope.launch {
-            try {
-                val assistantId = container.sessionStore.getSession(sid)?.pendingRemoteTurn?.assistantMessageId
-                executeRetryTurn(sid, retryRoute, assistantId, resendUnconfirmed = true)
+                executeRetryTurn(sid, retryRoute, assistantMessageId)
             } finally {
                 retryPreparingSessions.remove(sid)
             }
@@ -4514,9 +4533,12 @@ class AppViewModel(
         sid: String,
         retryRoute: AppRoute,
         assistantMessageId: String?,
-        resendUnconfirmed: Boolean,
     ) {
         if (isSessionBusy(sid)) return
+        if (container.sessionStore.getSession(sid)?.pendingRemoteTurn != null) {
+            resumePendingRemoteTurn(sid)
+            return
+        }
         val messages = container.sessionStore.getMessages(sid)
         val turn = prepareRetryTurn(messages, assistantMessageId) ?: return
         if (turn.files.isNotEmpty()) {
@@ -4550,13 +4572,6 @@ class AppViewModel(
         }
         if (_state.value.currentSessionId != sid || _state.value.route != retryRoute) return
         val session = container.sessionStore.getSession(sid) ?: return
-        val targetPending = session.pendingRemoteTurn?.takeIf {
-            assistantMessageId == null || it.assistantMessageId == assistantMessageId
-        }
-        val usePendingTurnIdentity = targetPending != null && (resendUnconfirmed || targetPending.confirmedNotReceived)
-        val retryPreviousTurn = if (usePendingTurnIdentity) targetPending.retryPreviousTurn else true
-        val retryRemoteTurnId = if (usePendingTurnIdentity) targetPending.turnId else null
-        if (_state.value.currentSessionId != sid || _state.value.route != retryRoute) return
         val boundary = messages.firstOrNull { it.id == session.context.throughMessageId }
         if (boundary != null && session.context.throughCreatedAtEpochMs == null) {
             container.sessionStore.updateSession(session.copy(context = session.context.copy(throughCreatedAtEpochMs = boundary.createdAtEpochMs)))
@@ -4578,7 +4593,7 @@ class AppViewModel(
             )
         }
         retryPreparingSessions.remove(sid)
-        sendMessage(retryPreviousTurn = retryPreviousTurn, remoteTurnId = retryRemoteTurnId)
+        sendMessage(retryPreviousTurn = true)
     }
 
     fun handleErrorAction(action: UiErrorAction) {
@@ -4589,11 +4604,7 @@ class AppViewModel(
             }
             UiErrorAction.ResumeRemoteTurn -> {
                 clearChatError()
-                _state.value.currentSessionId?.let { sid -> resumePendingRemoteTurn(sid, retryOnNotFound = true) }
-            }
-            UiErrorAction.ResendRemoteTurn -> {
-                clearChatError()
-                resendPendingRemoteTurn()
+                _state.value.currentSessionId?.let { sid -> resumePendingRemoteTurn(sid) }
             }
             UiErrorAction.OpenPlan -> {
                 clearChatError()
@@ -4707,48 +4718,18 @@ class AppViewModel(
         resumePendingRemoteTurn(sessionId)
     }
 
-    private fun resumePendingRemoteTurn(sessionId: String, retryOnNotFound: Boolean = false) {
+    private fun resumePendingRemoteTurn(sessionId: String) {
         if (isSessionBusy(sessionId)) return
         val cached = container.sessionStore.sessions.value.firstOrNull { it.id == sessionId }
         if (cached != null && (cached.origin != ConversationOrigin.Desktop || cached.pendingRemoteTurn == null)) return
-        if (cached?.pendingRemoteTurn?.confirmedNotReceived == true && !retryOnNotFound) {
-            updateVisibleSession(sessionId) {
-                it.copy(
-                    isStreaming = false,
-                    streamingStatus = null,
-                    chatError = UiError(
-                        Str.remoteTurnUnconfirmedTitle,
-                        Str.remoteTurnNotReceivedMessage,
-                        UiErrorAction.ResendRemoteTurn,
-                    ),
-                )
-            }
-            return
-        }
         desktopHistoryJob?.cancel()
         val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            var recoveryTurnId: String? = null
             try {
                 val session = container.sessionStore.getSession(sessionId) ?: return@launch
                 val pending = session.pendingRemoteTurn ?: return@launch
                 if (session.origin != ConversationOrigin.Desktop) return@launch
-                if (pending.confirmedNotReceived) {
-                    if (retryOnNotFound) {
-                        resendConfirmedUnreceivedPendingTurn(sessionId, pending.assistantMessageId)
-                    } else {
-                        updateVisibleSession(sessionId) {
-                            it.copy(
-                                isStreaming = false,
-                                streamingStatus = null,
-                                chatError = UiError(
-                                    Str.remoteTurnUnconfirmedTitle,
-                                    Str.remoteTurnNotReceivedMessage,
-                                    UiErrorAction.ResendRemoteTurn,
-                                ),
-                            )
-                        }
-                    }
-                    return@launch
-                }
+                recoveryTurnId = pending.turnId
                 updateVisibleSession(sessionId) { it.copy(isStreaming = true, streamingStatus = "reconnecting", chatError = null) }
                 var assistant = container.sessionStore.getMessages(sessionId)
                     .firstOrNull { it.id == pending.assistantMessageId }
@@ -4760,19 +4741,32 @@ class AppViewModel(
                         status = MessageStatus.Aborted,
                         createdAtEpochMs = pending.createdAtEpochMs,
                     )
-                val remoteSessionId = pending.remoteSessionId
-                    ?: session.remoteSessionId
-                    ?: container.conversationRouter.resolvedRemoteSessionId(sessionId)
-                    ?: throw RemoteTurnNotFoundException(Str.remoteTurnNotReceivedMessage)
+                var remoteSessionId = pending.remoteSessionId?.takeIf(String::isNotBlank)
+                    ?: session.remoteSessionId?.takeIf(String::isNotBlank)
+                    ?: container.conversationRouter.resolvedRemoteSessionId(sessionId)?.takeIf(String::isNotBlank)
                 var persistedStreaming = assistant.status == MessageStatus.Streaming
                 var recoveryNeedsHistory = false
+                var historyRequired = false
                 var terminalStatus: MessageStatus? = null
                 container.remoteConversationGateway
                     .recoverRemoteTurn(sessionId, pending.deviceId, remoteSessionId, pending.turnId)
                     .collect { event ->
                         when (event) {
                             is ChatStreamEvent.Snapshot -> {
-                                recoveryNeedsHistory = recoveryNeedsHistory || event.truncated
+                                if (remoteSessionId == null) {
+                                    remoteSessionId = event.remoteSessionId?.takeIf(String::isNotBlank)
+                                        ?: throw RemoteTurnUnresolvedException(accepted = true)
+                                    syncResolvedRemoteSessionMetadata(sessionId, pending.turnId, fetchTitle = false, recoveredRemoteId = remoteSessionId)
+                                }
+                                historyRequired = event.historyRequired
+                                recoveryNeedsHistory = recoveryNeedsHistory || event.truncated || historyRequired
+                                if (historyRequired) {
+                                    assistant = assistant.copy(
+                                        content = assistant.content.removeSuffix(RECOVERY_TRUNCATION_NOTICE),
+                                        awaitingDesktopHistory = true,
+                                    )
+                                    return@collect
+                                }
                                 val localQuestion = _state.value.pendingQuestion?.takeIf { it.sessionId == sessionId } ?: assistant.pendingQuestion
                                 val question = event.input
                                     ?.takeIf { event.state !in setOf("completed", "error", "aborted") && (sessionId to it.requestId) !in answeredQuestionRequests }
@@ -4782,7 +4776,7 @@ class AppViewModel(
                                     }
                                 val contentText = buildString {
                                     append(event.text.take(MAX_ASSISTANT_MESSAGE_CHARS))
-                                    if (event.truncated) append("\n\n[恢复内容较长，任务结束后将读取完整记录]")
+                                    if (event.truncated) append(RECOVERY_TRUNCATION_NOTICE)
                                 }
                                 assistant = assistant.copy(
                                     content = contentText,
@@ -4836,7 +4830,6 @@ class AppViewModel(
                                     updateVisibleSession(sessionId) { it.copy(isStreaming = true, streamingStatus = mapped) }
                                 }
                                 "error" -> {
-                                    clearPendingRemoteTurn(sessionId, pending.turnId)
                                     val failureDetail = event.detail ?: "桌面执行失败"
                                     assistant = assistant.copy(
                                         status = MessageStatus.Error,
@@ -4845,6 +4838,7 @@ class AppViewModel(
                                         processingDurationMs = elapsedSince(assistant.createdAtEpochMs),
                                     )
                                     container.sessionStore.upsertMessage(assistant)
+                                    if (!historyRequired) clearPendingRemoteTurn(sessionId, pending.turnId)
                                     terminalStatus = MessageStatus.Error
                                     updateVisibleSession(sessionId) {
                                         it.copy(
@@ -4860,13 +4854,13 @@ class AppViewModel(
                                     }
                                 }
                                 "aborted" -> {
-                                    clearPendingRemoteTurn(sessionId, pending.turnId)
                                     assistant = assistant.copy(
                                         status = MessageStatus.Aborted,
                                         pendingQuestion = null,
                                         processingDurationMs = elapsedSince(assistant.createdAtEpochMs),
                                     )
                                     container.sessionStore.upsertMessage(assistant)
+                                    if (!historyRequired) clearPendingRemoteTurn(sessionId, pending.turnId)
                                     terminalStatus = MessageStatus.Aborted
                                     updateVisibleSession(sessionId) {
                                         it.copy(isStreaming = false, streamingStatus = null, pendingQuestion = null)
@@ -4876,7 +4870,6 @@ class AppViewModel(
                                 else -> Unit
                             }
                             ChatStreamEvent.Done -> {
-                                clearPendingRemoteTurn(sessionId, pending.turnId)
                                 val finalStatus = if (terminalStatus == MessageStatus.Error) MessageStatus.Error else MessageStatus.Complete
                                 assistant = assistant.copy(
                                     status = finalStatus,
@@ -4884,6 +4877,7 @@ class AppViewModel(
                                     processingDurationMs = assistant.processingDurationMs ?: elapsedSince(assistant.createdAtEpochMs),
                                 )
                                 container.sessionStore.upsertMessage(assistant)
+                                if (!historyRequired) clearPendingRemoteTurn(sessionId, pending.turnId)
                                 terminalStatus = finalStatus
                                 if (finalStatus == MessageStatus.Complete) {
                                     taskNotifications.finished(sessionId, assistant.images.isNotEmpty())
@@ -4898,49 +4892,35 @@ class AppViewModel(
                     }
                 val currentPending = container.sessionStore.getSession(sessionId)?.pendingRemoteTurn
                 if (terminalStatus == null && currentPending?.turnId == pending.turnId) {
-                    clearPendingRemoteTurn(sessionId, pending.turnId)
                     assistant = assistant.copy(
                         status = MessageStatus.Complete,
                         pendingQuestion = null,
                         processingDurationMs = assistant.processingDurationMs ?: elapsedSince(assistant.createdAtEpochMs),
                     )
                     container.sessionStore.upsertMessage(assistant)
+                    if (!historyRequired) clearPendingRemoteTurn(sessionId, pending.turnId)
                     updateVisibleSession(sessionId) {
                         it.copy(isStreaming = false, streamingStatus = null, pendingQuestion = null, chatError = null)
                     }
                 }
-                syncResolvedRemoteSessionMetadata(sessionId, pendingTurnId = null, fetchTitle = true)
-                if (recoveryNeedsHistory && _state.value.currentSessionId == sessionId) {
-                    loadDesktopSessionDetail(sessionId, remoteSessionId, pending.assistantMessageId)
+                syncResolvedRemoteSessionMetadata(sessionId, pendingTurnId = null, fetchTitle = false, recoveredRemoteId = remoteSessionId)
+                val historySessionId = remoteSessionId
+                if (recoveryNeedsHistory && historySessionId != null && _state.value.currentSessionId == sessionId) {
+                    loadDesktopSessionDetail(sessionId, historySessionId, pending.assistantMessageId, pending.turnId.takeIf { historyRequired })
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: RemoteTurnNotFoundException) {
-                markPendingRemoteTurnNotReceived(sessionId)
-                if (retryOnNotFound) {
-                    val pendingAssistantId = container.sessionStore.getSession(sessionId)?.pendingRemoteTurn?.assistantMessageId
-                    resendConfirmedUnreceivedPendingTurn(sessionId, pendingAssistantId)
-                    return@launch
-                }
-                updateVisibleSession(sessionId) {
-                    it.copy(
-                        isStreaming = false,
-                        streamingStatus = null,
-                        chatError = UiError(
-                            Str.remoteTurnUnconfirmedTitle,
-                            Str.remoteTurnNotReceivedMessage,
-                            UiErrorAction.ResendRemoteTurn,
-                        ),
-                    )
-                }
             } catch (error: Throwable) {
-                val detail = error.message?.takeIf { message -> message.isNotBlank() } ?: Str.remoteTurnUnconfirmedMessage
+                if (error is RemoteTurnUnresolvedException && error.accepted && error.remoteSessionId != null && recoveryTurnId != null) {
+                    syncResolvedRemoteSessionMetadata(sessionId, recoveryTurnId, fetchTitle = false, recoveredRemoteId = error.remoteSessionId)
+                }
+                val uiError = if (error is RemoteTurnUnresolvedException) ErrorMapper.from(error) else UiError(
+                    Str.remoteTurnUnconfirmedTitle,
+                    error.message?.takeIf(String::isNotBlank) ?: Str.remoteTurnUnconfirmedMessage,
+                    UiErrorAction.ResumeRemoteTurn,
+                )
                 updateVisibleSession(sessionId) {
-                    it.copy(
-                        isStreaming = false,
-                        streamingStatus = null,
-                        chatError = UiError(Str.remoteTurnUnconfirmedTitle, detail, UiErrorAction.ResumeRemoteTurn),
-                    )
+                    it.copy(isStreaming = false, streamingStatus = null, chatError = uiError)
                 }
             } finally {
                 if (remoteRecoveryJobs[sessionId] === currentCoroutineContext()[Job]) {
@@ -4952,21 +4932,6 @@ class AppViewModel(
         remoteRecoveryJobs[sessionId] = job
         updateRunningSessions()
         job.start()
-    }
-
-    private suspend fun resendConfirmedUnreceivedPendingTurn(sessionId: String, assistantMessageId: String?) {
-        if (remoteRecoveryJobs[sessionId] === currentCoroutineContext()[Job]) {
-            remoteRecoveryJobs.remove(sessionId)
-            updateRunningSessions()
-        }
-        val retryRoute = _state.value.route
-        if (sessionId !in pendingSendReservations && sessionId !in contextOperations && retryPreparingSessions.add(sessionId)) {
-            try {
-                executeRetryTurn(sessionId, retryRoute, assistantMessageId, resendUnconfirmed = true)
-            } finally {
-                retryPreparingSessions.remove(sessionId)
-            }
-        }
     }
 
     private fun detachSessionMessages() {
@@ -5009,14 +4974,17 @@ class AppViewModel(
         localSessionId: String,
         pendingTurnId: String?,
         fetchTitle: Boolean,
+        recoveredRemoteId: String? = null,
     ): String? {
         val session = container.sessionStore.getSession(localSessionId) ?: return null
         if (session.origin != ConversationOrigin.Desktop) return null
-        val remoteId = session.remoteSessionId
+        if (pendingTurnId != null && session.pendingRemoteTurn?.turnId != pendingTurnId) return null
+        val remoteId = session.remoteSessionId?.takeIf(String::isNotBlank)
+            ?: recoveredRemoteId
             ?: container.conversationRouter.resolvedRemoteSessionId(localSessionId)
             ?: return null
         val pendingUpdated = session.pendingRemoteTurn?.let { current ->
-            if (pendingTurnId != null && current.turnId == pendingTurnId && current.remoteSessionId == null) {
+            if (pendingTurnId != null && current.turnId == pendingTurnId && current.remoteSessionId.isNullOrBlank()) {
                 current.copy(remoteSessionId = remoteId)
             } else current
         }
@@ -5039,24 +5007,6 @@ class AppViewModel(
             )
         }
         return remoteId
-    }
-
-    private suspend fun markPendingRemoteTurnNotReceived(sessionId: String) {
-        val session = container.sessionStore.getSession(sessionId) ?: return
-        val pending = session.pendingRemoteTurn ?: return
-        if (!pending.confirmedNotReceived) {
-            container.sessionStore.updateSession(session.copy(pendingRemoteTurn = pending.copy(confirmedNotReceived = true)))
-        }
-        val assistant = container.sessionStore.getMessages(sessionId).firstOrNull { it.id == pending.assistantMessageId }
-        if (assistant != null && assistant.status == MessageStatus.Streaming) {
-            container.sessionStore.upsertMessage(
-                assistant.copy(
-                    status = MessageStatus.Aborted,
-                    pendingQuestion = null,
-                    processingDurationMs = elapsedSince(assistant.createdAtEpochMs),
-                ),
-            )
-        }
     }
 
     private suspend fun clearPendingRemoteTurn(sessionId: String, turnId: String?) {

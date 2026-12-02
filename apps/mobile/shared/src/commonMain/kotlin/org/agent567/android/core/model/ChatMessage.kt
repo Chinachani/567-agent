@@ -94,7 +94,7 @@ sealed class ChatContentPart {
 sealed class ChatStreamEvent {
     data class Delta(val text: String, val sources: List<ChatSource> = emptyList()) : ChatStreamEvent()
 
-    /** A remote recovery snapshot replaces text; it must never execute tool calls. */
+    /** A remote recovery snapshot replaces text unless only the terminal receipt is available. */
     data class Snapshot(
         val text: String,
         val tools: List<Tool>,
@@ -103,6 +103,8 @@ sealed class ChatStreamEvent {
         val usage: State?,
         val truncated: Boolean = false,
         val sources: List<ChatSource> = emptyList(),
+        val historyRequired: Boolean = false,
+        val remoteSessionId: String? = null,
     ) : ChatStreamEvent()
 
     data class Tool(

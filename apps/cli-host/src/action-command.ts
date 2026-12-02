@@ -36,6 +36,7 @@ const actionCommandSchema = z.discriminatedUnion("type", [
 
 const searchOptionsSchema = z.object({
 	domain: z.string().optional(),
+	query: z.string().optional(),
 });
 
 type ActionCommand = z.infer<typeof actionCommandSchema>;
@@ -51,9 +52,9 @@ type ActionSubcommandDefinition = {
 const HELP_TEXT = `567 Agent action command line interface
 
 Usage:
-  567-agent action search [query] [--domain <domain>]
+  567-agent action search [query] [--query <query>] [--domain <domain>]
   567-agent action describe <action-id>
-  567-agent action run <action-id> [json-input]
+  567-agent action run <action-id> [json-input] [--data <json-input>]
   567-agent action -h
   567-agent action --help
 
@@ -78,10 +79,13 @@ Capability areas (high-level only; live catalog comes from search):
 Examples:
   567-agent action search ""
   567-agent action search "model"
+  567-agent action search --query "skill marketplace"
   567-agent action search "定时" --domain scheduler
   567-agent action describe models.query
   567-agent action run models.query '{"operation":"help"}'
   567-agent action run models.query '{"operation":"list"}'
+  567-agent action run marketplace.search '{"query":"teardown","type":"skill"}'
+  567-agent action run marketplace.search --data '{"query":"teardown","type":"skill"}'
 
 JSON input:
   In PowerShell and POSIX shells, wrap the JSON argument in single quotes.
@@ -178,6 +182,7 @@ function parseSearchCommand(args: string[]): ActionCommand {
 			allowPositionals: true,
 			options: {
 				domain: { type: "string" },
+				query: { type: "string" },
 			},
 			strict: true,
 		});
@@ -185,12 +190,15 @@ function parseSearchCommand(args: string[]): ActionCommand {
 		return argumentError(formatParseArgsError(error));
 	}
 
-	const [query, unexpected] = parsed.positionals;
+	const [positionalQuery, unexpected] = parsed.positionals;
 	if (unexpected !== undefined) {
 		return argumentError(`Unexpected argument: ${unexpected}`);
 	}
 	const options = searchOptionsSchema.parse(parsed.values);
-	return { type: "search", query, domain: options.domain };
+	if (positionalQuery !== undefined && options.query !== undefined) {
+		return argumentError("Specify the search query once, either as a positional argument or with --query");
+	}
+	return { type: "search", query: options.query ?? positionalQuery, domain: options.domain };
 }
 
 function parseDescribeCommand(args: string[]): ActionCommand {
@@ -202,8 +210,28 @@ function parseDescribeCommand(args: string[]): ActionCommand {
 function parseRunCommand(args: string[]): ActionCommand {
 	const actionId = args[0];
 	if (!actionId) return argumentError("Missing <action-id>");
-	if (args.length > 2) return argumentError(`Unexpected argument: ${args[2]}`);
-	const input = parseJsonInput(args[1]);
+	const inputArgs = args.slice(1);
+	let rawInput: string | undefined;
+	for (let index = 0; index < inputArgs.length; index += 1) {
+		const arg = inputArgs[index];
+		if (arg === "--data" || arg === "--input") {
+			if (rawInput !== undefined) return argumentError("Specify JSON input once");
+			const value = inputArgs[index + 1];
+			if (value === undefined) return argumentError(`${arg} requires a value`);
+			rawInput = value;
+			index += 1;
+			continue;
+		}
+		if (arg.startsWith("--data=") || arg.startsWith("--input=")) {
+			if (rawInput !== undefined) return argumentError("Specify JSON input once");
+			rawInput = arg.slice(arg.indexOf("=") + 1);
+			continue;
+		}
+		if (arg.startsWith("-")) return argumentError(`Unknown option: ${arg}`);
+		if (rawInput !== undefined) return argumentError(`Unexpected argument: ${arg}`);
+		rawInput = arg;
+	}
+	const input = parseJsonInput(rawInput);
 	if (isActionErrorCommand(input)) return input;
 	return { type: "run", actionId, input };
 }

@@ -1,6 +1,7 @@
 import { SshPromptDialog } from "../shared/components/SshPromptDialog";
 import { useEffect } from "react";
 import { useSetAtom } from "jotai";
+import { ExternalAgentApprovalOverlay } from "../domains/agent-bridge/ExternalAgentApprovalOverlay";
 import { FilePreviewDialog } from "../domains/file-preview/components/FilePreviewDialog";
 import { filePreviewAtom } from "../shared/store/file-preview-atoms";
 import { KnowledgeDropOverlay } from "../domains/knowledge-base/components/KnowledgeDropOverlay";
@@ -67,6 +68,7 @@ export function RootGlobalOverlays(): JSX.Element {
 			<ThemedFilePreviewDialog />
 			<ThemedUpdateRestartDialog />
 			<SshPromptDialog />
+			<ExternalAgentApprovalOverlay />
 			<ActionApprovalCenter />
 			<ThemedGenericActionApproval />
 			<DomainManageApprovals />

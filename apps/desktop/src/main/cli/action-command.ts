@@ -21,9 +21,9 @@ interface ActionCliResponse {
 const HELP_TEXT = `567 Agent action command line interface
 
 Usage:
-  567-Agent.exe action search [query] [--domain <domain>]
+  567-Agent.exe action search [query] [--query <query>] [--domain <domain>]
   567-Agent.exe action describe <action-id>
-  567-Agent.exe action run <action-id> [json-input]
+  567-Agent.exe action run <action-id> [json-input] [--data <json-input>]
   567-Agent.exe action -h
   567-Agent.exe action --help
 
@@ -56,8 +56,12 @@ Capability areas (high-level only; live catalog comes from search):
 Examples:
   567-Agent.exe action search ""
   567-Agent.exe action search "model"
+  567-Agent.exe action search --query "skill marketplace"
+  567-Agent.exe action search "定时" --domain scheduler
   567-Agent.exe action describe models.query
   567-Agent.exe action run models.query "{\\"operation\\":\\"help\\"}"
+  567-Agent.exe action run marketplace.search "{\\"query\\":\\"teardown\\",\\"type\\":\\"skill\\"}"
+  567-Agent.exe action run marketplace.search --data "{\\"query\\":\\"teardown\\",\\"type\\":\\"skill\\"}"
 
 JSON input:
   In PowerShell and POSIX shells, wrap the JSON argument in single quotes.
@@ -95,6 +99,19 @@ function parseSearchOptions(args: string[]): Extract<ActionCliCommand, { type: "
 	let domain: string | undefined;
 	for (let i = 0; i < args.length; i++) {
 		const arg = args[i];
+		if (arg === "--query") {
+			const value = args[++i];
+			if (!value) throw new ActionCliError("ARGUMENT_ERROR", 2, "--query requires a value");
+			if (query !== undefined) throw new ActionCliError("ARGUMENT_ERROR", 2, "Specify the search query once");
+			query = value;
+			continue;
+		}
+		if (arg.startsWith("--query=")) {
+			if (query !== undefined) throw new ActionCliError("ARGUMENT_ERROR", 2, "Specify the search query once");
+			query = arg.slice("--query=".length);
+			if (!query) throw new ActionCliError("ARGUMENT_ERROR", 2, "--query requires a value");
+			continue;
+		}
 		if (arg === "--domain") {
 			const value = args[++i];
 			if (!value) throw new ActionCliError("ARGUMENT_ERROR", 2, "--domain requires a value");
@@ -157,6 +174,32 @@ function parseJsonInput(raw: string | undefined): unknown {
 	throw new ActionCliError("ARGUMENT_ERROR", 2, "json-input must be valid JSON");
 }
 
+function parseRunInput(args: string[]): unknown {
+	let rawInput: string | undefined;
+	for (let index = 0; index < args.length; index += 1) {
+		const arg = args[index];
+		if (arg === "--data" || arg === "--input") {
+			if (rawInput !== undefined) throw new ActionCliError("ARGUMENT_ERROR", 2, "Specify JSON input once");
+			const value = args[index + 1];
+			if (value === undefined) throw new ActionCliError("ARGUMENT_ERROR", 2, `${arg} requires a value`);
+			rawInput = value;
+			index += 1;
+			continue;
+		}
+		if (arg.startsWith("--data=") || arg.startsWith("--input=")) {
+			if (rawInput !== undefined) throw new ActionCliError("ARGUMENT_ERROR", 2, "Specify JSON input once");
+			rawInput = arg.slice(arg.indexOf("=") + 1);
+			if (!rawInput)
+				throw new ActionCliError("ARGUMENT_ERROR", 2, `${arg.slice(0, arg.indexOf("="))} requires a value`);
+			continue;
+		}
+		if (arg.startsWith("-")) throw new ActionCliError("ARGUMENT_ERROR", 2, `Unknown option: ${arg}`);
+		if (rawInput !== undefined) throw new ActionCliError("ARGUMENT_ERROR", 2, `Unexpected argument: ${arg}`);
+		rawInput = arg;
+	}
+	return parseJsonInput(rawInput);
+}
+
 export function parseActionCliCommand(argv: string[]): ActionCliCommand | null {
 	const start = findCommandStart(argv);
 	if (start < 0) return null;
@@ -179,8 +222,7 @@ export function parseActionCliCommand(argv: string[]): ActionCliCommand | null {
 		if (subcommand === "run") {
 			const actionId = args[1];
 			if (!actionId) throw new ActionCliError("ARGUMENT_ERROR", 2, "Missing <action-id>");
-			if (args.length > 3) throw new ActionCliError("ARGUMENT_ERROR", 2, `Unexpected argument: ${args[3]}`);
-			return { type: "run", actionId, input: parseJsonInput(args[2]) };
+			return { type: "run", actionId, input: parseRunInput(args.slice(2)) };
 		}
 		return {
 			type: "error",

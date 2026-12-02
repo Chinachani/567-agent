@@ -162,6 +162,19 @@ describe("useAbilityData independent markets", () => {
 		expect(result.current.market[0]?.slug).toBe("x-api-mcp");
 	});
 
+	it("applies an in-flight marketplace check even if a local install finishes first", async () => {
+		const freshCloud = deferred<MarketAbility[]>();
+		const { result } = renderHook(() => useAbilityData());
+		await waitFor(() => expect(result.current.refreshing).toBe(false));
+		mocks.fetchMarket.mockReturnValueOnce(freshCloud.promise);
+		act(() => result.current.refresh());
+		await act(() => result.current.refreshLocalInstallState());
+		expect(result.current.refreshing).toBe(true);
+		await act(async () => freshCloud.resolve([{ slug: "updated-cloud-mcp", type: "mcp" } as MarketAbility]));
+		await waitFor(() => expect(result.current.refreshing).toBe(false));
+		expect(result.current.market.map((ability) => ability.slug)).toEqual(["updated-cloud-mcp", "x-api-mcp"]);
+	});
+
 	it("keeps multiple GitHub sources usable without cloud when one source fails", async () => {
 		mocks.cloud = false;
 		const healthy = catalog("fresh");

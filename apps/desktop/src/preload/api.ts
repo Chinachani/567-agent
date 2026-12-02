@@ -1,3 +1,4 @@
+import type { DesktopAgentBridgeApi } from "../shared/agent-bridge-ipc.js";
 import type { DesktopAppIconApi } from "./api-types/app-icon.js";
 import type { DesktopTerminalApi } from "./api-types/terminal.js";
 
@@ -98,6 +99,7 @@ export interface DesktopHostAccessApi {
 
 export interface DesktopApi {
 	terminal: DesktopTerminalApi;
+	agentBridge: DesktopAgentBridgeApi;
 	hostAccess: DesktopHostAccessApi;
 	abilities: DesktopAbilitiesApi;
 	agentTeams: DesktopAgentTeamsApi;

@@ -20,6 +20,7 @@ import type { RuntimeHostSessionDirectory } from "./runtime-host-session-directo
 import type { RuntimeHostSessionEventRelay } from "./runtime-host-session-event-relay.js";
 import { baseSessionEvent } from "./session-events.js";
 import type {
+	PositionedDialogueMessage,
 	RuntimeContextCompactionRequest,
 	RuntimeContextCompactionResult,
 	RuntimeContextCompactionState,
@@ -435,6 +436,23 @@ export class RuntimeHostSessionOperations {
 
 	getMessages(sessionId: string): Message[] {
 		return [...this.requireSession(sessionId).stateReader.readMessages()];
+	}
+
+	getDialogueMessagePage(sessionId: string, offset: number, limit: number): readonly PositionedDialogueMessage[] {
+		if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1) {
+			throw new RangeError("Invalid dialogue message range");
+		}
+		const reader = this.requireSession(sessionId).stateReader;
+		if (reader.readDialogueMessagePage) return reader.readDialogueMessagePage(offset, limit);
+		const page: PositionedDialogueMessage[] = [];
+		let visible = 0;
+		for (const [index, message] of reader.readMessages().entries()) {
+			if (message.role !== "user" && message.role !== "assistant") continue;
+			if (visible++ < offset) continue;
+			page.push({ index, message });
+			if (page.length === limit) break;
+		}
+		return page;
 	}
 
 	getFullHistory(sessionId: string): HistoryEntry[] {

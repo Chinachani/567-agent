@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { i18n, initI18n } from "@shared/i18n";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
+import type { RemotePairingState } from "../../../../preload/api-types/remote-pairing";
 
 vi.mock("qrcode", () => ({
 	default: { toString: async () => { throw new Error("svg generation failed"); } },
@@ -12,13 +13,14 @@ import { RemotePairingSettings } from "./RemotePairingSettings";
 
 afterEach(() => {
 	cleanup();
+	localStorage.removeItem("567.remote.relay_url");
 	vi.restoreAllMocks();
 });
 
 it("shows why remote input is unavailable and reports QR rendering errors", async () => {
 	initI18n();
 	await i18n.changeLanguage("en");
-	Object.defineProperty(window, "vetta", {
+	Object.defineProperty(window, "agent567", {
 		configurable: true,
 		value: {
 			remotePairing: {
@@ -46,7 +48,7 @@ it("Wayland input shows a pending system grant and recovers from cancellation wi
     initI18n(); await i18n.changeLanguage("en");
     let deny!: (error: Error) => void;
     const status = { status: "connected", autoShareScreen: true, inputEnabled: false, inputSupported: true, inputPointerMode: "relative", pairingId: "paired", relayBaseUrl: "https://example.invalid" };
-    Object.defineProperty(window, "vetta", { configurable: true, value: { remotePairing: {
+    Object.defineProperty(window, "agent567", { configurable: true, value: { remotePairing: {
         getState: async () => status,
         setInputEnabled: vi.fn(() => new Promise((_resolve, reject) => { deny = reject; })),
     } } });
@@ -58,4 +60,96 @@ it("Wayland input shows a pending system grant and recovers from cancellation wi
     await act(async () => deny(new Error("cancelled")));
     expect((input as HTMLButtonElement).disabled).toBe(false);
     expect(screen.getByRole("alert").textContent).toContain("Screen viewing remains available");
+});
+
+it.each([
+	{ language: "en", title: "Host your own relay", copyPrompt: "Copy AI prompt", copyCommands: "Copy preflight commands", copied: "Copied to clipboard.", failed: "Clipboard is unavailable" },
+	{ language: "zh", title: "自部署中继", copyPrompt: "复制 AI 提示词", copyCommands: "复制预检命令", copied: "已复制到剪贴板。", failed: "无法访问剪贴板" },
+])("shows localized relay guidance and copies only public instructions ($language)", async ({ language, title, copyPrompt, copyCommands, copied, failed }) => {
+	initI18n();
+	await i18n.changeLanguage(language);
+	const relayBaseUrl = "https://private-relay.example.invalid";
+	const create = vi.fn();
+	Object.defineProperty(window, "agent567", {
+		configurable: true,
+		value: { remotePairing: {
+			getState: async () => ({
+				status: "ready",
+				relayBaseUrl,
+				inviteUri: "agent567://pair#test-bootstrap-secret",
+				autoShareScreen: false,
+				inputEnabled: false,
+				inputSupported: false,
+			}),
+			create,
+		} },
+	});
+	const user = userEvent.setup();
+	const clipboardWrite = vi.spyOn(navigator.clipboard, "writeText");
+	render(<RemotePairingSettings />);
+	await screen.findByDisplayValue(relayBaseUrl);
+	const summary = screen.getByText(title, { selector: "summary" });
+	expect(summary.closest("details")?.open).toBe(false);
+	await user.click(summary);
+	await user.click(screen.getByRole("button", { name: copyCommands }));
+	await waitFor(() => expect(screen.getByRole("status").textContent).toBe(copied));
+	expect(await navigator.clipboard.readText()).toContain("deploy:dry --name my-567-relay");
+	await user.click(screen.getByRole("button", { name: copyPrompt }));
+	const prompt = await navigator.clipboard.readText();
+	expect(prompt).toContain("apps/remote-relay/README.md");
+	expect(prompt).toContain("/health");
+	expect(prompt).not.toContain(relayBaseUrl);
+	expect(prompt).not.toContain("test-bootstrap-secret");
+	expect(create).not.toHaveBeenCalled();
+	clipboardWrite.mockRejectedValueOnce(new Error("clipboard denied"));
+	await user.click(screen.getByRole("button", { name: copyPrompt }));
+	await waitFor(() => expect(screen.getByRole("status").textContent).toContain(failed));
+	expect(screen.getByText(prompt)).toBeTruthy();
+});
+
+it("keeps the edited relay URL while users revoke the old pairing and generate a new code", async () => {
+	initI18n();
+	await i18n.changeLanguage("en");
+	const idle = { status: "idle", autoShareScreen: false, inputEnabled: false, inputSupported: false } as const;
+	let pairing: RemotePairingState = {
+		...idle,
+		status: "connected",
+		pairingId: "old-pairing",
+		relayBaseUrl: "https://old-relay.example.invalid",
+	};
+	const customRelay = "https://new-relay.example.invalid";
+	const create = vi.fn(async (target: string) => {
+		pairing = pairing.pairingId
+			? { ...pairing, status: "error", errorCode: "relay_change_requires_revoke" }
+			: { ...idle, status: "ready", pairingId: "new-pairing", relayBaseUrl: target };
+		return pairing;
+	});
+	Object.defineProperty(window, "agent567", {
+		configurable: true,
+		value: {
+			remotePairing: {
+				getState: async () => pairing,
+				create,
+				revoke: async () => {
+					pairing = idle;
+					return pairing;
+				},
+			},
+		},
+	});
+	const user = userEvent.setup();
+	render(<RemotePairingSettings />);
+	const relayInput = await screen.findByDisplayValue(pairing.relayBaseUrl!);
+	await user.clear(relayInput);
+	await user.type(relayInput, customRelay);
+	await user.click(screen.getByRole("button", { name: "Refresh QR code" }));
+	expect((await screen.findByRole("alert")).textContent).toContain("Revoke the existing pairing");
+	expect(screen.getByDisplayValue(customRelay)).toBe(relayInput);
+	expect(localStorage.getItem("567.remote.relay_url")).toBeNull();
+	await user.click(screen.getByRole("button", { name: "Revoke pairing" }));
+	const generate = await screen.findByRole("button", { name: "Generate QR code" });
+	expect(screen.queryByRole("alert")).toBeNull();
+	await user.click(generate);
+	await waitFor(() => expect(localStorage.getItem("567.remote.relay_url")).toBe(customRelay));
+	expect(create).toHaveBeenLastCalledWith(customRelay);
 });

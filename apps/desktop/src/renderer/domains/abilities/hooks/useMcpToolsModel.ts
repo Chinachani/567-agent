@@ -1,5 +1,6 @@
 import type { McpAvailableTool } from "@preload/api-types/mcp";
 import { waitForCommittedPaint } from "@shared/lib/committed-paint";
+import { ipcErrorMessage } from "@shared/lib/ipc-error";
 import { useEffect, useState } from "react";
 import { redactSensitiveText } from "../../../../shared/sentry-privacy";
 
@@ -26,7 +27,8 @@ export function useMcpToolsModel(serverName: string, enabled: boolean, revision:
 					const tools = await window.agent567.mcp.listTools(serverName);
 					if (active) setState({ tools, phase: "ready" });
 				} catch (reason) {
-					const error = reason instanceof Error ? reason.message : typeof reason === "string" ? reason : undefined;
+					const error =
+						reason instanceof Error || typeof reason === "string" ? ipcErrorMessage(reason) : undefined;
 					if (active)
 						setState({ tools: [], phase: "error", error: error ? redactSensitiveText(error) : undefined });
 				}

@@ -1,4 +1,4 @@
-import { SELF } from "cloudflare:test";
+import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { encodeRemoteFrame, parseRemoteFrame, type RemoteFrame } from "@567agent/remote-control";
 import {
 	encodeRemoteDesktopSignal,
@@ -6,12 +6,52 @@ import {
 	REMOTE_DESKTOP_WEBSOCKET_PROTOCOL,
 } from "@567agent/remote-desktop/protocol";
 import { describe, expect, it } from "vitest";
-import { PAIRING_PROTOCOL_PREFIX, REMOTE_WEBSOCKET_PROTOCOL } from "../src/auth.js";
+import {
+	BOOTSTRAP_PROTOCOL_PREFIX,
+	PAIRING_PROTOCOL_PREFIX,
+	REMOTE_WEBSOCKET_PROTOCOL,
+	RESUME_PROTOCOL_PREFIX,
+} from "../src/auth.js";
+import type { RemotePairRoom } from "../src/remote-pair-room.js";
 
 const pairingId = "pairing_0123456789abcdefghijklmno";
 const pairingSecret = "secret_0123456789abcdefghijklmnopqrstuvwxyz";
 
 describe("remote relay Worker", () => {
+	it("preserves a bound resume credential when an idle room's alarm fires", async () => {
+		const roomId = "paired_room_idle_abcdefghijklmnop";
+		const bootstrap = "test_bootstrap_abcdefghijklmnopqrstuvwxyz";
+		const resume = "test_resume_abcdefghijklmnopqrstuvwxyz";
+		const desktop = await requireSocket(
+			await upgrade("desktop", pairingSecret, roomId, `${BOOTSTRAP_PROTOCOL_PREFIX}${bootstrap}`),
+		);
+		expect((await upgrade("mobile", bootstrap, roomId)).response.status).toBe(401);
+		const phone = await requireSocket(
+			await upgrade("mobile", bootstrap, roomId, `${RESUME_PROTOCOL_PREFIX}${resume}`),
+		);
+		const desktopAck = nextFrame(desktop);
+		const phoneAck = nextFrame(phone);
+		desktop.send(encodeRemoteFrame(hello("desktop", "desktop-id", "desktop-initial")));
+		phone.send(encodeRemoteFrame(hello("mobile", "phone-id", "phone-initial")));
+		await Promise.all([desktopAck, phoneAck]);
+		const closed = nextClose(desktop);
+		phone.close(1000, "test going offline");
+		await expect(closed).resolves.toMatchObject({ code: 1012 });
+		const rooms = (env as { REMOTE_PAIR_ROOM: DurableObjectNamespace<RemotePairRoom> }).REMOTE_PAIR_ROOM;
+		const stub = rooms.get(rooms.idFromName(roomId));
+		await runInDurableObject(stub, async (room, state) => {
+			expect(state.getWebSockets().filter((socket) => socket.readyState === WebSocket.OPEN)).toHaveLength(0);
+			await state.storage.put("expiresAt", Date.now() - 1);
+			await room.alarm();
+			expect(await state.storage.get("expiresAt")).toBeUndefined();
+		});
+		expect((await upgrade("mobile", bootstrap, roomId, `${RESUME_PROTOCOL_PREFIX}${resume}`)).response.status).toBe(
+			401,
+		);
+		const reconnected = await requireSocket(await upgrade("mobile", resume, roomId));
+		reconnected.close(1000, "test complete");
+	});
+
 	it("exposes a non-cacheable health endpoint", async () => {
 		const response = await SELF.fetch("https://relay.test/health");
 
@@ -161,11 +201,13 @@ function hello(role: "mobile" | "desktop", deviceId: string, connectionId: strin
 	};
 }
 
-async function upgrade(role: "mobile" | "desktop", secret: string, roomId = pairingId) {
+async function upgrade(role: "mobile" | "desktop", secret: string, roomId = pairingId, extraProtocol?: string) {
 	const response = await SELF.fetch(`https://relay.test/v1/relay/${roomId}/${role}`, {
 		headers: {
 			Upgrade: "websocket",
-			"Sec-WebSocket-Protocol": `${REMOTE_WEBSOCKET_PROTOCOL}, ${PAIRING_PROTOCOL_PREFIX}${secret}`,
+			"Sec-WebSocket-Protocol": [REMOTE_WEBSOCKET_PROTOCOL, `${PAIRING_PROTOCOL_PREFIX}${secret}`, extraProtocol]
+				.filter(Boolean)
+				.join(", "),
 		},
 	});
 	const socket = response.webSocket;

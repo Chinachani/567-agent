@@ -49,6 +49,30 @@ const initializeParams = {
 };
 
 describe("StdioMcpClient protocol-era behavior", () => {
+	it("forwards a legacy tools/list_changed notification without a subscription ID", async () => {
+		const changed = vi.fn();
+		const client = new StdioMcpClient({ name: "fake", config: { command: "fake" }, onToolListChanged: changed });
+		const initialized = client.initialize({
+			protocolVersion: "2025-11-25",
+			clientInfo: { name: "test", version: "1" },
+		});
+		const process = currentProcess();
+		const initialize = await waitForRequest(process, "initialize");
+		process.emit("message", {
+			jsonrpc: "2.0",
+			id: initialize.id,
+			result: {
+				protocolVersion: "2025-11-25",
+				serverInfo: { name: "fake", version: "1" },
+				capabilities: { tools: { listChanged: true } },
+			},
+		});
+		await initialized;
+		process.emit("message", { jsonrpc: "2.0", method: "notifications/resources/list_changed" });
+		process.emit("message", { jsonrpc: "2.0", method: "notifications/tools/list_changed" });
+		expect(changed).toHaveBeenCalledOnce();
+		await client.close();
+	});
 	it("falls back from Modern discovery in auto mode and dispatches Legacy server requests", async () => {
 		const sampling = vi.fn(async () => ({
 			role: "assistant" as const,

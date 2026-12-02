@@ -171,3 +171,23 @@ describe("列出远端正在监听的端口（回环 SSH）", () => {
 		},
 	);
 });
+
+baseIt.skipIf(process.platform === "win32")(
+	"opens owned bidirectional stdio with literal arguments and separated stderr",
+	async () => {
+		const connection = createLoopbackSshConnection();
+		const dir = createRemoteDirectory();
+		const output: Buffer[] = [];
+		const argument = "abc ' $HOME $(exit 1)";
+		const channel = await connection.openManagedChannel(
+			"/bin/sh",
+			["-c", "IFS= read -r line; printf '%s\\n%s\\n' \"$1\" \"$line\"; printf 'diagnostic' >&2", "bridge", argument],
+			remoteJoin(dir),
+			(chunk) => output.push(Buffer.from(chunk)),
+		);
+		channel.write(Buffer.from("请求\n"));
+		channel.end();
+		await expect(channel.exited).resolves.toMatchObject({ exitCode: 0, stderr: "diagnostic" });
+		expect(Buffer.concat(output).toString()).toBe(`${argument}\n请求\n`);
+	},
+);

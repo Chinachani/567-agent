@@ -5,6 +5,7 @@ export interface RemotePairingState {
 	relayBaseUrl?: string;
 	pairingId?: string;
 	inviteUri?: string;
+	inviteResumeOnly?: boolean;
 	autoShareScreen: boolean;
 	inputEnabled: boolean;
 	inputPermissionEnabled?: boolean;

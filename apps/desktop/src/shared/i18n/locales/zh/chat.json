@@ -761,6 +761,8 @@
 			"searchPlaceholder": "搜索提问",
 			"noResults": "没有匹配的提问",
 			"jumpTo": "跳转到：{{preview}}",
+			"dayDetails": "{{timeRange}} · {{count}} 条提问",
+			"viewDay": "查看 {{date}} 的 {{count}} 条提问",
 			"emptyUser": "（没有文字）"
 		},
 		"tokenUsage": {

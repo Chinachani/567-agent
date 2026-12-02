@@ -6,7 +6,7 @@ import { applyStoredEventToConversationDocument, type ConversationDocument } fro
 import { projectConversationDocumentHistory } from "../conversation/history-projection.js";
 import type { StoredConversation, StoredSessionEvent } from "../kernel/contracts.js";
 import type { ContextCompactionEligibility } from "../session-context-state.js";
-import type { RuntimeSessionState } from "./session-ports.js";
+import type { PositionedDialogueMessage, RuntimeSessionState } from "./session-ports.js";
 
 export interface RuntimeSessionIdentity {
 	/** 持久化 Session 所属的平级主 Agent；revision/Instance 仍由运行时代际管理。 */
@@ -41,22 +41,15 @@ export interface RuntimeStateSource {
  */
 export class RuntimeSessionProjection {
 	private sessionId: string;
-	private readonly messages: Message[];
+	private messages: Message[];
+	private dialogue: PositionedDialogueMessage[];
 	private document: ConversationDocument;
 
 	constructor(conversation: StoredConversation, document: ConversationDocument) {
-		if (conversation.sessionId !== document.identity.sessionId) {
-			throw new Error(
-				`Conversation ${conversation.sessionId} does not match document ${document.identity.sessionId}`,
-			);
-		}
-		if (conversation.version !== document.journalVersion) {
-			throw new Error(
-				`Conversation version ${conversation.version} does not match document journal ${document.journalVersion}`,
-			);
-		}
+		assertMatchingConversation(conversation, document);
 		this.sessionId = conversation.sessionId;
 		this.messages = [...selectConversationDocumentMessages(document)];
+		this.dialogue = collectDialogue(this.messages);
 		this.document = document;
 	}
 
@@ -64,10 +57,15 @@ export class RuntimeSessionProjection {
 		if (event.sessionId !== this.sessionId) {
 			throw new Error(`Projection ${this.sessionId} cannot apply event for ${event.sessionId}`);
 		}
+		const document = applyStoredEventToConversationDocument(this.document, event, this.document.journalVersion + 1);
 		if (event.type === "message.appended") {
+			const { message } = event;
+			if (message.role === "user" || message.role === "assistant") {
+				this.dialogue.push({ index: this.messages.length, message });
+			}
 			this.messages.push(event.message);
 		}
-		this.document = applyStoredEventToConversationDocument(this.document, event, this.document.journalVersion + 1);
+		this.document = document;
 	}
 
 	replaceDocument(document: ConversationDocument): void {
@@ -79,19 +77,29 @@ export class RuntimeSessionProjection {
 				`Document journal ${document.journalVersion} is behind projection ${this.document.journalVersion}`,
 			);
 		}
-		this.document = document;
-		this.messages.splice(0, this.messages.length, ...selectConversationDocumentMessages(document));
+		this.replaceSnapshot(document);
 	}
 
 	replaceConversation(conversation: StoredConversation, document: ConversationDocument): void {
 		assertMatchingConversation(conversation, document);
-		this.sessionId = conversation.sessionId;
+		this.replaceSnapshot(document);
+	}
+
+	private replaceSnapshot(document: ConversationDocument): void {
+		const messages = [...selectConversationDocumentMessages(document)];
+		const dialogue = collectDialogue(messages);
+		this.sessionId = document.identity.sessionId;
 		this.document = document;
-		this.messages.splice(0, this.messages.length, ...selectConversationDocumentMessages(document));
+		this.messages = messages;
+		this.dialogue = dialogue;
 	}
 
 	readMessages(): readonly Message[] {
 		return [...this.messages];
+	}
+
+	readDialogueMessagePage(offset: number, limit: number): readonly PositionedDialogueMessage[] {
+		return this.dialogue.slice(offset, offset + limit);
 	}
 
 	readMessageCount(): number {
@@ -105,6 +113,14 @@ export class RuntimeSessionProjection {
 	readDocument(): ConversationDocument {
 		return this.document;
 	}
+}
+
+function collectDialogue(messages: readonly Message[]): PositionedDialogueMessage[] {
+	const dialogue: PositionedDialogueMessage[] = [];
+	for (const [index, message] of messages.entries()) {
+		if (message.role === "user" || message.role === "assistant") dialogue.push({ index, message });
+	}
+	return dialogue;
 }
 
 function assertMatchingConversation(conversation: StoredConversation, document: ConversationDocument): void {

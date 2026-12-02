@@ -1,0 +1,34 @@
+{
+	"id": "agent-dsh",
+	"name": "%plugin.name%",
+	"version": "0.1.1",
+	"pluginApiVersion": "^2.10.0",
+	"entry": "dist/mf-manifest.json",
+	"moduleFederation": {
+		"remoteName": "agent_dsh",
+		"expose": "./plugin"
+	},
+	"providers": {
+		"agentBridge": [
+			{
+				"id": "dsh",
+				"adapter": "dsh-sdk-jsonrpc-v1",
+				"label": "DeepSeek Harness",
+				"capabilities": [
+					"catalog",
+					"groups",
+					"resume",
+					"prompt",
+					"status"
+				]
+			}
+		]
+	},
+	"permissions": [
+		"agent.session.read",
+		"agent.session.write"
+	],
+	"description": "%plugin.description%",
+	"author": "567 Agent",
+	"defaultLocale": "zh"
+}

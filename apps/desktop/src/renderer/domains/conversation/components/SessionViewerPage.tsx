@@ -163,6 +163,7 @@ export function SessionViewerPage(): JSX.Element {
 					workspace={workspace}
 					isStreaming={false}
 					sessionId={model.path || null}
+					searchFocusRuntimeId={null}
 					initialTargetKey={model.initialTargetKey}
 					onInitialTargetHandled={model.onInitialTargetHandled}
 				/>

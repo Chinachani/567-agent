@@ -74,6 +74,7 @@ Schema 只描述 `plugin.json` 数据本身；Plugin API 版本是否兼容、�
 | `defaultLocale` | ❌ | string | i18n 缺译回退 locale，默认 `"zh"`。见 [i18n](#i18n)。 |
 | `guidingWords` | ❌ | string[] | 新会话引导词，见 [下文](#guidingwords引导词)。条目可用 `%key%`。 |
 | `agent` | ❌ | object | Agent 侧贡献（prompt / skill / **MCP** / toolPolicy），见 [Agent 清单](#agent-agent-侧贡献)。 |
+| `providers.agentBridge` | ❌ | object[] | 在「设置 → 扩展 → 跨端调控」注册宿主已实现的外部客户端适配器，见 [跨端调控](#跨端调控)。 |
 | `contributionMode` | ❌ | object | 贡献硬隔离，见 [contributionMode](#contributionmode)。 |
 | `agent_mode` | ❌ | string \| string[] | **已废弃**（ADR-0071）：无任何运行时语义，容忍存在但被忽略，见 [agent_mode](#agent_mode已废弃)。 |
 
@@ -99,6 +100,10 @@ Schema 只描述 `plugin.json` 数据本身；Plugin API 版本是否兼容、�
 - `listPlugins()` 会给出 **`rootPath`**：活动版本包在磁盘上的绝对根（用户插件 = 上表版本目录；系统插件 = `system-plugins/<id>`）。脚本、MCP 相对路径均相对此根解析。
 
 系统插件不进 `~/.567agent/plugins`，见 [system-plugins.md](./system-plugins.md)。
+
+## 跨端调控
+
+`providers.agentBridge` 需要 567 Agent Plugin API `^2.10.0`。每项声明客户端 `id`、宿主支持的 `adapter`、显示名称 `label` 和 `capabilities`。例如 `dsh` 使用 `dsh-sdk-jsonrpc-v1`。宿主按客户端验证适配器和能力，依据当前用户权限及所选项目处理会话，发送还需满足跨端调控的设置与确认流程。完整示例见 [DeepSeek Harness 插件清单](../../packages/plugins/externals/agent-dsh/plugin.json)。
 
 ## commands
 

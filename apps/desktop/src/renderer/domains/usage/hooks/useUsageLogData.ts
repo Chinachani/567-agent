@@ -12,6 +12,7 @@ import type {
 	UsageTimeBucket,
 	UsageTimeRange,
 } from "../types";
+import { getCacheHitParts } from "../usage-cache-rate";
 
 const RANGE_DAYS: Record<Exclude<UsageTimeRange, "today">, number | null> = {
 	"24h": 1,
@@ -230,22 +231,17 @@ export function useUsageLogData() {
 		let firstTextSum = 0;
 		let firstTextCount = 0;
 
-		// 缓存命中率统计：分母仅有 cacheRead 报告的行 input + cacheRead + cacheWrite
 		let cacheReadSum = 0;
 		let cacheDenominator = 0;
-		let cacheReportedCount = 0;
 
 		for (const r of filteredRecords) {
 			const tokens = tokensIn(r);
 			totalTokens += tokens;
 
-			if (typeof r.cacheRead === "number" && !Number.isNaN(r.cacheRead)) {
-				cacheReportedCount++;
-				cacheReadSum += r.cacheRead;
-				const rowInput = r.input ?? 0;
-				const rowCacheRead = r.cacheRead ?? 0;
-				const rowCacheWrite = r.cacheWrite ?? 0;
-				cacheDenominator += rowInput + rowCacheRead + rowCacheWrite;
+			const cache = getCacheHitParts(r);
+			if (cache) {
+				cacheReadSum += cache.read;
+				cacheDenominator += cache.prompt;
 			}
 
 			if (r.status === "success") successCalls++;
@@ -263,7 +259,7 @@ export function useUsageLogData() {
 		}
 
 		const totalCalls = filteredRecords.length;
-		const cacheHitRate = cacheReportedCount > 0 && cacheDenominator > 0 ? cacheReadSum / cacheDenominator : null;
+		const cacheHitRate = cacheDenominator > 0 ? cacheReadSum / cacheDenominator : null;
 		const successRate = totalCalls > 0 ? successCalls / totalCalls : 0;
 		const averageDurationMs = durationCount > 0 ? durationSum / durationCount : null;
 		const averageFirstTextMs = firstTextCount > 0 ? firstTextSum / firstTextCount : null;

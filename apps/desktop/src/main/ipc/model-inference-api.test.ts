@@ -26,7 +26,10 @@ vi.mock("../browser/browser-targets.js", () => ({
 	getBrowserTargets: state.browserTargets,
 	prepareBrowserTarget: state.prepareBrowser,
 }));
-vi.mock("../models/model-settings-host.js", () => ({ getDesktopModelSettingsService: () => state.service }));
+vi.mock("../models/model-settings-host.js", () => ({
+	getDesktopModelSettingsService: () => state.service,
+	startModelsConfigWatcher: () => () => {},
+}));
 vi.mock("../agent-settings/settings-document-store.js", () => ({
 	readAgentSettingsDocument: () => ({}),
 	updateAgentSettingsDocument: () => {},

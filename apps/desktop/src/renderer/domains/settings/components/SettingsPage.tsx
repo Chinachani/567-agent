@@ -31,6 +31,10 @@ const SETTINGS_CONTENT: Record<Exclude<SettingsTab, "mcp">, LazyExoticComponent<
 	remote: lazy(SETTINGS_TAB_LOADERS.remote),
 };
 
+const AgentBridgePage = lazy(async () => ({
+	default: (await import("@domains/agent-bridge/AgentBridgePage")).AgentBridgePage,
+}));
+
 export function SettingsPage(): JSX.Element {
 	const model = useSettingsPageModel();
 	const { t } = useTranslation("settings");
@@ -39,11 +43,16 @@ export function SettingsPage(): JSX.Element {
 
 	const activeTab = model.activeTab === "mcp" ? "general" : model.activeTab;
 	const embedded = model.embeddedView;
+	const embeddedAgentBridge = model.embeddedAgentBridge;
 	const isBrowserConsole = embedded?.pluginId === "browser" && embedded?.viewId === "console";
 
 	// 内嵌的插件视图是整页 surface：给它完整宽高，不套设置页的居中窄栏。
 	// 找不到该视图时退回通用设置，避免留下不可用的插件入口。
-	const content = embedded ? (
+	const content = embeddedAgentBridge ? (
+		<Suspense fallback={null}>
+			<AgentBridgePage onFindConnectors={model.onFindAgentConnectors} />
+		</Suspense>
+	) : embedded ? (
 		isBrowserConsole ? (
 			<div className="mx-auto w-full min-w-0 max-w-[800px] px-5 pt-6 pb-8 sm:px-8">
 				<WorkspacePageHeader
@@ -85,7 +94,7 @@ export function SettingsPage(): JSX.Element {
 		<SettingsPageView
 			content={content}
 			contentSurfaceRootClassName={contentSurface?.rootClassName}
-			fillContent={Boolean(embedded) && !isBrowserConsole}
+			fillContent={embeddedAgentBridge || (Boolean(embedded) && !isBrowserConsole)}
 			model={model}
 		/>
 	);

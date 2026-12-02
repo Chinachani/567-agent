@@ -177,6 +177,7 @@ export class PluginDevLinkService {
 			moduleFederation: manifest.moduleFederation,
 			agent: manifest.agent,
 			cliProviders: manifest.providers?.cli ?? [],
+			agentBridgeProviders: manifest.providers?.agentBridge ?? [],
 			serviceProviders: manifest.providers?.services ?? [],
 			styleUrls: link.entryUrl
 				? []
@@ -233,6 +234,7 @@ export class PluginDevLinkService {
 			moduleFederation: manifest.moduleFederation,
 			agent: manifest.agent,
 			cliProviders: manifest.providers?.cli ?? [],
+			agentBridgeProviders: manifest.providers?.agentBridge ?? [],
 			serviceProviders: manifest.providers?.services ?? [],
 			styleUrls: (manifest.styles ?? []).map((style) => toDevPluginUrl(manifest.id, style, now)),
 			permissions,

@@ -16,7 +16,10 @@ const fixture = vi.hoisted(() => ({
 vi.mock("@567agent/action-rpc", () => ({ getAgent567HomePath: () => fixture.home }));
 vi.mock("../logger.js", () => ({ getAppLogger: () => ({ info() {}, warn() {}, error() {} }) }));
 vi.mock("../agent-runtime/host-services.js", () => ({ refreshSharedModelRouting() {} }));
-vi.mock("../models/presets/sync.js", () => ({ listPresetProviders: async () => ({ providers: [] }) }));
+vi.mock("../models/api567-model-metadata.js", async (importOriginal) => ({
+	...(await importOriginal<typeof import("../models/api567-model-metadata.js")>()),
+	loadApi567ModelCatalog: async () => ({ catalog: new Map(), success: false }),
+}));
 vi.mock("../models/model-settings-host.js", () => ({
 	getDesktopModelSettingsService: () => ({
 		getConfig: async () => JSON.parse(readFileSync(join(fixture.home, "models.json"), "utf8")),

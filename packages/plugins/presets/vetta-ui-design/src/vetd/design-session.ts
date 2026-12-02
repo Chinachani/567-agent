@@ -121,6 +121,8 @@ export class DesignSession {
 	private viewportTimer: number | null = null;
 	private disposed = false;
 	private writing = Promise.resolve();
+	/** 只读快照（见 loadSnapshot）：不写 design.json，也不与真正的画布抢写。 */
+	private readOnly = false;
 	private manifestNeedsRepair = false;
 	/** 用户操作的撤销 / 重做栈（只在内存里，关掉设计就清空；跨重启由版本历史兜底）。 */
 	readonly undoHistory = new UndoHistory();
@@ -190,6 +192,19 @@ export class DesignSession {
 
 	open(): Promise<void> {
 		return this.operations.run(() => this.openInner());
+	}
+
+	/**
+	 * 只读快照：读 design.json、按源码对账出画框与尺寸，但不落盘、不监听、不接版本历史。
+	 *
+	 * 给无画布执行的工具用（后台会话截图、导出）。manifest 只能有一个写者，也就是
+	 * 打开这份设计的画布；快照写盘的话，画布随后打开时就会和它抢着改同一个文件。
+	 */
+	async loadSnapshot(): Promise<void> {
+		this.readOnly = true;
+		await this.loadManifest();
+		await this.reconcile();
+		this.emit("frames");
 	}
 
 	private async openInner(): Promise<void> {
@@ -339,6 +354,7 @@ export class DesignSession {
 		if (this.disposed) return;
 		this.manifest = { ...this.manifest, frames: nextFrames };
 		if (!dirty) return;
+		if (this.readOnly) return;
 		await this.persist();
 		this.manifestNeedsRepair = false;
 		this.emit("frames");
@@ -768,6 +784,7 @@ export class DesignSession {
 	}
 
 	private persist(): Promise<void> {
+		if (this.readOnly) return this.writing;
 		// Serialize writes so rapid drag updates cannot interleave.
 		const snapshot = `${JSON.stringify(this.manifest, null, "\t")}\n`;
 		this.writing = this.writing

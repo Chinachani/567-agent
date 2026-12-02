@@ -19,6 +19,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import org.agent567.android.core.auth.SecretStore
 import org.agent567.android.core.auth.SettingsSecretStore
 import org.agent567.android.data.session.MIGRATION_BACKUP_LIMIT_OPTIONS_MB
+import org.agent567.android.domain.remote.PairedDesktopCredentials
+import org.agent567.android.domain.remote.PairingInvite
+import org.agent567.android.domain.remote.normalizePairingBaseUrl
 import org.agent567.android.core.ServiceRoute
 import org.agent567.android.core.ServiceRouteCatalog
 import org.agent567.android.core.normalizeServiceOrigin
@@ -183,34 +186,41 @@ class AppPreferences(
             if (value.isNullOrBlank()) storage.remove(KEY_LAST_MODEL) else storage[KEY_LAST_MODEL] = value
         }
 
-    var remoteResumeSecret: String?
-        get() = secretStore.get(KEY_REMOTE_RESUME)?.takeIf { it.isNotBlank() }
+    val remotePairingId: String?
+        get() = storage.getStringOrNull(KEY_REMOTE_PAIRING_ID)
+
+    internal var pairedDesktop: PairedDesktopCredentials?
+        get() {
+            val protected = secretStore.get(KEY_PAIRED_DESKTOP)
+            if (protected != null) return runCatching { Agent567Json.decodeFromString<PairedDesktopCredentials>(protected) }.getOrNull()
+            val id = remotePairingId ?: return null
+            val secret = secretStore.get(KEY_REMOTE_RESUME)?.takeIf(String::isNotBlank) ?: return null
+            val relay = storage.getStringOrNull(KEY_REMOTE_RELAY_URL)?.let(::normalizePairingBaseUrl) ?: return null
+            val pin = storage.getStringOrNull(KEY_REMOTE_LAN_FINGERPRINT)?.lowercase()?.takeIf { it.matches(Regex("[a-f0-9]{64}")) }
+            val lan = storage.getStringOrNull(KEY_REMOTE_LAN_URL)?.let(::normalizePairingBaseUrl)?.takeIf { pin != null }
+            return PairedDesktopCredentials.fromLegacy(PairingInvite(relay, id, lanBaseUrl = lan, lanCertificateFingerprint = pin), secret)
+        }
         set(value) {
-            if (value.isNullOrBlank()) secretStore.remove(KEY_REMOTE_RESUME) else secretStore.put(KEY_REMOTE_RESUME, value)
+            if (value == null) {
+                secretStore.remove(KEY_PAIRED_DESKTOP)
+                storage.remove(KEY_REMOTE_PAIRING_ID)
+            } else {
+                secretStore.put(KEY_PAIRED_DESKTOP, Agent567Json.encodeToString(value))
+                storage[KEY_REMOTE_PAIRING_ID] = value.invite.pairingId
+            }
+            secretStore.remove(KEY_REMOTE_RESUME)
+            storage.remove(KEY_REMOTE_RELAY_URL)
+            storage.remove(KEY_REMOTE_LAN_URL)
+            storage.remove(KEY_REMOTE_LAN_FINGERPRINT)
         }
 
-    var remotePairingId: String?
-        get() = storage.getStringOrNull(KEY_REMOTE_PAIRING_ID)?.takeIf { it.isNotBlank() }
-        set(value) {
-            if (value.isNullOrBlank()) storage.remove(KEY_REMOTE_PAIRING_ID) else storage[KEY_REMOTE_PAIRING_ID] = value
+    internal var pendingDesktopPairing: PairedDesktopCredentials?
+        get() = secretStore.get(KEY_PENDING_DESKTOP_PAIRING)?.let {
+            runCatching { Agent567Json.decodeFromString<PairedDesktopCredentials>(it) }.getOrNull()
         }
-
-    var remoteRelayBaseUrl: String?
-        get() = storage.getStringOrNull(KEY_REMOTE_RELAY_URL)?.takeIf { it.isNotBlank() }
         set(value) {
-            if (value.isNullOrBlank()) storage.remove(KEY_REMOTE_RELAY_URL) else storage[KEY_REMOTE_RELAY_URL] = value
-        }
-
-    var remoteLanBaseUrl: String?
-        get() = storage.getStringOrNull(KEY_REMOTE_LAN_URL)?.takeIf { it.isNotBlank() }
-        set(value) {
-            if (value.isNullOrBlank()) storage.remove(KEY_REMOTE_LAN_URL) else storage[KEY_REMOTE_LAN_URL] = value
-        }
-
-    var remoteLanCertificateFingerprint: String?
-        get() = storage.getStringOrNull(KEY_REMOTE_LAN_FINGERPRINT)?.takeIf { it.isNotBlank() }
-        set(value) {
-            if (value.isNullOrBlank()) storage.remove(KEY_REMOTE_LAN_FINGERPRINT) else storage[KEY_REMOTE_LAN_FINGERPRINT] = value
+            if (value == null) secretStore.remove(KEY_PENDING_DESKTOP_PAIRING)
+            else secretStore.put(KEY_PENDING_DESKTOP_PAIRING, Agent567Json.encodeToString(value))
         }
 
     // Missing means not selected. An empty server key is a real, explicitly selected default group.
@@ -476,6 +486,8 @@ class AppPreferences(
         private const val KEY_MIGRATION_BACKUP_LIMIT_MB = "agent567.prefs.migration_backup_limit_mb"
         private const val KEY_LAST_SESSION = "agent567.prefs.last_session"
         private const val KEY_LAST_MODEL = "agent567.prefs.last_model"
+        private const val KEY_PAIRED_DESKTOP = "agent567.prefs.remote_pairing.v2"
+        private const val KEY_PENDING_DESKTOP_PAIRING = "agent567.prefs.pending_remote_pairing.v2"
         private const val KEY_REMOTE_RESUME = "agent567.prefs.remote_resume"
         private const val KEY_REMOTE_PAIRING_ID = "agent567.prefs.remote_pairing_id"
         private const val KEY_REMOTE_RELAY_URL = "agent567.prefs.remote_relay_url"
