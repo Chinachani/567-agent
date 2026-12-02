@@ -9,6 +9,7 @@ export function currentProcessStartedAtMs(): number {
 
 export function isLocalProcessAlive(pid: number): boolean {
 	if (!Number.isInteger(pid) || pid <= 0) return false;
+	if (pid === process.pid) return true;
 	if (process.platform === "win32") {
 		const inspection = inspectWindowsProcess(pid);
 		if (inspection.kind !== "unknown") return inspection.kind === "alive";

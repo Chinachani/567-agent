@@ -11,7 +11,7 @@ import { HttpMcpClient, type McpHttpServerConfig } from "@567agent/runtime-node/
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 interface RecordedRequest {
-	method: string;
+	method: string | undefined;
 	authorization: string | undefined;
 	clientVersion: string | undefined;
 }
@@ -84,13 +84,13 @@ describe("HttpMcpClient dynamic headers", () => {
 		const client = new HttpMcpClient({ name: "vetta", config });
 
 		await client.initialize(INIT_PARAMS);
-		expect(requests.at(-1)?.authorization).toBe("Bearer token-old");
+		expect(requests.find((request) => request.method === "initialize")?.authorization).toBe("Bearer token-old");
 
 		// 模拟服务端轮换：宿主刷新了凭据，连接本身没有重建
 		token = "token-new";
 		await client.listTools();
 
-		expect(requests.at(-1)?.authorization).toBe("Bearer token-new");
+		expect(requests.find((request) => request.method === "tools/list")?.authorization).toBe("Bearer token-new");
 		await client.close();
 	});
 
@@ -105,9 +105,8 @@ describe("HttpMcpClient dynamic headers", () => {
 
 		await client.initialize(INIT_PARAMS);
 
-		const last = requests.at(-1);
-		expect(last?.clientVersion).toBe("9.9.9");
-		expect(last?.authorization).toBe("Bearer t");
+		const initialize = requests.find((request) => request.method === "initialize");
+		expect(initialize).toMatchObject({ clientVersion: "9.9.9", authorization: "Bearer t" });
 		await client.close();
 	});
 
@@ -123,7 +122,7 @@ describe("HttpMcpClient dynamic headers", () => {
 		const client = new HttpMcpClient({ name: "vetta", config });
 
 		await expect(client.initialize(INIT_PARAMS)).resolves.toBeDefined();
-		expect(requests.at(-1)?.authorization).toBeUndefined();
+		expect(requests.find((request) => request.method === "initialize")).toMatchObject({ authorization: undefined });
 		await client.close();
 	});
 
