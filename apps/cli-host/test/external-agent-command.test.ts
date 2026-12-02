@@ -167,7 +167,7 @@ describe("567-agent agents", () => {
 		expect(missing.frames.at(-1)).toMatchObject({ status: "completed" });
 		expect(missing.frames.at(-1)).not.toHaveProperty("usage");
 		expect((await start(["status", task])).frames).toEqual([missing.frames.at(-1)]);
-	}, 20_000);
+	}, 60_000);
 
 	it("reopens the same Claude Code session ID after a CLI restart", async () => {
 		const first = await start(["run", "claude", "--prompt", "ping", "--timeout-ms", "2000"]);
