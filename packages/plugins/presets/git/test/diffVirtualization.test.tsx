@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { preloadHighlighter } from "@pierre/diffs";
 import { cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DiffPane } from "../src/components/DiffPane";
@@ -69,6 +70,8 @@ afterEach(() => {
 
 describe("diff pane virtualization", () => {
 	it("keeps the rendered line count bounded instead of materializing the whole patch", async () => {
+		// Await the highlighter's cold imports before measuring the virtualized DOM.
+		await preloadHighlighter({ langs: ["typescript"], themes: ["github-light-default", "github-dark-default"] });
 		const { container } = render(
 			<DiffPane root="/repo" entry={entry} section="unstaged" onToggleTree={() => {}} treeCollapsed={false} />,
 		);
@@ -81,5 +84,5 @@ describe("diff pane virtualization", () => {
 		const rendered = renderedLineCount(container);
 		expect(rendered).toBeLessThan(LINE_COUNT / 4);
 		expect(container.querySelector("diffs-container")?.shadowRoot?.textContent).toContain("value0");
-	});
+	}, 15_000);
 });
