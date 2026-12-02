@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { atomicWriteFile } from "@567agent/toolkit/atomic-write";
@@ -28,7 +28,8 @@ describe("ModelsConfigWatcher", () => {
 	let directory: string;
 
 	beforeEach(() => {
-		directory = mkdtempSync(join(tmpdir(), "models-config-watcher-"));
+		// Windows fs.watch needs the long spelling when processing rename events.
+		directory = mkdtempSync(join(realpathSync.native(tmpdir()), "models-config-watcher-"));
 	});
 
 	afterEach(() => {

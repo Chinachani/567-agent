@@ -1,3 +1,5 @@
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { buildAgentProcess, listExternalAgentProfiles } from "../src/index.js";
 import { agentCliFallbacks } from "../src/node/index.js";
@@ -38,15 +40,27 @@ describe("external agent profiles", () => {
 
 	it("includes the official user-level OpenCode installation directory", () => {
 		const paths = agentCliFallbacks("opencode");
-		expect(paths.some((path) => path.endsWith("/.opencode/bin/opencode"))).toBe(true);
-		expect(paths.some((path) => path.endsWith("/.local/share/mise/shims/opencode"))).toBe(true);
-		expect(paths.some((path) => path.endsWith("/.cargo/bin/opencode"))).toBe(true);
+		const home = homedir();
+		expect(paths).toEqual(
+			expect.arrayContaining([
+				join(home, ".opencode", "bin", "opencode"),
+				join(home, ".local", "share", "mise", "shims", "opencode"),
+				join(home, ".cargo", "bin", "opencode"),
+			]),
+		);
 	});
 
 	it("includes current and legacy Antigravity installation paths", () => {
 		const paths = agentCliFallbacks("agy");
-		expect(paths.some((path) => path.endsWith("/.local/bin/agy"))).toBe(true);
-		expect(paths.some((path) => path.endsWith("/.gemini/antigravity-cli/bin/agy"))).toBe(true);
-		expect(paths.some((path) => path.endsWith("/.local/bin/antigravity"))).toBe(false);
+		const home = homedir();
+		expect(paths).toContain(join(home, ".local", "bin", "agy"));
+		expect(paths).toContain(join(home, ".gemini", "antigravity-cli", "bin", "agy"));
+		expect(paths).not.toContain(join(home, ".local", "bin", "antigravity"));
+	});
+
+	it.skipIf(process.platform !== "win32")("includes Windows executables and shims in CLI discovery", () => {
+		const home = homedir();
+		expect(agentCliFallbacks("opencode")).toContain(join(home, ".opencode", "bin", "opencode.exe"));
+		expect(agentCliFallbacks("agy")).toContain(join(home, ".local", "bin", "agy.cmd"));
 	});
 });

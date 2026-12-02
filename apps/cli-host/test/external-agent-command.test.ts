@@ -15,7 +15,8 @@ let log: string;
 const children = new Set<ChildProcessWithoutNullStreams>();
 
 beforeEach(async () => {
-	root = await mkdtemp(join(tmpdir(), "agent567-bridge-"));
+	// Node and Bun can return different spellings for a Windows 8.3 temporary path.
+	root = await mkdtemp(join(await realpath(tmpdir()), "agent567-bridge-"));
 	cwd = join(root, "sample project");
 	bin = join(root, "bin");
 	log = join(root, "fixture.jsonl");
