@@ -22,6 +22,14 @@
 
 只提交源码时执行前两步，不创建标签。完整流程见[发布技能](../../.agents/skills/vetta-release/SKILL.md)。
 
+## 开发阶段的跨平台验证
+
+跨桌面、CLI 和手机的改动适合按可独立验收的功能分批进入 PR。PR 的 `quality` 会在 Windows、macOS 和 Linux 跑受影响的工作区，`desktop-packaged` 会检查打包合同及相关冒烟测试。Android 和 IM Gateway 源码变更各自触发平台检查。对涉及多个子系统的批次，也可在集成分支手动运行完整的候选检查，提前发现只有平台 runner 才能复现的故障。
+
+布局组件或夹具变化时，优先跑 `bun run --cwd apps/desktop test:workspace-layout`。打包脚本或清单变化时，跑 `bun run test:desktop:packaging`。宿主进程、文件锁或工具发现的回归应使用可控的状态、明确的完成信号和平台原生路径。通用的静态检查无法覆盖这些行为。
+
+遇到重复失败时，用 Actions 日志中的首条失败断言定位根因，再核对对应作业是否在较早的 CI 边界执行过。历史上的 Windows 会话锁和布局夹具问题分别在不同版本重复出现。[Windows 会话锁](https://github.com/Chinachani/567-agent/actions/runs/46050180183/job/140679256382) · [布局夹具](https://github.com/Chinachani/567-agent/actions/runs/45317720462/job/138188557791)
+
 ## 候选检查的范围
 
 `desktop-packaged` 的 contract job 和正式发布都运行 `bun run test:desktop:packaging`。另外，候选的原生布局检查和三平台打包 E2E 按变更路径触发；改动打包资源、图标目录、过滤器、打包后钩子或模型菜单相关文件时会触发。手动运行 `desktop-packaged` 会执行这些检查，即使最后一次提交只有文档变动。
@@ -31,6 +39,10 @@
 [1.6.0 正式构建](https://github.com/Chinachani/567-agent/actions/runs/44087915155)发现图标过滤器与精确断言不同步。当时候选只运行四个辅助检查文件；1.6.1 统一了候选与正式的辅助检查入口并[完成发布](https://github.com/Chinachani/567-agent/actions/runs/44101241937)。跨平台失败时先检查对应 job 的首个断言、实际平台路径与夹具数据；已确定的合同不一致，需要修正来源后推新的候选。
 
 ## 哪一步失败，就重跑哪一步
+
+候选与正式发布的 Vitest 报告直接写入仓库根目录的 `.test-reports/`。上传只读取该目录的 XML 和
+`.turbo/runs/` 的 JSON，可在对应运行的 Artifacts 中下载。旧 Windows 候选曾耗时 26 分钟递归扫描报告，
+随后实际上传约 3 秒。[旧版 Windows 运行](https://github.com/Chinachani/567-agent/actions/runs/46870366232/job/143422616933)
 
 在原来的 Actions 运行页面选择 **Re-run jobs → Re-run failed jobs**，不要重新 Run workflow，
 也不要为重试删除或重推 tag。GitHub 会保留成功任务的结果，执行失败任务及其需要继续的下游。

@@ -10,6 +10,7 @@ on:
 
 env:
   AGENT567_TEST_REPORTS: "1"
+  AGENT567_TEST_REPORT_DIR: ${{ github.workspace }}/.test-reports
 
 permissions:
   contents: read
@@ -60,7 +61,7 @@ jobs:
         with:
           name: quality-test-reports
           path: |
-            **/.test-reports/*.xml
+            .test-reports/*.xml
             .turbo/runs/*.json
           include-hidden-files: true
           if-no-files-found: ignore
@@ -136,7 +137,7 @@ jobs:
         with:
           name: turbo-run-summaries-${{ matrix.os }}
           path: |
-            **/.test-reports/*.xml
+            .test-reports/*.xml
             .turbo/runs/*.json
           include-hidden-files: true
           if-no-files-found: ignore

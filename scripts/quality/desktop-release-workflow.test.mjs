@@ -414,16 +414,20 @@ describe("candidate diagnostics", () => {
 			expect(at).toBeLessThan(3);
 		}
 	});
-	it("always retains Android reports and explicitly includes hidden Node report directories", () => {
+	it("always retains Android reports and uploads Node reports without a recursive workspace scan", () => {
 		const mobile = parse(readFileSync(join(import.meta.dirname, "../../.github/workflows/mobile.yml"), "utf8"));
 		const report = mobile.jobs["build-test"].steps.find((step) => step.name === "Upload Android test reports");
 		expect(report.if).toBe("always()");
 		expect(report.with.path).toContain("build/test-results/**/*.xml");
 		expect(report.with["retention-days"]).toBe(7);
 		const quality = parse(readFileSync(join(import.meta.dirname, "../../.github/workflows/quality.yml"), "utf8"));
+		for (const definition of [quality, parse(workflow)]) {
+			expect(definition.env.AGENT567_TEST_REPORT_DIR).toBe(`\${{ github.workspace }}/.test-reports`);
+		}
 		for (const job of [quality.jobs["check-and-test"], quality.jobs["unit-tests"], jobs.quality]) {
 			const step = job.steps.find((step) => step.with?.path?.includes(".test-reports"));
 			expect(step.if).toBe("always()");
+			expect(step.with.path.trim().split("\n")).toEqual([".test-reports/*.xml", ".turbo/runs/*.json"]);
 			expect(step.with["include-hidden-files"]).toBe(true);
 		}
 		const native = parse(packagedWorkflow).jobs["remote-native"];
