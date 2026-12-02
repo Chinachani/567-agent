@@ -63,11 +63,13 @@ it("discovers OpenCode legacy sessions during migration, paginates, and reads hi
 			INSERT INTO session_message VALUES ('legacy-1', 'assistant', 1, '{"model":{"id":"other","providerID":"test"},"time":{"created":1700000000000},"content":[{"type":"text","text":"migrated answer"}],"cost":0,"tokens":{"input":12,"cache":{"read":4,"write":0}}}');
 		`);
 		const add = database.prepare("INSERT INTO session VALUES (?, ?, ?, ?, ?, ?)");
+		database.exec("BEGIN");
 		for (let index = 0; index < 52; index++)
 			add.run(`legacy-${index}`, cwd, `Legacy ${index}`, null, 500 - index, null);
 		add.run("child", cwd, "Child", "legacy-0", 900, null);
 		add.run("archived", cwd, "Archived", null, 900, 1);
 		add.run("outside", elsewhere, "Outside", null, 900, null);
+		database.exec("COMMIT");
 		const open = vi.fn(async () => {
 			throw new Error("Unexpected ACP process");
 		});
@@ -132,9 +134,11 @@ it("discovers OpenCode legacy sessions during migration, paginates, and reads hi
 		expect(saved).toMatchObject({ displayId: "legacy-1", title: "Migrated" });
 		await expect(restarted.saved({ ...scope, project: elsewhere })).resolves.toEqual([]);
 		const addMessage = database.prepare("INSERT INTO session_message VALUES ('legacy-1', 'assistant', ?, ?)");
+		database.exec("BEGIN");
 		for (let index = 2; index <= 260; index++) {
 			addMessage.run(index, JSON.stringify({ content: [{ type: "text", text: `Message ${index}` }] }));
 		}
+		database.exec("COMMIT");
 		const history = await restarted.history(scope, saved!.selectionId);
 		expect(history.truncated).toBe(true);
 		expect(history.messages.at(-1)).toMatchObject({ text: "Message 260" });
@@ -783,6 +787,17 @@ function remoteProcess(spec: AgentProcessSpec, onPrompt: () => void, disconnect 
 	return { ssh: new SshConnection(HOST, { runner, controlPath: "/tmp/test-bridge-ssh" }), opened, cleanup };
 }
 
+function dshFixtureLog(root: string, cwd: string, fileName: string): string {
+	// The separator run after a Windows drive letter is a single dash in DSH's store.
+	const slug = cwd
+		.split(/[/\\:]+/u)
+		.filter(Boolean)
+		.join("-")
+		.replace(/[^A-Za-z0-9._-]/g, (unit) => `~${unit.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")}`)
+		.replace(/^-+/u, "");
+	return join(root, "native", "sessions", `--${slug.slice(0, 251) || "root"}--`, ID, fileName);
+}
+
 async function configure(client: DesktopAgentScope["client"], remote: boolean) {
 	const cwd = await directory();
 	const root = await directory();
@@ -791,10 +806,12 @@ async function configure(client: DesktopAgentScope["client"], remote: boolean) {
 	const clientCwd = remote ? remoteCwd : cwd;
 	const project = remote ? formatSshProjectUri(HOST.id, clientCwd) : cwd;
 	const scope: DesktopAgentScope = { client, hostId: remote ? HOST.id : null, project };
-	const pathSlug = clientCwd.replace(/^[/\\]/u, "").replace(/[/\\:]/gu, "-");
 	if (client !== "codex") {
-		const dirs = join(native, "sessions", `--${pathSlug}--`);
-		const path = client === "pi" ? join(dirs, `2026-11-29_${ID}.jsonl`) : join(dirs, ID, "session.v3.jsonl.zstd");
+		const piSlug = clientCwd.replace(/^[/\\]/u, "").replace(/[/\\:]/gu, "-");
+		const path =
+			client === "pi"
+				? join(native, "sessions", `--${piSlug}--`, `2026-11-29_${ID}.jsonl`)
+				: dshFixtureLog(root, clientCwd, "session.v3.jsonl.zstd");
 		const header = `${JSON.stringify({ type: "session", id: ID, cwd: clientCwd, createdAt: 1795963326000 })}\n`;
 		await mkdir(dirname(path), { recursive: true });
 		if (client === "pi") await writeFile(path, `${header}{"type":"session_info","name":"Original Pi session"}\n`);
@@ -907,8 +924,7 @@ it("opens only verified saved history after a client is disabled and keeps earli
 it("checks a recorded DSH message against its durable turn after reconnecting without resending it", async () => {
 	const { cwd, root, scope, files } = await configure("codex", false);
 	const localScope = { ...scope, client: "dsh" as const };
-	const slug = cwd.replace(/^[/\\]/u, "").replace(/[/\\:]/gu, "-");
-	const path = join(root, "native", "sessions", `--${slug}--`, ID, "session.jsonl");
+	const path = dshFixtureLog(root, cwd, "session.jsonl");
 	await mkdir(dirname(path), { recursive: true });
 	const rows = [{ type: "session", id: ID, cwd }];
 	const write = (events: readonly unknown[] = []) =>
@@ -1401,8 +1417,7 @@ it.skipIf(typeof zlib.zstdCompressSync !== "function")(
 	"shows the DSH model and reads history across independent compressed log frames",
 	async () => {
 		const { cwd, root, scope, files } = await configure("dsh", false);
-		const slug = cwd.replace(/^[/\\]/u, "").replace(/[/\\:]/gu, "-");
-		const file = join(root, "native", "sessions", `--${slug}--`, ID, "session.v3.jsonl.zstd");
+		const file = dshFixtureLog(root, cwd, "session.v3.jsonl.zstd");
 		const frames = [
 			{
 				type: "session",
@@ -1476,8 +1491,7 @@ it.skipIf(typeof zlib.zstdCompressSync !== "function")(
 	async () => {
 		const { root, scope, files } = await configure("dsh", true);
 		const remoteCwd = "/home/ssh/project";
-		const slug = remoteCwd.replace(/[/\\:]+/gu, "-").replace(/^-+/u, "") || "root";
-		const file = join(root, "native", "sessions", `--${slug}--`, ID, "session.v3.jsonl.zstd");
+		const file = dshFixtureLog(root, remoteCwd, "session.v3.jsonl.zstd");
 		const frames = [
 			{ type: "session", id: ID, cwd: remoteCwd, createdAt: 1795963326000 },
 			{
