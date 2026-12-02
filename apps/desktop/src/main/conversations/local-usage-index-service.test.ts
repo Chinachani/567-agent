@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAssistantMessage } from "@567agent/ai";
@@ -74,7 +74,11 @@ it("refreshes in latest-session order and excludes revoked history from the work
 			await repository.append(sessionId, 0, [
 				{ type: "message.appended", turnId: "turn", sessionId, timestamp, message },
 			]);
-			sessions.push({ path: repository.resolveConversationPath(sessionId), name: sessionId, modifiedAt: index });
+			sessions.push({
+				path: await realpath(repository.resolveConversationPath(sessionId)),
+				name: sessionId,
+				modifiedAt: index,
+			});
 		}
 		const allowed = new Set(sessions.slice(0, 2).map(({ path }) => path));
 		listSources.mockResolvedValue([{ cwd: root, sessions }]);
