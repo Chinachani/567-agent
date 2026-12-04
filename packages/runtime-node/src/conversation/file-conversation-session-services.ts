@@ -1,5 +1,5 @@
 import { closeSync, type Dirent, openSync, readFileSync, readSync } from "node:fs";
-import { type FileHandle, open, readdir, readFile, rm, stat } from "node:fs/promises";
+import { type FileHandle, link, open, readdir, readFile, rm, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import type {
 	HistoryEntry,
@@ -17,6 +17,7 @@ import {
 import { documentFromFile, encodeConversationSessionId, parseConversationFile } from "./conversation-file-codec.js";
 import { acquireConversationFileLock } from "./conversation-file-lock.js";
 import { FileConversationOwnershipManager } from "./conversation-ownership-lease.js";
+import { replaceFileDurably, syncDirectory } from "./durable-file.js";
 import { FileConversationRepository } from "./file-conversation-repository.js";
 import { nodeErrorCode } from "./node-error-code.js";
 
@@ -176,6 +177,15 @@ export class FileConversationRuntimeSessionCatalog implements RuntimeSessionCata
 			if (nodeErrorCode(error) === "ENOENT") return [];
 			throw error;
 		}
+		await recoverOrphanedConversationPublications(sessionDir, entries);
+		if (entries.some((entry) => isConversationPublicationTemp(entry.name))) {
+			try {
+				entries = await readdir(sessionDir, { withFileTypes: true });
+			} catch (error) {
+				if (nodeErrorCode(error) === "ENOENT") return [];
+				throw error;
+			}
+		}
 		const sessions = await Promise.all(
 			entries
 				.filter((entry) => entry.isFile() && entry.name.endsWith(CONVERSATION_FILE_SUFFIX))
@@ -189,6 +199,68 @@ export class FileConversationRuntimeSessionCatalog implements RuntimeSessionCata
 		);
 		return sessions.filter((session): session is SessionHistoryInfo => session !== undefined);
 	}
+}
+
+async function recoverOrphanedConversationPublications(
+	sessionDir: string,
+	entries: readonly Dirent<string>[],
+): Promise<void> {
+	await Promise.all(
+		entries
+			.filter((entry) => entry.isFile() && isConversationPublicationTemp(entry.name))
+			.map((entry) => recoverOrphanedConversationPublication(sessionDir, entry.name)),
+	);
+}
+
+async function recoverOrphanedConversationPublication(sessionDir: string, fileName: string): Promise<void> {
+	const temporaryPath = join(sessionDir, fileName);
+	let content: string;
+	try {
+		content = await readFile(temporaryPath, "utf8");
+	} catch {
+		return;
+	}
+	const header = parseConversationHeader(content);
+	if (!header) return;
+	const targetPath = join(sessionDir, `${encodeConversationSessionId(header.sessionId)}${CONVERSATION_FILE_SUFFIX}`);
+	let release: (() => Promise<void>) | undefined;
+	try {
+		release = await acquireConversationFileLock(`${targetPath}.lock`, header.sessionId);
+		content = await readFile(temporaryPath, "utf8");
+		const refreshedHeader = parseConversationHeader(content);
+		if (!refreshedHeader || refreshedHeader.sessionId !== header.sessionId) return;
+		const completeContent = recoverableConversationContent(content, refreshedHeader.sessionId);
+		if (!completeContent) return;
+		if (completeContent !== content) {
+			await replaceFileDurably(temporaryPath, completeContent);
+		}
+		await link(temporaryPath, targetPath);
+		await syncDirectory(sessionDir);
+	} catch (error) {
+		if (nodeErrorCode(error) !== "EEXIST") return;
+	} finally {
+		await release?.();
+	}
+	await rm(temporaryPath, { force: true });
+}
+
+function recoverableConversationContent(content: string, sessionId: string): string | undefined {
+	const completeContent = content.endsWith("\n")
+		? content
+		: content.includes("\n")
+			? content.slice(0, content.lastIndexOf("\n") + 1)
+			: `${content}\n`;
+	if (!completeContent.endsWith("\n")) return undefined;
+	try {
+		parseConversationFile(completeContent, sessionId);
+		return completeContent;
+	} catch {
+		return undefined;
+	}
+}
+
+function isConversationPublicationTemp(fileName: string): boolean {
+	return fileName.includes(`${CONVERSATION_FILE_SUFFIX}.`) && fileName.endsWith(".publish.tmp");
 }
 
 /** Native conversation 文件到 Runtime 历史合同的同步只读投影。 */
@@ -218,12 +290,19 @@ async function readSessionHistoryInfo(
 	fallbackCwd: string,
 	fileModifiedAt: number,
 ): Promise<SessionHistoryInfo> {
+	const before = await stat(sessionPath);
 	const text = await readFile(sessionPath, "utf8");
+	const after = await stat(sessionPath);
+	if (before.size !== after.size || before.mtimeMs !== after.mtimeMs) {
+		throw new Error(`Native conversation changed while reading: ${sessionPath}`);
+	}
 	const header = parseConversationHeader(text);
 	if (!header || !isCanonicalConversationPath(sessionPath, header.sessionId)) {
 		throw new Error(`Unsupported native conversation file: ${sessionPath}`);
 	}
-	const document = documentFromFile(header.sessionId, parseConversationFile(text, header.sessionId));
+	const recoverableContent = recoverableConversationContent(text, header.sessionId);
+	if (!recoverableContent) throw new Error(`Incomplete native conversation file: ${sessionPath}`);
+	const document = documentFromFile(header.sessionId, parseConversationFile(recoverableContent, header.sessionId));
 	const history = projectConversationDocumentHistory(document);
 	const conversationMessages = history.flatMap((entry) => {
 		if (entry.type !== "message" || (entry.message.role !== "user" && entry.message.role !== "assistant")) {

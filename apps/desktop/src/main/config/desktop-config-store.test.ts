@@ -61,6 +61,18 @@ describe("external Agent authorization", () => {
 			externalAgentCliPaths,
 		});
 	});
+
+	it("restores the previous project list from the config backup after a torn primary write", async () => {
+		const store = await loadStoreWithConfig({ projects: [{ path: "/workspace/project" }] });
+		await store.updateDesktopConfig((config) => ({ ...config, language: "en" }));
+		const home = temporaryRoots.at(-1);
+		if (!home) throw new Error("Test home was not created");
+		await writeFile(join(home, "desktop-config.json"), '{"projects":', "utf8");
+
+		expect(await store.readDesktopConfig()).toMatchObject({
+			projects: [{ path: "/workspace/project" }],
+		});
+	});
 });
 
 describe("defaultAgentMode 兼容旧字段名", () => {

@@ -7,6 +7,7 @@ import {
 	type AgentCatalogSession,
 	type AgentProcessSpec,
 	type AgentSessionHistory,
+	type AgentStateFreshness,
 	buildAgentProcess,
 	forkCodex,
 	type LineProcess,
@@ -19,7 +20,15 @@ import {
 	readCodexHistory,
 	readCodexTurn,
 } from "@567agent/agent-bridge";
-import { type AgentAttempt, AgentTaskStore, agentTaskStatus, executeAgentTask } from "@567agent/agent-bridge/node";
+import {
+	type AgentAttempt,
+	AgentTaskStore,
+	agentAckStage,
+	agentReplayState,
+	agentStateFreshness,
+	agentTaskStatus,
+	executeAgentTask,
+} from "@567agent/agent-bridge/node";
 import { parseProjectLocation, type SshHost } from "@567agent/ssh-transport";
 import type {
 	DesktopAcpDeliveryCheckResult,
@@ -126,10 +135,32 @@ function savedSource(client: DesktopAgentScope["client"], selection: Selection):
 }
 
 function snapshot(attempt: AgentAttempt, active = false, toolName?: string): DesktopAgentDelivery {
+	const stateFreshness = agentStateFreshness(attempt.task, active);
 	return {
 		requestId: attempt.task.requestId,
+		targetId: attempt.task.targetId,
 		sessionId: attempt.task.externalSessionId,
 		codexTurnId: attempt.task.codexTurnId,
+		externalMessageId: attempt.task.externalMessageId,
+		externalTurnId: attempt.task.externalTurnId,
+		ackStage: agentAckStage(attempt.task),
+		stateFreshness,
+		replayState: agentReplayState(attempt.task),
+		lastBridgeSequence: attempt.task.lastBridgeSequence ?? 0,
+		writerLockState: active
+			? "busy_local"
+			: attempt.task.errorCode === "session_writer_conflict"
+				? "busy_remote"
+				: attempt.task.endedAt === undefined
+					? "unknown"
+					: "free",
+		stateRevision: hash([
+			attempt.task.targetId,
+			attempt.task.updatedAt,
+			attempt.task.status,
+			attempt.task.lastBridgeSequence ?? 0,
+		]),
+		observedAt: attempt.task.updatedAt,
 		status: active ? attempt.task.status : agentTaskStatus(attempt.task),
 		prompt: attempt.task.prompt,
 		updatedAt: attempt.task.updatedAt,
@@ -142,6 +173,19 @@ function snapshot(attempt: AgentAttempt, active = false, toolName?: string): Des
 				: attempt.task.errorMessage,
 		errorCode: attempt.task.errorCode,
 		acpDeliveryChecks: attempt.acpDeliveryChecks,
+	};
+}
+
+function historySnapshot(history: AgentSessionHistory, selection: Selection): AgentSessionHistory {
+	return {
+		...history,
+		stateFreshness: selection.historyOnly
+			? "deactivated_readonly"
+			: selection.databaseSession
+				? "cached_snapshot"
+				: "replayed",
+		replayState: "complete",
+		observedAt: Date.now(),
 	};
 }
 
@@ -385,7 +429,7 @@ export class DesktopAgentBridge {
 			) {
 				throw new Error(mainT("agentBridge.sessionMoved"));
 			}
-			return readDshHistory(context.files, context.cwd, selection.fileSession);
+			return historySnapshot(await readDshHistory(context.files, context.cwd, selection.fileSession), selection);
 		}
 		if (scope.client === "claude") {
 			if (
@@ -394,7 +438,10 @@ export class DesktopAgentBridge {
 			) {
 				throw new Error(mainT("agentBridge.sessionMoved"));
 			}
-			return readClaudeHistoryFromFile(context.files, context.cwd, selection.fileSession);
+			return historySnapshot(
+				await readClaudeHistoryFromFile(context.files, context.cwd, selection.fileSession),
+				selection,
+			);
 		}
 		if (scope.client === "pi") {
 			if (
@@ -403,38 +450,54 @@ export class DesktopAgentBridge {
 			) {
 				throw new Error(mainT("agentBridge.sessionMoved"));
 			}
-			return readPiHistoryFromFile(context.files, context.cwd, selection.fileSession);
+			return historySnapshot(
+				await readPiHistoryFromFile(context.files, context.cwd, selection.fileSession),
+				selection,
+			);
 		}
 		if (scope.client === "opencode" || scope.client === "antigravity") {
 			if (selection.databaseSession) {
 				const history = await readDatabaseHistory(context.files, context.cwd, selection.databaseSession);
-				if (history) return history;
+				if (history) return historySnapshot(history, selection);
 				if (selection.databaseSession.readOnly) throw new Error(mainT("agentBridge.desktopHistoryUnavailable"));
 			}
 			if (historyOnly) throw new Error(mainT("agentBridge.archiveReadOnly"));
-			return readAcpHistory(
-				await context.open(
-					buildAgentProcess({ client: scope.client, cwd: context.cwd, executable: context.executable }),
+			return historySnapshot(
+				await readAcpHistory(
+					await context.open(
+						buildAgentProcess({ client: scope.client, cwd: context.cwd, executable: context.executable }),
+					),
+					scope.client,
+					context.cwd,
+					selection.session.externalSessionId,
 				),
-				scope.client,
-				context.cwd,
-				selection.session.externalSessionId,
+				selection,
 			);
 		}
 		if (scope.client !== "codex") throw new Error(mainT("agentBridge.historyUnsupported"));
-		return readCodexHistory(
-			await this.openCodexProcess(context),
-			context.cwd,
-			selection.session.externalSessionId,
-			context.local,
-			createCodexRolloutReader(context.files),
+		return historySnapshot(
+			await readCodexHistory(
+				await this.openCodexProcess(context),
+				context.cwd,
+				selection.session.externalSessionId,
+				context.local,
+				createCodexRolloutReader(context.files),
+			),
+			selection,
 		);
 	}
 
 	private select(selection: Selection) {
 		const { externalSessionId, title, updatedAt, section, model, modelProvider } = selection.session;
+		const targetId = hash([selection.scopeKey, externalSessionId]);
+		const stateFreshness: AgentStateFreshness = selection.historyOnly
+			? "deactivated_readonly"
+			: selection.databaseSession
+				? "cached_snapshot"
+				: "live_rpc";
 		return {
 			selectionId: this.sessions.issue(selection, 6_000),
+			targetId,
 			displayId: externalSessionId,
 			title,
 			updatedAt,
@@ -443,6 +506,9 @@ export class DesktopAgentBridge {
 			modelProvider,
 			readOnly: selection.historyOnly || selection.databaseSession?.readOnly || undefined,
 			historyOnly: selection.historyOnly || undefined,
+			stateFreshness,
+			writerLockState: "unknown" as const,
+			observedAt: Date.now(),
 		};
 	}
 
@@ -676,9 +742,10 @@ export class DesktopAgentBridge {
 	}
 
 	async send(request: DesktopAgentSend): Promise<DesktopAgentDelivery> {
-		const { scope, selectionId, prompt, requestId, checkedUnconfirmedRequestId } = request;
+		const { scope, selectionId, prompt, requestId, checkedUnconfirmedRequestId, expectedStateRevision } = request;
 		const { registration, host } = await this.registration(scope);
 		const { selection, targetId, store } = this.getSelection(selectionId, registration);
+		if (request.targetId && request.targetId !== targetId) throw new Error(mainT("agentBridge.staleState"));
 		if (selection.historyOnly) throw new Error(mainT("agentBridge.archiveReadOnly"));
 		if (selection.databaseSession?.readOnly) throw new Error(mainT("agentBridge.desktopSessionReadOnly"));
 		const running = this.active.get(targetId)?.delivery;
@@ -691,6 +758,10 @@ export class DesktopAgentBridge {
 		if (running) throw new Error(mainT("agentBridge.sessionBusy"));
 		if (this.active.size >= MAX_ACTIVE) throw new Error(mainT("agentBridge.capacity"));
 		const latest = this.latest(store);
+		const currentStateRevision = latest?.stateRevision ?? hash([targetId, 0, "idle", 0]);
+		if (expectedStateRevision && expectedStateRevision !== currentStateRevision) {
+			throw new Error(mainT("agentBridge.staleState"));
+		}
 		if (latest?.status === "unconfirmed" && checkedUnconfirmedRequestId !== latest.requestId) {
 			throw new Error(mainT("agentBridge.checkOriginal"));
 		}
@@ -714,9 +785,16 @@ export class DesktopAgentBridge {
 			registration,
 			delivery: {
 				requestId,
+				targetId,
 				sessionId: externalSessionId,
 				prompt,
 				status: "starting",
+				ackStage: "persisted_local",
+				stateFreshness: "live_rpc",
+				replayState: "idle",
+				writerLockState: host ? "busy_remote" : "busy_local",
+				stateRevision: currentStateRevision,
+				observedAt: Date.now(),
 				updatedAt: Date.now(),
 			} as DesktopAgentDelivery,
 		};

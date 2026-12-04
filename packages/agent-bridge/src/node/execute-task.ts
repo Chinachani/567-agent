@@ -70,6 +70,10 @@ export function executeAgentTask(store: AgentTaskStore, options: ExecuteOptions)
 			updatedAt: now,
 			sessionId: previous?.task.sessionId,
 			externalSessionId: previous?.task.externalSessionId ?? existing?.externalSessionId,
+			ackStage: "persisted_local",
+			lastBridgeSequence: 0,
+			stateFreshness: "live_rpc",
+			replayState: "idle",
 		},
 		resumable: false,
 	};
@@ -88,6 +92,10 @@ async function runAgentTask(
 	let outcome: ExternalTurnResult | undefined;
 	let lastCheckpoint = 0;
 	const publish = (event: AgentEvent) => {
+		const nextSequence = sequence + 1;
+		attempt.task.lastBridgeSequence = nextSequence;
+		attempt.task.stateFreshness = "live_stream";
+		if (attempt.task.status === "running") attempt.task.ackStage = "streaming";
 		if (existing && event.type === "text_delta") {
 			attempt.finalText = ((attempt.finalText ?? "") + event.text).slice(0, 64 * 1024);
 			if (Date.now() - lastCheckpoint >= 1_000) {
@@ -96,7 +104,8 @@ async function runAgentTask(
 				lastCheckpoint = attempt.task.updatedAt;
 			}
 		}
-		options.emit({ sequence: ++sequence, at: Date.now(), event }, attempt);
+		options.emit({ sequence: nextSequence, at: Date.now(), event }, attempt);
+		sequence = nextSequence;
 	};
 	const delivered: SubagentDeliveryMarker[] = [...(previous?.native?.delivered ?? [])];
 	const registry = new SubagentTypeRegistry<LocalAgentClientId>().register({
@@ -154,6 +163,8 @@ async function runAgentTask(
 			});
 			attempt.task.sessionId = childId;
 			attempt.task.externalSessionId = session.externalSessionId;
+			attempt.task.ackStage = "dispatched";
+			attempt.task.stateFreshness = "live_rpc";
 			attempt.reportedModel = session.model;
 			store.save(attempt);
 			publish({
@@ -198,10 +209,18 @@ async function runAgentTask(
 						timeoutMs: options.timeoutMs,
 						emit: publish,
 						onAdmitted:
-							existing?.localManagedCodex || existing?.captureDshReceipt
+							(existing?.localManagedCodex || existing?.captureDshReceipt) &&
+							(client === "codex" || client === "dsh")
 								? (receipt) => {
-										if (client === "codex") attempt.task.codexTurnId = receipt;
-										if (client === "dsh") attempt.task.dshMessageId = receipt;
+										if (client === "codex") {
+											attempt.task.codexTurnId = receipt;
+											attempt.task.externalTurnId = receipt;
+										} else {
+											attempt.task.dshMessageId = receipt;
+											attempt.task.externalMessageId = receipt;
+										}
+										attempt.task.ackStage = "accepted_by_agent";
+										attempt.task.stateFreshness = "live_stream";
 										attempt.task.updatedAt = Date.now();
 										store.save(attempt);
 										publish({ type: "status", status: "running" });
@@ -255,6 +274,16 @@ async function runAgentTask(
 	attempt.task.updatedAt = attempt.task.endedAt;
 	attempt.finalText = outcome?.text || attempt.finalText;
 	attempt.usage = outcome?.usage;
+	attempt.task.ackStage =
+		attempt.task.status === "completed"
+			? "completed"
+			: attempt.task.status === "cancelled"
+				? "cancelled"
+				: attempt.task.status === "unconfirmed"
+					? "unconfirmed"
+					: "failed";
+	attempt.task.replayState = attempt.task.status === "unconfirmed" ? "unavailable" : "complete";
+	attempt.task.stateFreshness = attempt.task.status === "unconfirmed" ? "replayed" : "cached_snapshot";
 	const confirmedSession = outcome && outcome.status !== "unconfirmed" && outcome.resumable !== false;
 	attempt.resumable = Boolean(
 		attempt.task.externalSessionId &&

@@ -124,6 +124,7 @@ export const KB_PROCESSING_CWD = join(getAgent567HomePath(), "knowledges", "proc
 export const KB_PROCESSING_SESSION_DIR = projectStatePath(KB_PROCESSING_CWD, "sessions");
 
 const CONFIG_PATH = join(getAgent567HomePath(), "desktop-config.json");
+const CONFIG_BACKUP_PATH = `${CONFIG_PATH}.bak`;
 const DEFAULT_CONFIG: DesktopConfig = {
 	projects: [],
 	archivedProjects: [],
@@ -278,19 +279,43 @@ export function normalizeExternalAgentCliPaths(value: unknown): DesktopConfig["e
 
 export async function readDesktopConfig(): Promise<DesktopConfig> {
 	try {
-		const raw = await readFile(CONFIG_PATH, "utf8");
-		return parseDesktopConfig(JSON.parse(raw) as Record<string, unknown>);
+		return parseStoredDesktopConfig(await readFile(CONFIG_PATH, "utf8"));
 	} catch {
-		return { ...DEFAULT_CONFIG, sshHosts: sshHostStore.readSync() };
+		try {
+			return parseStoredDesktopConfig(await readFile(CONFIG_BACKUP_PATH, "utf8"));
+		} catch {
+			return { ...DEFAULT_CONFIG, sshHosts: sshHostStore.readSync() };
+		}
 	}
 }
 
 export function readConfigSync(): DesktopConfig {
 	try {
-		const raw = readFileSync(CONFIG_PATH, "utf8");
-		return parseDesktopConfig(JSON.parse(raw) as Record<string, unknown>);
+		return parseStoredDesktopConfig(readFileSync(CONFIG_PATH, "utf8"));
 	} catch {
-		return { ...DEFAULT_CONFIG, sshHosts: sshHostStore.readSync() };
+		try {
+			return parseStoredDesktopConfig(readFileSync(CONFIG_BACKUP_PATH, "utf8"));
+		} catch {
+			return { ...DEFAULT_CONFIG, sshHosts: sshHostStore.readSync() };
+		}
+	}
+}
+
+function parseStoredDesktopConfig(raw: string): DesktopConfig {
+	const parsed: unknown = JSON.parse(raw);
+	if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+		throw new Error("Stored desktop config must be an object");
+	}
+	return parseDesktopConfig(parsed as Record<string, unknown>);
+}
+
+function backupValidDesktopConfig(): void {
+	try {
+		const raw = readFileSync(CONFIG_PATH, "utf8");
+		parseStoredDesktopConfig(raw);
+		atomicWriteJSON(CONFIG_BACKUP_PATH, JSON.parse(raw) as Record<string, unknown>);
+	} catch {
+		// Keep the previous backup when the current file is missing or malformed.
 	}
 }
 
@@ -385,6 +410,7 @@ function emitConfigChanged(previous: DesktopConfig, next: DesktopConfig): void {
 export async function writeDesktopConfig(config: DesktopConfig): Promise<void> {
 	await withDesktopConfigMutation(async () => {
 		const previous = await readDesktopConfig();
+		backupValidDesktopConfig();
 		atomicWriteJSON(CONFIG_PATH, { ...config, sshHosts: undefined });
 		emitConfigChanged(previous, config);
 	});
@@ -395,6 +421,7 @@ export async function updateDesktopConfig(mutate: Parameters<DesktopConfigUpdate
 	return withDesktopConfigMutation(async () => {
 		const previous = await readDesktopConfig();
 		const next = await mutate(previous);
+		backupValidDesktopConfig();
 		atomicWriteJSON(CONFIG_PATH, { ...next, sshHosts: undefined });
 		emitConfigChanged(previous, next);
 		return next;

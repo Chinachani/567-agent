@@ -1,9 +1,13 @@
 import type {
 	AcpDeliveryCheck,
+	AgentAckStage,
 	AgentErrorCode,
+	AgentReplayState,
 	AgentSessionHistory,
+	AgentStateFreshness,
 	AgentTaskStatus,
 	AgentTurnUsage,
+	AgentWriterLockState,
 	LocalAgentClientId,
 } from "@567agent/agent-bridge";
 
@@ -51,6 +55,7 @@ export interface DesktopAgentSources {
 
 export interface DesktopAgentSession {
 	readonly selectionId: string;
+	readonly targetId?: string;
 	readonly displayId: string;
 	readonly title?: string;
 	readonly updatedAt?: number;
@@ -60,6 +65,9 @@ export interface DesktopAgentSession {
 	readonly readOnly?: boolean;
 	readonly historyOnly?: boolean;
 	readonly forkedFrom?: string;
+	readonly stateFreshness?: AgentStateFreshness;
+	readonly writerLockState?: AgentWriterLockState;
+	readonly observedAt?: number;
 }
 
 export interface DesktopAgentCatalog {
@@ -73,6 +81,8 @@ export interface DesktopAgentSend {
 	readonly requestId: string;
 	readonly prompt: string;
 	readonly checkedUnconfirmedRequestId?: string;
+	readonly targetId?: string;
+	readonly expectedStateRevision?: string;
 }
 
 export interface DesktopAgentApproval {
@@ -89,8 +99,18 @@ export interface DesktopAgentApproval {
 
 export interface DesktopAgentDelivery {
 	readonly requestId: string;
+	readonly targetId?: string;
 	readonly sessionId?: string;
 	readonly codexTurnId?: string;
+	readonly externalMessageId?: string;
+	readonly externalTurnId?: string;
+	readonly ackStage?: AgentAckStage;
+	readonly stateFreshness?: AgentStateFreshness;
+	readonly replayState?: AgentReplayState;
+	readonly lastBridgeSequence?: number;
+	readonly writerLockState?: AgentWriterLockState;
+	readonly stateRevision?: string;
+	readonly observedAt?: number;
 	readonly codexTurnInProgress?: boolean;
 	readonly status: AgentTaskStatus;
 	readonly prompt: string;

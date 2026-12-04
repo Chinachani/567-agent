@@ -1,6 +1,5 @@
-import { randomUUID } from "node:crypto";
 import type { Stats } from "node:fs";
-import { appendFile, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import type { ConversationDocument } from "@567agent/runtime-core/conversation";
 import {
 	type ConversationDocumentOperationRecord,
@@ -16,6 +15,7 @@ import {
 	parseConversationFile,
 	serializeConversationLine,
 } from "./conversation-file-codec.js";
+import { appendFileDurably, replaceFileDurably } from "./durable-file.js";
 
 export type AppendableConversationRecord =
 	| ConversationEventRecord
@@ -71,14 +71,7 @@ export class ParsedConversationFileCache {
 				const completeText = text.slice(0, lastCompleteLine + 1);
 				// Only discard a torn tail after proving that the complete prefix is valid.
 				parseConversationFile(completeText, sessionId);
-				const temporaryPath = `${path}.${randomUUID()}.repair`;
-				try {
-					await writeFile(temporaryPath, completeText, { encoding: "utf8", mode: 0o600 });
-					await rename(temporaryPath, path);
-				} catch (error) {
-					await rm(temporaryPath, { force: true }).catch(() => undefined);
-					throw error;
-				}
+				await replaceFileDurably(path, completeText);
 				text = completeText;
 			}
 		}
@@ -103,7 +96,7 @@ export class ParsedConversationFileCache {
 		const text = lines.join("");
 		const base = this.entries.get(sessionId);
 		this.entries.delete(sessionId);
-		await appendFile(path, text, "utf8");
+		await appendFileDurably(path, text);
 		if (!base || base !== previous) return;
 
 		let identity: ConversationFileIdentity;

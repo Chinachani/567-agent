@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { appendFile, mkdir, open, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, open, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import {
 	applyConversationDocumentCommand,
@@ -56,6 +56,7 @@ import {
 } from "./conversation-file-codec.js";
 import { acquireConversationFileLock } from "./conversation-file-lock.js";
 import { publishConversationFileExclusive } from "./conversation-file-publisher.js";
+import { appendFileDurably, replaceFileDurably } from "./durable-file.js";
 import { nodeErrorCode } from "./node-error-code.js";
 import { ParsedConversationFileCache, type ParsedConversationState } from "./parsed-conversation-file-cache.js";
 
@@ -363,7 +364,7 @@ export class FileConversationRepository
 					);
 					targetPublished = true;
 					this.parsedFiles.forget(input.sourceSessionId);
-					await appendFile(sourceSessionPath, serializeConversationLine(transferredRecord), "utf8");
+					await appendFileDurably(sourceSessionPath, serializeConversationLine(transferredRecord));
 				} catch (error) {
 					if (targetPublished) await rm(sessionPath, { force: true });
 					throw error;
@@ -466,17 +467,7 @@ export class FileConversationRepository
 					snapshot,
 				};
 				const target = this.snapshotPath(sessionId);
-				const temporary = `${target}.${randomUUID()}.tmp`;
-				try {
-					await writeFile(temporary, `${JSON.stringify(record)}\n`, {
-						encoding: "utf8",
-						flag: "wx",
-					});
-					await rename(temporary, target);
-				} catch (error) {
-					await rm(temporary, { force: true });
-					throw error;
-				}
+				await replaceFileDurably(target, `${JSON.stringify(record)}\n`);
 			}),
 		);
 	}

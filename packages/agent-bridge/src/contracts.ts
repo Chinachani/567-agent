@@ -5,7 +5,30 @@ export type ExternalAgentClientId = LocalAgentClientId | "claude" | "opencode" |
 
 export type AgentHost = { readonly kind: "local" } | { readonly kind: "ssh"; readonly hostId: string };
 
-export type AgentProtocol = "dsh-sdk-jsonrpc" | "pi-jsonl" | "codex-app-server" | "claude-stream-json" | "acp-v1";
+export type AgentProtocol =
+	| "dsh-sdk-jsonrpc"
+	| "pi-jsonl"
+	| "codex-app-server"
+	| "claude-stream-json"
+	| "acp-v1"
+	| "acp-v2"
+	| "opencode-http-sse";
+
+export type AgentStateFreshness = "live_stream" | "live_rpc" | "replayed" | "cached_snapshot" | "deactivated_readonly";
+
+export type AgentWriterLockState = "free" | "busy_local" | "busy_remote" | "unknown";
+
+export type AgentAckStage =
+	| "persisted_local"
+	| "dispatched"
+	| "accepted_by_agent"
+	| "streaming"
+	| "completed"
+	| "unconfirmed"
+	| "failed"
+	| "cancelled";
+
+export type AgentReplayState = "idle" | "replaying" | "complete" | "unavailable";
 
 export interface AgentTarget {
 	readonly id: string;
@@ -69,7 +92,13 @@ export interface AgentTask {
 	readonly externalSessionId?: string;
 	readonly codexTurnId?: string;
 	readonly dshMessageId?: string;
+	readonly externalMessageId?: string;
+	readonly externalTurnId?: string;
 	readonly workspaceId?: string;
+	readonly ackStage?: AgentAckStage;
+	readonly lastBridgeSequence?: number;
+	readonly stateFreshness?: AgentStateFreshness;
+	readonly replayState?: AgentReplayState;
 	readonly status: AgentTaskStatus;
 	readonly prompt: string;
 	readonly createdAt: number;
@@ -125,11 +154,15 @@ export interface AgentProcessSpec {
 export interface AgentCatalogSession {
 	readonly externalSessionId: string;
 	readonly cwd: string;
+	readonly targetId?: string;
 	readonly title?: string;
 	readonly updatedAt?: number;
 	readonly section?: { readonly id: string; readonly name: string };
 	readonly model?: string;
 	readonly modelProvider?: string;
+	readonly stateFreshness?: AgentStateFreshness;
+	readonly writerLockState?: AgentWriterLockState;
+	readonly observedAt?: number;
 }
 
 export interface AgentHistoryMessage {
@@ -158,6 +191,9 @@ export interface AgentSessionHistory {
 	readonly modelProvider?: string;
 	readonly messages: readonly AgentHistoryMessage[];
 	readonly truncated: boolean;
+	readonly stateFreshness?: AgentStateFreshness;
+	readonly replayState?: AgentReplayState;
+	readonly observedAt?: number;
 	readonly usageSummary?: {
 		readonly own: AgentHistoryUsageSummary;
 		readonly withSubagents?: AgentHistoryUsageSummary & { readonly subagents: number };

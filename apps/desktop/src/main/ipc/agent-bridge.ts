@@ -24,6 +24,14 @@ const send = z.strictObject({
 		.min(1)
 		.max(64 * 1024),
 	checkedUnconfirmedRequestId: uuid.optional(),
+	targetId: z
+		.string()
+		.regex(/^[a-f0-9]{64}$/u)
+		.optional(),
+	expectedStateRevision: z
+		.string()
+		.regex(/^[a-f0-9]{64}$/u)
+		.optional(),
 });
 const executablePath = z.strictObject({
 	client: z.custom<LocalAgentClientId>(isLocalAgentClient),

@@ -1610,3 +1610,51 @@ it("rejects a native session reopened in a different working directory before se
 		.toMatchObject({ status: "failed", errorMessage: expect.stringContaining("another project directory") });
 	expect(onPrompt).not.toHaveBeenCalled();
 });
+
+it("exposes a stable target and rejects a stale cross-agent state revision", async () => {
+	const { cwd, root, scope, files } = await configure("codex", false);
+	const open = vi.fn(async (spec: AgentProcessSpec) => localProcess(spec, { onPrompt: vi.fn() }));
+	const bridge = new DesktopAgentBridge({
+		canSend: () => true,
+		root,
+		clients: () => TEST_CLIENTS,
+		hosts: async () => [],
+		projects: async () => [{ path: cwd }],
+		execution: () => ({ files, open }),
+	});
+	const first = await bridge.catalog(scope);
+	const second = await bridge.catalog(scope);
+	open.mockClear();
+	expect(first.sessions[0]).toMatchObject({
+		targetId: second.sessions[0]!.targetId,
+		stateFreshness: "live_rpc",
+		writerLockState: "unknown",
+	});
+	const selected = first.sessions[0]!;
+	await expect(
+		bridge.send({
+			scope,
+			selectionId: selected.selectionId,
+			targetId: "0".repeat(64),
+			requestId: REQUEST,
+			prompt: "不会发送",
+		}),
+	).rejects.toThrow(/external session state changed/u);
+	expect(open).not.toHaveBeenCalled();
+	await bridge.send({ scope, selectionId: selected.selectionId, requestId: REQUEST, prompt: "读取状态" });
+	const completed = await vi.waitFor(async () => {
+		const delivery = await bridge.status(scope, selected.selectionId, REQUEST);
+		expect(delivery).toMatchObject({ status: "completed", ackStage: "completed", stateFreshness: "cached_snapshot" });
+		return delivery!;
+	});
+	expect(completed.stateRevision).toMatch(/^[a-f0-9]{64}$/u);
+	await expect(
+		bridge.send({
+			scope,
+			selectionId: selected.selectionId,
+			expectedStateRevision: "1".repeat(64),
+			requestId: NEXT,
+			prompt: "过期状态",
+		}),
+	).rejects.toThrow(/external session state changed/u);
+});

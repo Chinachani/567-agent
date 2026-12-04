@@ -11,6 +11,7 @@ export {
 export type { CodexRolloutReader, CodexRolloutReadRequest } from "./codex-history-usage.js";
 export type {
 	AcpDeliveryCheck,
+	AgentAckStage,
 	AgentApprovalRequest,
 	AgentCapabilities,
 	AgentCapability,
@@ -24,11 +25,14 @@ export type {
 	AgentProcessSpec,
 	AgentPromptOptions,
 	AgentProtocol,
+	AgentReplayState,
 	AgentSession,
 	AgentSessionHistory,
+	AgentStateFreshness,
 	AgentTarget,
 	AgentTask,
 	AgentTaskStatus,
+	AgentWriterLockState,
 	ExternalAgentClientId,
 	LocalAgentClientId,
 	SequencedAgentEvent,

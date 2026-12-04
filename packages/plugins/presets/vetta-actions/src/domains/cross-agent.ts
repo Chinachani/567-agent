@@ -20,9 +20,11 @@ type QueryInput =
 type SendInput = {
 	scope: Scope;
 	selectionId: string;
+	targetId?: string;
 	prompt: string;
 	requestId?: string;
 	checkedUnconfirmedRequestId?: string;
+	expectedStateRevision?: string;
 	/** Host-only approval routing metadata. It must not cross the Agent bridge boundary. */
 	approvalUi?: string;
 };
@@ -49,6 +51,12 @@ const sendSchema: PluginJsonSchema = {
 		selectionId: { type: "string", minLength: 1 },
 		prompt: { type: "string", minLength: 1, maxLength: 65536 },
 		requestId: { type: "string", description: "内部幂等编号。通常省略，由宿主生成；重试时只使用此前返回的 UUID。" },
+		targetId: { type: "string", pattern: "^[a-f0-9]{64}$", description: "查询结果返回的稳定会话标识，用于校验目标没有被替换。" },
+		expectedStateRevision: {
+			type: "string",
+			pattern: "^[a-f0-9]{64}$",
+			description: "最近一次状态查询返回的状态版本。状态变化后需要重新查询。",
+		},
 		checkedUnconfirmedRequestId: {
 			type: "string",
 			description: "仅在确认上一次未确认投递时填写此前返回的合法 UUID。",

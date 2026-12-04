@@ -1,6 +1,7 @@
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { RuntimeHostPathServices, RuntimeQueueSidecarStore } from "@567agent/runtime-core";
+import { replaceFileDurably } from "../conversation/durable-file.js";
 
 function queueSidecarPath(sessionPath: string): string {
 	return `${sessionPath}.queue.json`;
@@ -17,7 +18,7 @@ export const nodeRuntimeQueueSidecarStore: RuntimeQueueSidecarStore = {
 		return JSON.parse(raw) as unknown;
 	},
 	async write(sessionPath, snapshot) {
-		await writeFile(queueSidecarPath(sessionPath), JSON.stringify(snapshot), "utf8");
+		await replaceFileDurably(queueSidecarPath(sessionPath), JSON.stringify(snapshot));
 	},
 	async remove(sessionPath) {
 		await rm(queueSidecarPath(sessionPath), { force: true });

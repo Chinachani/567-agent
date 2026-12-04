@@ -35,6 +35,7 @@
 		"writerConflict": "Codex is using this session in another client. Finish its current turn or close that session, then retry.",
 		"clientUnavailable": "The External Session Bridge client {{client}} is not available on this computer.",
 		"sendDisabled": "External message authorization is off. Enable it in Settings → Extensions → External Session Bridge first.",
+		"staleState": "The external session state changed. Read the current status before sending again.",
 		"forkUnsupported": "Only Codex sessions can create a branch controlled by 567 Agent.",
 		"savedLocalOnly": "Saved sessions are available for local clients only.",
 		"codexSessionUnavailable": "The current Codex account cannot find this session in the project. Check the signed-in account and refresh the list.",

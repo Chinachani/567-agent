@@ -35,6 +35,7 @@
 		"writerConflict": "Codex 正在其他客户端使用这个会话。请先结束原客户端的当前回合或关闭该会话，再重试。",
 		"clientUnavailable": "外部会话桥接客户端 {{client}} 尚未检测到可用的本地入口。",
 		"sendDisabled": "外部会话桥接的外部消息授权已关闭，请先在设置 → 扩展 → 外部会话桥接中开启。",
+		"staleState": "外部会话状态已经变化，请重新读取状态后再发送。",
 		"forkUnsupported": "只有 Codex 会话支持创建由 567 Agent 控制的分支。",
 		"savedLocalOnly": "仅支持保存本机客户端的会话。",
 		"codexSessionUnavailable": "当前 Codex 账号在此项目中找不到该会话。请刷新列表并确认登录账号。",

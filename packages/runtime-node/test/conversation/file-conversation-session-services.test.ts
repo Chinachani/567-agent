@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
+import { appendFile, mkdtemp, readdir, readFile, rename, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { MessageAppendedEvent, TurnCompletedEvent, TurnStartedEvent } from "@567agent/runtime-core/kernel";
@@ -68,6 +68,43 @@ describe("Greenfield runtime session services", () => {
 		const [session] = await catalog.listSessions(cwd, rootDir);
 
 		expect(session?.modifiedAt).toBe(touchedAt.getTime());
+	});
+
+	it("recovers a fully written publication left behind by an interrupted shutdown", async () => {
+		const rootDir = await createTemporaryRoot();
+		const cwd = join(rootDir, "workspace");
+		const repository = new FileConversationRepository({ rootDir });
+		const sessionId = "orphaned-publication";
+		await repository.create({ sessionId, createdAt: 10, cwd });
+		const sessionPath = repository.resolveConversationPath(sessionId);
+		await repository.close();
+		const temporaryPath = `${sessionPath}.interrupted.publish.tmp`;
+		await rename(sessionPath, temporaryPath);
+
+		const catalog = new FileConversationRuntimeSessionCatalog();
+		await expect(catalog.listSessions(cwd, rootDir)).resolves.toEqual([
+			expect.objectContaining({ id: sessionId, path: sessionPath }),
+		]);
+		expect(await readdir(rootDir)).toEqual([expect.stringContaining("conversation.jsonl")]);
+	});
+
+	it("keeps a session visible when shutdown tears only the final journal record", async () => {
+		const rootDir = await createTemporaryRoot();
+		const cwd = join(rootDir, "workspace");
+		const repository = new FileConversationRepository({ rootDir });
+		const sessionId = "torn-tail-session";
+		await repository.create({ sessionId, createdAt: 10, cwd });
+		const sessionPath = repository.resolveConversationPath(sessionId);
+		await repository.close();
+		await appendFile(sessionPath, '{"recordType":"conversation.event"', "utf8");
+
+		await expect(new FileConversationRuntimeSessionCatalog().listSessions(cwd, rootDir)).resolves.toEqual([
+			expect.objectContaining({ id: sessionId, path: sessionPath }),
+		]);
+		const reopened = new FileConversationRepository({ rootDir });
+		await expect(reopened.load(sessionId)).resolves.toMatchObject({ sessionId, version: 0 });
+		await reopened.close();
+		expect(await readFile(sessionPath, "utf8")).toMatch(/\n$/);
 	});
 
 	it("lists, reads, renames and deletes conversation artifacts without exposing storage details", async () => {

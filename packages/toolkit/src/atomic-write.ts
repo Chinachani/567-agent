@@ -1,15 +1,5 @@
-import {
-	closeSync,
-	existsSync,
-	fsyncSync,
-	mkdirSync,
-	openSync,
-	renameSync,
-	unlinkSync,
-	writeFileSync,
-	writeSync,
-} from "node:fs";
-import { mkdir, open, rename, unlink, writeFile } from "node:fs/promises";
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, renameSync, unlinkSync, writeSync } from "node:fs";
+import { mkdir, open, rename, unlink } from "node:fs/promises";
 import { dirname } from "node:path";
 
 /**
@@ -44,7 +34,7 @@ export function atomicWriteFile(path: string, data: string): void {
 				renameSync(tmpPath, path);
 				return;
 			} catch {
-				writeFileSync(path, data, "utf8");
+				writeFileDurablySync(path, data);
 				try {
 					if (existsSync(tmpPath)) unlinkSync(tmpPath);
 				} catch {}
@@ -86,7 +76,7 @@ export async function atomicWriteFileAsync(path: string, data: string): Promise<
 				await rename(tmpPath, path);
 				return;
 			} catch {
-				await writeFile(path, data, "utf8");
+				await writeFileDurably(path, data);
 				await unlink(tmpPath).catch(() => {});
 				return;
 			}
@@ -97,4 +87,24 @@ export async function atomicWriteFileAsync(path: string, data: string): Promise<
 
 export async function atomicWriteJSONAsync(path: string, value: unknown): Promise<void> {
 	await atomicWriteFileAsync(path, JSON.stringify(value, null, 2));
+}
+
+function writeFileDurablySync(path: string, data: string): void {
+	const fd = openSync(path, "w");
+	try {
+		writeSync(fd, data, undefined, "utf8");
+		fsyncSync(fd);
+	} finally {
+		closeSync(fd);
+	}
+}
+
+async function writeFileDurably(path: string, data: string): Promise<void> {
+	const file = await open(path, "w");
+	try {
+		await file.writeFile(data, "utf8");
+		await file.sync();
+	} finally {
+		await file.close();
+	}
 }

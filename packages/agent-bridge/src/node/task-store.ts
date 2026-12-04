@@ -3,7 +3,15 @@ import { linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, wri
 import { join } from "node:path";
 import type { SubagentRecoveryState } from "@567agent/runtime-subagents";
 import { z } from "zod";
-import { type AcpDeliveryCheck, type AgentTask, isLocalAgentClient, type LocalAgentClientId } from "../index.js";
+import {
+	type AcpDeliveryCheck,
+	type AgentAckStage,
+	type AgentReplayState,
+	type AgentStateFreshness,
+	type AgentTask,
+	isLocalAgentClient,
+	type LocalAgentClientId,
+} from "../index.js";
 import { agentTurnUsageSchema } from "../usage.js";
 
 const localClient = z.custom<LocalAgentClientId>(isLocalAgentClient);
@@ -19,6 +27,18 @@ const acpDeliveryCheck = z.discriminatedUnion("outcome", [
 	z.object({ checkedAt: z.number(), outcome: z.enum(["unavailable", "failed"]) }),
 ]);
 const nativeId = z.union([id, z.string().regex(/^pending-external-[^/\\]{1,128}$/u)]);
+const ackStage = z.enum([
+	"persisted_local",
+	"dispatched",
+	"accepted_by_agent",
+	"streaming",
+	"completed",
+	"unconfirmed",
+	"failed",
+	"cancelled",
+]);
+const stateFreshness = z.enum(["live_stream", "live_rpc", "replayed", "cached_snapshot", "deactivated_readonly"]);
+const replayState = z.enum(["idle", "replaying", "complete", "unavailable"]);
 const nativeState = z.object({
 	agents: z
 		.array(
@@ -65,6 +85,12 @@ const state = z.object({
 		externalSessionId: z.string().optional(),
 		codexTurnId: z.string().min(1).max(512).optional(),
 		dshMessageId: z.string().min(1).max(512).optional(),
+		externalMessageId: z.string().min(1).max(512).optional(),
+		externalTurnId: z.string().min(1).max(512).optional(),
+		ackStage: ackStage.optional(),
+		lastBridgeSequence: z.number().int().nonnegative().optional(),
+		stateFreshness: stateFreshness.optional(),
+		replayState: replayState.optional(),
 		status: z.enum(["queued", "starting", "running", "completed", "cancelled", "failed", "unconfirmed"]),
 		prompt: z.string(),
 		createdAt: z.number(),
@@ -84,6 +110,30 @@ export type AgentAttempt = z.infer<typeof state>;
 
 export function agentTaskStatus(task: AgentTask): AgentTask["status"] {
 	return task.endedAt === undefined ? "unconfirmed" : task.status;
+}
+
+export function agentAckStage(task: AgentTask): AgentAckStage {
+	if (task.ackStage) return task.ackStage;
+	if (task.endedAt === undefined) {
+		if (task.codexTurnId || task.dshMessageId || task.externalMessageId || task.externalTurnId)
+			return "accepted_by_agent";
+		return "unconfirmed";
+	}
+	if (task.status === "completed") return "completed";
+	if (task.status === "cancelled") return "cancelled";
+	if (task.status === "failed") return "failed";
+	return "dispatched";
+}
+
+export function agentStateFreshness(task: AgentTask, active = false): AgentStateFreshness {
+	if (active) return "live_stream";
+	if (task.stateFreshness) return task.stateFreshness;
+	return task.endedAt === undefined ? "replayed" : "cached_snapshot";
+}
+
+export function agentReplayState(task: AgentTask): AgentReplayState {
+	if (task.replayState) return task.replayState;
+	return task.endedAt === undefined ? "unavailable" : "complete";
 }
 
 export class AgentTaskStore {
