@@ -4,6 +4,7 @@ import { disposeSshPortForwards } from "./ssh/port-forward-service.js";
 import { disposeAllTerminals } from "./terminal/terminal-owner.js";
 import "./windows-data-bootstrap.js";
 import "./telemetry/bootstrap.js";
+import { spawn } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -35,6 +36,7 @@ import { parseActionCliCommand, runActionCliCommand } from "./cli/action-command
 import { parseAgentRpcCommand, runAgentRpcCommand } from "./cli/agent-rpc-command.js";
 import { parseHelpCliCommand, runHelpCliCommand } from "./cli/help-command.js";
 import { parseOcrCliCommand, runOcrCliCommand } from "./cli/ocr-command.js";
+import { parsePackagedAgentCliCommand } from "./cli/packaged-agent-cli-command.js";
 import { parsePdfCliCommand, runPdfCliCommand } from "./cli/pdf-command.js";
 import { ensureAgent567CommandShim, ensureDevAgent567CliShim, ensureDevCliShim } from "./dev-cli-shim.js";
 import {
@@ -134,6 +136,27 @@ const devMainEntryPath = join(appRoot, "dist/main/index.js");
 const packagedCliBinaryName = process.platform === "win32" ? "567-agent.exe" : "567-agent";
 const packagedCliPlatformTag = `${process.platform}-${process.arch}`;
 const packagedCliAppPath = join(process.resourcesPath, "cli-app", "bin", packagedCliPlatformTag, packagedCliBinaryName);
+const packagedAgentCliArgs = parsePackagedAgentCliCommand(process.argv, app.isPackaged);
+
+function runPackagedAgentCli(args: readonly string[]): Promise<number> {
+	return new Promise((resolve) => {
+		const child = spawn(packagedCliAppPath, [...args], {
+			cwd: process.cwd(),
+			env: process.env,
+			stdio: "inherit",
+			windowsHide: true,
+		});
+		child.once("error", (error) => {
+			process.stderr.write(
+				`567 Agent bridge CLI could not start: ${error instanceof Error ? error.message : String(error)}\n`,
+			);
+			resolve(1);
+		});
+		child.once("exit", (code, signal) => {
+			resolve(code ?? (signal ? 1 : 0));
+		});
+	});
+}
 // Command-specific parsers run before the top-level help parser so commands
 // like `action -h` and `ocr -h` can render their own help text.
 const ocrCliCommand = parseOcrCliCommand(process.argv);
@@ -155,7 +178,8 @@ const isCliMode =
 	ocrCliCommand !== null ||
 	actionCliCommand !== null ||
 	helpCliCommand !== null ||
-	agentRpcArgs !== null;
+	agentRpcArgs !== null ||
+	packagedAgentCliArgs !== null;
 
 initializeMainTelemetry({ enabled: !isCliMode });
 
@@ -226,7 +250,9 @@ if (isCliMode) {
 					? `agent567-action-cli-${process.pid}`
 					: helpCliCommand !== null
 						? `agent567-help-cli-${process.pid}`
-						: `agent567-agent-rpc-${process.pid}`;
+						: packagedAgentCliArgs !== null
+							? `agent567-agent-bridge-cli-${process.pid}`
+							: `agent567-agent-rpc-${process.pid}`;
 	app.setPath("userData", join(tmpdir(), cliUserDataDir));
 	app.commandLine.appendSwitch("disable-gpu");
 	app.commandLine.appendSwitch("disable-gpu-shader-disk-cache");
@@ -414,6 +440,12 @@ if (!gotSingleLock) {
 			registerLocalNetworkAccess();
 			installChromiumFetchForMain();
 			const exitCode = await runAgentRpcCommand(agentRpcArgs);
+			app.exit(exitCode);
+			return;
+		}
+
+		if (packagedAgentCliArgs) {
+			const exitCode = await runPackagedAgentCli(packagedAgentCliArgs);
 			app.exit(exitCode);
 			return;
 		}

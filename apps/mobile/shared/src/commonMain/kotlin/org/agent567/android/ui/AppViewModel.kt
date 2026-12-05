@@ -208,7 +208,8 @@ data class AppUiState(
     val topupMessage: String? = null,
     val sessionFilterIndex: Int = 0,
     val discoverChannelIndex: Int = 0,
-    val newConversationChannelIndex: Int = 0,
+    /** New conversations start in the phone-direct channel. Desktop pairing remains selectable. */
+    val newConversationChannelIndex: Int = 1,
     val devices: List<DesktopDevice> = emptyList(),
     val toolboxAbilities: List<RemoteToolboxAbility> = emptyList(),
     val toolboxLoading: Boolean = false,
@@ -1100,7 +1101,7 @@ class AppViewModel(
         navigate(AppRoute.DeviceCapabilities(deviceId, detail?.takeIf { it.deviceId == deviceId }?.fromChat))
     }
 
-    fun openNewConversation(channelIndex: Int = 0) {
+    fun openNewConversation(channelIndex: Int = 1) {
         _state.update { it.copy(newConversationChannelIndex = channelIndex) }
         navigate(AppRoute.NewConversation())
     }

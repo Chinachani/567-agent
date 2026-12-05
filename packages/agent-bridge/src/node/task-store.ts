@@ -75,6 +75,7 @@ const state = z.object({
 	dshProvider: z.string().optional(),
 	dshModel: z.string().optional(),
 	acpModel: z.string().optional(),
+	readOnlyAntigravity: z.boolean().optional(),
 	reportedModel: z.string().optional(),
 	task: z.object({
 		taskId: id,

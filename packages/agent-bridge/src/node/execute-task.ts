@@ -28,6 +28,7 @@ interface ExecuteOptions {
 	readonly dshProvider?: string;
 	readonly dshModel?: string;
 	readonly acpModel?: string;
+	readonly readOnlyAntigravity?: boolean;
 	readonly taskId: string;
 	readonly requestId: string;
 	readonly prompt: string;
@@ -59,6 +60,7 @@ export function executeAgentTask(store: AgentTaskStore, options: ExecuteOptions)
 		dshProvider: options.dshProvider,
 		dshModel: options.dshModel,
 		acpModel: options.acpModel,
+		readOnlyAntigravity: options.readOnlyAntigravity,
 		task: {
 			taskId,
 			requestId,
@@ -139,6 +141,7 @@ async function runAgentTask(
 						resumeExternalSessionId: external,
 						newClaudeSessionId: childId,
 						sandboxAntigravity: true,
+						readOnlyAntigravity: options.readOnlyAntigravity,
 					}),
 				);
 		const onAbort = () => {

@@ -52,6 +52,8 @@ Desktop 嵌入 `runAgentRuntimeCli` 时可通过可选的 `streamFn` 注入宿�
 
 `run` 支持 DSH、Pi、Codex、Claude Code、OpenCode 和反重力。DSH 默认使用 `deepseek-official` 和 `deepseek-v4-flash`，可通过 `--provider` 和 `--model` 指定 SDK 路线。`resume` 沿用该任务原先的项目和路线。CLI 转发请求时保留客户端自己的工具权限设置，收到需要交互确认的请求时拒绝或取消。
 
+需要在没有交互审批界面的环境中让反重力执行仓库只读审查时，可显式使用 `agents run antigravity --read-only`。该选项只对反重力开放，会同时启用反重力沙箱和显式权限旁路，并会记录到任务供后续 `resume` 使用。普通运行仍拒绝交互式权限请求。
+
 运行输出为 JSONL。事件按每次执行编号，最终 `result` 包含任务 ID、客户端会话 ID、状态、可用的最终文本和错误。`list` 按项目目录分组，可用 `--client` 和 `--cwd` 筛选 567 Agent 创建的会话。`status` 可在另一个终端查询最后记录，执行过程中查到 `unconfirmed` 表示结果仍未确认。退出码 `0` 表示成功，`1` 表示失败，`2` 表示结果未确认，`130` 表示已取消。
 
 脚本可在 `run` 和 `resume` 传入自己的 `--request-id UUID`。同一任务和请求 ID 使用相同输入重跑时，CLI 返回已记录结果。未确认的执行保留原记录，`resume` 仅对已确认可继续的会话开放。`--timeout-ms` 控制收到接收回执之后的等待时间，默认十分钟。按 `Ctrl+C` 请求中断。DSH SDK 缺少回合中断回执，因此关闭进程后仍可能报告 `unconfirmed`。

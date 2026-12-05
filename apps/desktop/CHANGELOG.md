@@ -9,6 +9,12 @@
 
 ## [Unreleased]
 
+- 修复 Linux 与 Windows 安装包直接执行 `567-agent agents ...` 时启动图形界面的问题；桌面主程序现在会把外部 Agent 桥接命令转发到内置 CLI，并保留标准 JSONL 输出。
+
+- 反重力桥接新增显式 `--read-only` 审查入口，使用沙箱运行并记录该模式供任务恢复；普通桥接仍沿用拒绝交互式权限请求的默认安全策略。
+
+- Android 新建会话默认进入手机直连通道，电脑会话仍可在新建页面中手动选择。
+
 - Linux x64 正式发布新增 DEB 与 RPM 安装包，并保留 AppImage；三种格式共用同一更新清单，客户端按当前安装方式选择更新包。发布流水线会检查包元数据和文件布局，并分别在 Ubuntu 与 Fedora 容器中完成真实安装后再上传；开发者也可通过独立的 `package:linux:appimage`、`:deb`、`:rpm` 和 `:tar.gz` 脚本只生成指定格式。
 
 - Windows x64 正式发布在现有 Inno 安装器之外新增 MSI 与 ZIP；自动更新仍只使用 Inno，补充制品在 Windows 构建机上解包验证版本目录后再上传。开发者可用 `package:win` 一次生成三种发布格式，也可通过 `package:win:inno`、`:msi`、`:zip` 和 `:portable` 单独打包。

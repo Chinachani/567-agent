@@ -83,6 +83,7 @@ export function buildAgentProcess(options: {
 	resumeExternalSessionId?: string;
 	newClaudeSessionId?: string;
 	sandboxAntigravity?: boolean;
+	readOnlyAntigravity?: boolean;
 }): AgentProcessSpec {
 	const { client, cwd, piSessionDir, resumeExternalSessionId } = options;
 	const command = options.executable?.trim() || getExternalAgentProfile(client).defaultCommand;
@@ -137,6 +138,14 @@ export function buildAgentProcess(options: {
 		case "opencode":
 			return { command, args: ["acp"], cwd };
 		case "antigravity":
-			return { command, args: options.sandboxAntigravity ? ["acp", "--sandbox"] : ["acp"], cwd };
+			return {
+				command,
+				args: [
+					"acp",
+					...(options.sandboxAntigravity ? ["--sandbox"] : []),
+					...(options.readOnlyAntigravity ? ["--dangerously-skip-permissions"] : []),
+				],
+				cwd,
+			};
 	}
 }

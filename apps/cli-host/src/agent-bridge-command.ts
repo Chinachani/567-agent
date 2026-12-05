@@ -30,6 +30,7 @@ Usage:
 
 Run and resume accept --request-id UUID and --timeout-ms MILLISECONDS (default 600000).
 DSH run accepts --provider and --model. OpenCode and Antigravity run accept --model MODEL_ID.
+Antigravity run accepts --read-only for an explicit sandboxed, non-interactive review.
 Ctrl+C requests cancellation.
 Output is JSON Lines. Use agents list to find sessions started by 567 Agent.
 `;
@@ -122,6 +123,7 @@ export async function runAgentBridgeCommand(argv: string[]): Promise<number> {
 				cwd: { type: "string" },
 				provider: { type: "string" },
 				model: { type: "string" },
+				"read-only": { type: "boolean" },
 			},
 		});
 		if (
@@ -160,6 +162,11 @@ export async function runAgentBridgeCommand(argv: string[]): Promise<number> {
 		const dshProvider = command === "resume" ? latest?.dshProvider : values.provider;
 		const dshModel = command === "resume" ? latest?.dshModel : client === "dsh" ? values.model : undefined;
 		const acpModel = command === "resume" ? latest?.acpModel : usesAcp ? values.model : undefined;
+		const readOnlyAntigravity =
+			command === "resume" ? latest?.readOnlyAntigravity : client === "antigravity" && values["read-only"] === true;
+		if (values["read-only"] === true && client !== "antigravity") {
+			throw new Error("--read-only is only supported for Antigravity review sessions");
+		}
 		const duplicate = store.read(taskId, normalizedRequestId);
 		if (duplicate) {
 			if (
@@ -169,6 +176,7 @@ export async function runAgentBridgeCommand(argv: string[]): Promise<number> {
 				duplicate.dshProvider !== dshProvider ||
 				duplicate.dshModel !== dshModel ||
 				duplicate.acpModel !== acpModel ||
+				duplicate.readOnlyAntigravity !== readOnlyAntigravity ||
 				(command === "resume" && duplicate.attempt === 1)
 			) {
 				throw new Error("The request ID already belongs to different input");
@@ -195,6 +203,7 @@ export async function runAgentBridgeCommand(argv: string[]): Promise<number> {
 				dshProvider,
 				dshModel,
 				acpModel,
+				readOnlyAntigravity,
 				taskId,
 				requestId: normalizedRequestId,
 				prompt: values.prompt,

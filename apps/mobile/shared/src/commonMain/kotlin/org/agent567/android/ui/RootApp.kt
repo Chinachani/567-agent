@@ -276,7 +276,7 @@ fun RootApp(
                                             title = item?.title.orEmpty(),
                                         )
                                     },
-                                    onNewConversation = { vm.openNewConversation(0) },
+                                    onNewConversation = { vm.openNewConversation() },
                                     onUseCloudAi = vm::openCloudConversation,
                                     taskCenterCount = homeAttentionCount,
                                     onOpenTaskCenter = vm::openTaskCenter,
@@ -296,7 +296,7 @@ fun RootApp(
                                     onRefreshSessions = vm::refreshSessions,
                                     onQueryChange = vm::setSessionQuery,
                                     onFilterChange = vm::setSessionFilter,
-                                    onNewConversation = { vm.openNewConversation(0) },
+                                    onNewConversation = { vm.openNewConversation() },
                                     onRenameSession = vm::renameSession,
                                     onDeleteSession = vm::deleteSession,
                                     confirmBeforeDelete = state.confirmBeforeDelete,

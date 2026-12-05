@@ -38,6 +38,21 @@ describe("external agent profiles", () => {
 		});
 	});
 
+	it("keeps the explicit Antigravity read-only review mode sandboxed", () => {
+		expect(
+			buildAgentProcess({
+				client: "antigravity",
+				cwd: "/work",
+				sandboxAntigravity: true,
+				readOnlyAntigravity: true,
+			}),
+		).toEqual({
+			command: "agy",
+			args: ["acp", "--sandbox", "--dangerously-skip-permissions"],
+			cwd: "/work",
+		});
+	});
+
 	it("includes the official user-level OpenCode installation directory", () => {
 		const paths = agentCliFallbacks("opencode");
 		const home = homedir();
