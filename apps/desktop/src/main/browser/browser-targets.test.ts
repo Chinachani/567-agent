@@ -17,10 +17,15 @@ const host = vi.hoisted(() => ({
 	prepare: vi.fn(async () => "/isolated/browser-extensions/playwright/0.4.0"),
 }));
 vi.mock("./bundled-extension.js", () => ({ prepareBundledExtension: host.prepare }));
+vi.mock("@567agent/action-rpc", () => ({ getAgent567HomePath: () => "/isolated/agent567" }));
 vi.mock("electron", () => ({
 	app: { getApplicationNameForProtocol: host.name, getApplicationInfoForProtocol: host.info },
 }));
-vi.mock("node:fs/promises", () => ({ constants: { F_OK: 0, X_OK: 1 }, access: host.access }));
+vi.mock("node:fs/promises", () => ({
+	constants: { F_OK: 0, X_OK: 1 },
+	access: host.access,
+	mkdir: vi.fn(async () => undefined),
+}));
 vi.mock("node:child_process", () => ({ spawn: host.spawn }));
 // Simulating process.platform must not depend on the runner's native path separator.
 vi.mock("node:path", async (importOriginal) => {
@@ -143,7 +148,13 @@ describe("browser setup OS boundary", () => {
 		expect(result).toEqual({ id: "msedge", extensionDirectory: "/isolated/browser-extensions/playwright/0.4.0" });
 		expect(host.spawn).toHaveBeenCalledWith(
 			"/opt/microsoft/msedge/msedge",
-			["edge://extensions/"],
+			[
+				"--user-data-dir=\\isolated\\agent567\\browser-profiles\\msedge",
+				"--load-extension=/isolated/browser-extensions/playwright/0.4.0",
+				"--no-first-run",
+				"--no-default-browser-check",
+				"about:blank",
+			],
 			expect.objectContaining({ shell: false }),
 		);
 	});

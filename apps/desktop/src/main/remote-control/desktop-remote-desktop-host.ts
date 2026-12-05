@@ -368,14 +368,13 @@ export async function startDesktopRemoteDesktopHost(
 				}
 				captureSourceSelected = true;
 				const primaryDisplay = screen.getPrimaryDisplay();
-				input.setCaptureTarget?.(
-					source.id.startsWith("screen:") && source.display_id === primaryDisplayId
-						? primaryDisplay.bounds
-						: undefined,
-				);
-				captureSourceSupportsRemoteInput =
-					input.pointerMode === "relative" ||
-					(source.id.startsWith("screen:") && source.display_id === primaryDisplayId);
+				const waylandSingleScreenWithoutDisplayId =
+					systemSelectedSource && source.id.startsWith("screen:") && source.display_id.length === 0;
+				const mapsToPrimaryDisplay =
+					source.id.startsWith("screen:") &&
+					(source.display_id === primaryDisplayId || waylandSingleScreenWithoutDisplayId);
+				input.setCaptureTarget?.(mapsToPrimaryDisplay ? primaryDisplay.bounds : undefined);
+				captureSourceSupportsRemoteInput = input.pointerMode === "relative" || mapsToPrimaryDisplay;
 				if (!captureSourceSupportsRemoteInput) {
 					grantRevision++;
 					inputEnabled = false;

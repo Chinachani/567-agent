@@ -179,10 +179,7 @@ export function BrowserConnectionSettingsView({ model }: { model: BrowserConnect
 								variant="primary"
 								size="sm"
 								disabled={busy || model.conflict || !model.canInstall}
-								onClick={() => {
-									if (model.preferBundledInstall) setGuideOpen(true);
-									actions.startInstall();
-								}}
+						onClick={actions.startInstall}
 							>
 								{labels.startInstall}
 							</Button>

@@ -100,6 +100,7 @@ actual fun RemoteDesktopSurface(
     }
     var fullscreen by remember(target) { mutableStateOf(false) }
     var typing by remember(session) { mutableStateOf<RemoteTyping?>(null) }
+    var shortcutEditorOpen by remember(session) { mutableStateOf(false) }
     val keyboardOpen = typing != null
     var remoteText by remember(target) { mutableStateOf("") }
     var directTouch by rememberSaveable(target) { mutableStateOf(true) }
@@ -148,8 +149,8 @@ actual fun RemoteDesktopSurface(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    fun closeFullscreen() { releaseControls(); typing = null; keyboardController?.hide(); fullscreen = false }
-    fun retry() { session.stop(); exited = false; typing = null; controlsBottomInsetPx = 0f; transform = RemoteViewTransform(); attempt++ }
+    fun closeFullscreen() { releaseControls(); shortcutEditorOpen = false; typing = null; keyboardController?.hide(); fullscreen = false }
+    fun retry() { session.stop(); exited = false; shortcutEditorOpen = false; typing = null; controlsBottomInsetPx = 0f; transform = RemoteViewTransform(); attempt++ }
     fun exit() { closeFullscreen(); exited = true; session.stop(); onExit() }
     fun sendRemoteText() {
         if (remoteText.isBlank() || remoteText.length > 256 || !textInputSupported || !inputEnabled) return
@@ -194,7 +195,7 @@ actual fun RemoteDesktopSurface(
         val isPhone = LocalConfiguration.current.smallestScreenWidthDp < 600
         val remotePortrait = frameWidth != null && frameHeight != null && frameHeight > frameWidth
         RemoteFullscreenOrientation(lockLandscape = isPhone && !remotePortrait)
-        fun closeKeyboard() { releaseControls(); typing = null }
+        fun closeKeyboard() { releaseControls(); shortcutEditorOpen = false; typing = null }
         fun openKeyboard() {
             releaseControls()
             pasteFeedback = null
@@ -206,12 +207,25 @@ actual fun RemoteDesktopSurface(
         val imeHeight = WindowInsets.ime.getBottom(LocalDensity.current)
         val imeVisible = WindowInsets.isImeVisible
         var seenIme by remember(typing) { mutableStateOf(false) }
-        LaunchedEffect(typing, imeHeight, imeVisible) {
+        LaunchedEffect(typing, imeHeight, imeVisible, shortcutEditorOpen) {
             if (typing == RemoteTyping.System && controlsBottomInsetPx < imeHeight.toFloat()) {
                 controlsBottomInsetPx = imeHeight.toFloat()
             }
             if (keyboardOpen && imeVisible) seenIme = true
-            if (keyboardOpen && seenIme && !imeVisible) closeKeyboard()
+            if (keyboardOpen && seenIme && !imeVisible && !shortcutEditorOpen) {
+                // Tapping a quick key can briefly make the IME report itself as hidden
+                // while the 1dp editor keeps focus. Do not tear down the whole keyboard
+                // surface until the hidden state survives a short settling window.
+                kotlinx.coroutines.delay(450)
+                if (keyboardOpen && seenIme && !shortcutEditorOpen) closeKeyboard()
+            }
+        }
+        LaunchedEffect(shortcutEditorOpen, typing) {
+            if (!shortcutEditorOpen && typing == RemoteTyping.System) {
+                seenIme = false
+                kotlinx.coroutines.delay(100)
+                if (keyboardOpen) dialogKeyboard?.show()
+            }
         }
         LaunchedEffect(typing) {
             if (typing == RemoteTyping.Draft) {
@@ -306,6 +320,7 @@ actual fun RemoteDesktopSurface(
                             onKey = { code, action -> if (typing == RemoteTyping.System || action == "up") session.sendKey(code, action) },
                             onDismiss = { closeKeyboard(); dialogKeyboard?.hide() }, grip = grip,
                             enabled = inputEnabled,
+                            onShortcutEditorOpenChange = { shortcutEditorOpen = it },
                         )
                     } else if (typing == RemoteTyping.Draft) Surface(color = MaterialTheme.colorScheme.surface) {
                         val shiftedTransform = transformRemoteView(

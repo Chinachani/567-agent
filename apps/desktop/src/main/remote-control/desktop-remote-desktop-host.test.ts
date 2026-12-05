@@ -179,6 +179,19 @@ it("shows approval independently when the main window is hidden in the tray", as
 });
 
 it.runIf(process.platform === "linux")(
+	"maps a sole Wayland screen source without a display id to the primary display for tablet input",
+	async () => {
+		vi.stubEnv("XDG_SESSION_TYPE", "wayland");
+		const source = { id: "screen:0:0", display_id: "", name: "" } as DesktopCapturerSource;
+		os.sources.mockResolvedValue([source]);
+		os.consent.mockResolvedValue({ response: 0 });
+		await start();
+		expect((await capture())?.video).toBe(source);
+		expect(os.captureTarget).toHaveBeenLastCalledWith({ x: 0, y: 0, width: 1920, height: 1080 });
+	},
+);
+
+it.runIf(process.platform === "linux")(
 	"uses the sole system-selected Wayland source directly on initial capture and after sharing is stopped",
 	async () => {
 		vi.stubEnv("XDG_SESSION_TYPE", "wayland");

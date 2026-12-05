@@ -428,7 +428,14 @@ function abortable<T>(signal: AbortSignal, operation: Promise<T>): Promise<T> {
 	});
 }
 
-/** Never infer a monitor from dimensions alone: origin, size and a single stream must agree. */
+/**
+ * Match the single compositor monitor selected for capture.
+ *
+ * Electron reports logical desktop bounds while ScreenCast portals may report
+ * physical pixels on a scaled Wayland display. The source must still be a
+ * single monitor with the same origin and aspect ratio. When the portal uses
+ * a uniform scale, retain its physical size for NotifyPointerMotionAbsolute.
+ */
 function matchPortalMonitor(value: unknown, target: RemoteCaptureTarget): PortalInputState["absolute"] {
 	if (!Array.isArray(value) || value.length !== 1) return undefined;
 	const stream: unknown = value[0];
@@ -441,7 +448,20 @@ function matchPortalMonitor(value: unknown, target: RemoteCaptureTarget): Portal
 	const type = props.source_type instanceof Variant ? props.source_type.value : undefined;
 	if (type !== 1 || !Array.isArray(position) || !Array.isArray(size) || position.length !== 2 || size.length !== 2)
 		return undefined;
-	if (position[0] !== target.x || position[1] !== target.y || size[0] !== target.width || size[1] !== target.height)
+	const [portalX, portalY] = position;
+	const [portalWidth, portalHeight] = size;
+	if (
+		![portalX, portalY, portalWidth, portalHeight].every(
+			(entry) => (Number.isSafeInteger(entry) && entry > 0) || entry === 0,
+		)
+	)
 		return undefined;
-	return { stream: Number(id), width: target.width, height: target.height };
+	const scaleX = portalWidth / target.width;
+	const scaleY = portalHeight / target.height;
+	if (!Number.isFinite(scaleX) || !Number.isFinite(scaleY) || scaleX <= 0 || scaleY <= 0) return undefined;
+	// Uniform compositor scaling is expected. Keep the tolerance tight enough to
+	// reject a different monitor while accepting integer logical/physical ratios.
+	if (Math.abs(scaleX - scaleY) > 0.01 || scaleX < 0.5 || scaleX > 4) return undefined;
+	if (Math.abs(portalX - target.x * scaleX) > 1 || Math.abs(portalY - target.y * scaleY) > 1) return undefined;
+	return { stream: Number(id), width: portalWidth, height: portalHeight };
 }

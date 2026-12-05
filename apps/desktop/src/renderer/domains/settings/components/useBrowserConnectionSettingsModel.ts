@@ -222,7 +222,9 @@ export function useBrowserConnectionSettingsModel(): BrowserConnectionSettingsMo
 		}
 	};
 	return {
-		preferBundledInstall: target === "msedge",
+		// The signed package is local, so the offline setup is available for every
+		// detected Chromium-family target instead of only Edge.
+		preferBundledInstall: isBrowserTargetId(target),
 		extensionDirectory,
 		copiedDirectory,
 		target,
@@ -282,9 +284,7 @@ export function useBrowserConnectionSettingsModel(): BrowserConnectionSettingsMo
 			title: t("browserConnection.title"),
 			description: t("browserConnection.description"),
 			setup: t("browserConnection.setup"),
-			startInstall: t(
-				target === "msedge" ? "browserConnection.startBundledInstall" : "browserConnection.startInstall",
-			),
+			startInstall: t("browserConnection.startBundledInstall"),
 			connection: t("browserConnection.connection"),
 			state: t(
 				loading
@@ -344,7 +344,7 @@ export function useBrowserConnectionSettingsModel(): BrowserConnectionSettingsMo
 		},
 		actions: {
 			startInstall: () => {
-				void updateConnection(target === "msedge" ? "bundled" : "install");
+				void updateConnection("bundled");
 			},
 			prepareBundle: () => {
 				void updateConnection("bundled");

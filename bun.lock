@@ -69,7 +69,7 @@
     },
     "apps/desktop": {
       "name": "@567agent/desktop",
-      "version": "1.6.7",
+      "version": "1.6.8",
       "dependencies": {
         "@567agent/action-rpc": "workspace:*",
         "@567agent/agent-bridge": "workspace:*",

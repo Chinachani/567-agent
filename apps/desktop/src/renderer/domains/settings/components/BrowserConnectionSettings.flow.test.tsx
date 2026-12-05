@@ -56,7 +56,7 @@ async function openSettings(): Promise<ReturnType<typeof userEvent.setup>> {
 	const user = userEvent.setup();
 	render(<BrowserConnectionSettings />);
 	await waitFor(() =>
-		expect(screen.getByRole("button", { name: "打开安装页并启用连接" }).hasAttribute("disabled")).toBe(false),
+		expect(screen.getByRole("button", { name: "启动内置扩展并启用连接" }).hasAttribute("disabled")).toBe(false),
 	);
 	return user;
 }
@@ -77,13 +77,13 @@ describe("current browser extension setup", () => {
 		expect(set).not.toHaveBeenCalled();
 		await act(async () => releasePaint());
 		await waitFor(() =>
-			expect(screen.getByRole("button", { name: "打开安装页并启用连接" }).hasAttribute("disabled")).toBe(false),
+			expect(screen.getByRole("button", { name: "启动内置扩展并启用连接" }).hasAttribute("disabled")).toBe(false),
 		);
 		const guideButton = screen.getByRole("button", { name: "安装与连接指南" });
 		expect(screen.getByText("未配置")).toBeTruthy();
 		await user.click(guideButton);
 		const guide = screen.getByRole("dialog", { name: "安装与连接指南" });
-		expect(within(guide).getAllByRole("listitem")).toHaveLength(3);
+		expect(within(guide).getAllByRole("listitem")).toHaveLength(6);
 		expect(document.activeElement).toBe(within(guide).getByRole("heading", { name: "安装与连接指南" }));
 		await user.click(within(guide).getByRole("button", { name: "打开官方安装页" }));
 		await user.keyboard("{Escape}");
@@ -94,7 +94,7 @@ describe("current browser extension setup", () => {
 		await user.type(screen.getByLabelText("浏览器用户配置目录名（可选）"), "Profile 2");
 		// A different settings surface changed another connection since the initial read.
 		config.mcpServers.later = { command: "later-connector" };
-		await user.click(screen.getByRole("button", { name: "打开安装页并启用连接" }));
+		await user.click(screen.getByRole("button", { name: "启动内置扩展并启用连接" }));
 		await screen.findByRole("status");
 		expect(screen.getByText("本机已配置 · 尚未连接")).toBeTruthy();
 		expect(config.mcpServers.personal).toEqual({ command: "custom-connector", env: { USER_CONFIG: "keep" } });
@@ -109,7 +109,7 @@ describe("current browser extension setup", () => {
 				PLAYWRIGHT_MCP_BROWSER: "chrome",
 			},
 		});
-		expect(screen.getByRole("status").textContent).toContain("请在浏览器中完成添加扩展");
+		expect(screen.getByRole("status").textContent).toContain("独立浏览器已启动");
 		page.unmount();
 		await openSettingsForExisting();
 		expect(screen.getByText("本机已配置 · 尚未连接")).toBeTruthy();
@@ -119,14 +119,14 @@ describe("current browser extension setup", () => {
 		expect(config.mcpServers[CURRENT_BROWSER_SERVER_NAME]).toMatchObject({
 			env: { PLAYWRIGHT_MCP_EXTENSION_TOKEN: "test-pairing-token" },
 		});
-		await user.click(screen.getByRole("button", { name: "打开安装页并启用连接" }));
+		await user.click(screen.getByRole("button", { name: "启动内置扩展并启用连接" }));
 		await waitFor(() => expect(config.mcpServers[CURRENT_BROWSER_SERVER_NAME].disabled).toBe(false));
 	});
 
 	it("never overwrites a same-name custom connection, including one added during editing", async () => {
 		const user = await openSettings();
 		config.mcpServers[CURRENT_BROWSER_SERVER_NAME] = { command: "user-owned-program" };
-		await user.click(screen.getByRole("button", { name: "打开安装页并启用连接" }));
+		await user.click(screen.getByRole("button", { name: "启动内置扩展并启用连接" }));
 		expect((await screen.findByRole("alert")).textContent).toContain("自定义配置");
 		expect(set).not.toHaveBeenCalled();
 		expect(config.mcpServers[CURRENT_BROWSER_SERVER_NAME]).toEqual({ command: "user-owned-program" });
@@ -137,7 +137,7 @@ describe("current browser extension setup", () => {
 		await user.click(screen.getByText("可选：免重复授权与多浏览器配置"));
 		await user.type(screen.getByLabelText("免重复授权Token（可选）"), "test-secret");
 		set.mockRejectedValueOnce(new Error("external error containing test-secret"));
-		await user.click(screen.getByRole("button", { name: "打开安装页并启用连接" }));
+		await user.click(screen.getByRole("button", { name: "启动内置扩展并启用连接" }));
 		expect((await screen.findByRole("alert")).textContent).toBe("未能保存连接设置，你填写的内容已保留。");
 		expect(screen.getByRole("alert").textContent).not.toContain("test-secret");
 		expect((screen.getByLabelText("免重复授权Token（可选）") as HTMLInputElement).value).toBe("test-secret");
@@ -148,7 +148,7 @@ describe("current browser extension setup", () => {
 			});
 			config = next;
 		});
-		await user.dblClick(screen.getByRole("button", { name: "打开安装页并启用连接" }));
+		await user.dblClick(screen.getByRole("button", { name: "启动内置扩展并启用连接" }));
 		await waitFor(() => expect(set).toHaveBeenCalledTimes(2));
 		await act(async () => finishSave());
 		await screen.findByRole("status");
@@ -179,9 +179,11 @@ it("explains Chrome and Edge installation, configures through the guide, and reo
 	const trigger = screen.getByRole("button", { name: "安装与连接指南" });
 	await user.click(trigger);
 	let guide = screen.getByRole("dialog", { name: "安装与连接指南" });
-	expect(within(guide).getByText(/点击“添加至 Chrome”/)).toBeTruthy();
-	expect(within(guide).getByText(/若浏览器提示允许其他商店/)).toBeTruthy();
-	expect(within(guide).queryByText(/扩展已安装$/)).toBeNull();
+	expect(within(guide).getByText(/无需访问商店下载/)).toBeTruthy();
+	expect(within(guide).getByRole("button", { name: "启动内置扩展浏览器" })).toBeTruthy();
+	expect(within(guide).queryByText(/点击“添加至 Chrome”/)).toBeNull();
+	await user.click(within(guide).getByRole("button", { name: "打开官方安装页" }));
+	expect(prepareBrowser).toHaveBeenLastCalledWith("chrome", "store");
 	await user.click(within(guide).getByRole("button", { name: "启用连接" }));
 	await waitFor(() => expect(config.mcpServers[CURRENT_BROWSER_SERVER_NAME]).toMatchObject({ disabled: false }));
 	expect(openExternal).not.toHaveBeenCalled();
@@ -197,13 +199,13 @@ it("explains Chrome and Edge installation, configures through the guide, and reo
 it("does not enable a connection when the install page fails to open and allows a retry", async () => {
 	const user = await openSettings();
 	prepareBrowser.mockRejectedValueOnce(new Error("OS could not open browser"));
-	await user.click(screen.getByRole("button", { name: "打开安装页并启用连接" }));
+	await user.click(screen.getByRole("button", { name: "启动内置扩展并启用连接" }));
 	expect((await screen.findByRole("alert")).textContent).toContain("未能找到或打开所选浏览器");
 	expect(set).not.toHaveBeenCalled();
-	await user.click(screen.getByRole("button", { name: "打开安装页并启用连接" }));
+	await user.click(screen.getByRole("button", { name: "启动内置扩展并启用连接" }));
 	await waitFor(() => expect(set).toHaveBeenCalledOnce());
 	expect(screen.queryByRole("alert")).toBeNull();
-	expect(screen.getByRole("status").textContent).toContain("请在浏览器中完成添加扩展");
+	expect(screen.getByRole("status").textContent).toContain("独立浏览器已启动");
 });
 
 it("copies the official store link with a timed acknowledgement and no false success on failure", async () => {
@@ -230,9 +232,9 @@ it("auto-selects Chrome, switches installation and connection together, and pres
 	expect(prepareBrowser).not.toHaveBeenCalled();
 	await user.click(screen.getByRole("button", { name: "目标浏览器" }));
 	await user.click(screen.getByRole("button", { name: "Chromium" }));
-	await user.click(screen.getByRole("button", { name: "打开安装页并启用连接" }));
+	await user.click(screen.getByRole("button", { name: "启动内置扩展并启用连接" }));
 	await screen.findByRole("status");
-	expect(prepareBrowser).toHaveBeenCalledWith("chromium", "store");
+	expect(prepareBrowser).toHaveBeenCalledWith("chromium", "bundled");
 	expect(config.mcpServers[CURRENT_BROWSER_SERVER_NAME]).toMatchObject({
 		env: {
 			PLAYWRIGHT_MCP_BROWSER: "chrome",
@@ -258,12 +260,12 @@ it("requires a supported manual choice for Firefox and does not silently connect
 	const user = userEvent.setup();
 	render(<BrowserConnectionSettings />);
 	await screen.findByText(/系统默认是 Firefox/);
-	expect(screen.getByRole("button", { name: "打开安装页并启用连接" }).hasAttribute("disabled")).toBe(true);
+	expect(screen.getByRole("button", { name: "启动内置扩展并启用连接" }).hasAttribute("disabled")).toBe(true);
 	expect(set).not.toHaveBeenCalled();
 	await user.click(screen.getByRole("button", { name: "目标浏览器" }));
 	await user.click(screen.getByRole("button", { name: "Microsoft Edge" }));
-	await user.click(screen.getByRole("button", { name: "准备内置扩展并启用连接" }));
-	await within(screen.getByRole("dialog")).findByRole("status");
+	await user.click(screen.getByRole("button", { name: "启动内置扩展并启用连接" }));
+	await screen.findByRole("status");
 	expect(prepareBrowser).toHaveBeenCalledWith("msedge", "bundled");
 });
 it("keeps custom destinations intact while saving pairing settings", async () => {
@@ -288,7 +290,7 @@ it("keeps custom destinations intact while saving pairing settings", async () =>
 
 it("saves a pending target change from inside the guide before declaring the configuration ready", async () => {
 	const user = await openSettings();
-	await user.click(screen.getByRole("button", { name: "打开安装页并启用连接" }));
+	await user.click(screen.getByRole("button", { name: "启动内置扩展并启用连接" }));
 	await screen.findByRole("status");
 	await user.click(screen.getByRole("button", { name: "目标浏览器" }));
 	await user.click(screen.getByRole("button", { name: "Chromium" }));
@@ -316,14 +318,16 @@ it("prepares the bundled extension for default Edge, shows the remaining browser
 	const user = userEvent.setup();
 	render(<BrowserConnectionSettings />);
 	await waitFor(() =>
-		expect(screen.getByRole("button", { name: "准备内置扩展并启用连接" }).hasAttribute("disabled")).toBe(false),
+		expect(screen.getByRole("button", { name: "启动内置扩展并启用连接" }).hasAttribute("disabled")).toBe(false),
 	);
 	expect(prepareBrowser).not.toHaveBeenCalled();
-	await user.click(screen.getByRole("button", { name: "准备内置扩展并启用连接" }));
+	await user.click(screen.getByRole("button", { name: "启动内置扩展并启用连接" }));
+	await screen.findByRole("status");
+	await user.click(screen.getByRole("button", { name: "安装与连接指南" }));
 	const guide = screen.getByRole("dialog", { name: "安装与连接指南" });
-	expect((await within(guide).findByRole("status")).textContent).toContain("尚未验证扩展安装");
-	expect(within(guide).getByText(/开启“开发人员模式”/)).toBeTruthy();
-	expect(within(guide).getByText(/不会从商店自动更新/)).toBeTruthy();
+	expect((await within(guide).findByRole("status")).textContent).toContain("独立浏览器已启动");
+	expect(within(guide).getByText(/567 Agent 专用的独立用户目录/)).toBeTruthy();
+	expect(within(guide).getByText(/独立浏览器与日常浏览器分开保存登录状态/)).toBeTruthy();
 	expect(prepareBrowser).toHaveBeenCalledWith("msedge", "bundled");
 	expect(config.mcpServers[CURRENT_BROWSER_SERVER_NAME]).toMatchObject({
 		disabled: false,
@@ -353,9 +357,11 @@ it("keeps configuration untouched on bundle failure and offers store installatio
 	const user = userEvent.setup();
 	render(<BrowserConnectionSettings />);
 	await waitFor(() =>
-		expect(screen.getByRole("button", { name: "准备内置扩展并启用连接" }).hasAttribute("disabled")).toBe(false),
+		expect(screen.getByRole("button", { name: "启动内置扩展并启用连接" }).hasAttribute("disabled")).toBe(false),
 	);
-	await user.click(screen.getByRole("button", { name: "准备内置扩展并启用连接" }));
+	await user.click(screen.getByRole("button", { name: "启动内置扩展并启用连接" }));
+	expect((await screen.findByRole("alert")).textContent).toContain("未能准备内置扩展");
+	await user.click(screen.getByRole("button", { name: "安装与连接指南" }));
 	const guide = screen.getByRole("dialog");
 	expect((await within(guide).findByRole("alert")).textContent).toContain("未能准备内置扩展");
 	expect(set).not.toHaveBeenCalled();
@@ -363,7 +369,7 @@ it("keeps configuration untouched on bundle failure and offers store installatio
 	await user.click(within(guide).getByRole("button", { name: "打开官方安装页" }));
 	await waitFor(() => expect(prepareBrowser).toHaveBeenLastCalledWith("msedge", "store"));
 	expect(set).not.toHaveBeenCalled();
-	await user.click(within(guide).getByRole("button", { name: "准备目录并打开扩展管理页" }));
+	await user.click(within(guide).getByRole("button", { name: "启动内置扩展浏览器" }));
 	await within(guide).findByRole("status");
 	expect(config.mcpServers[CURRENT_BROWSER_SERVER_NAME]).toMatchObject({
 		disabled: false,

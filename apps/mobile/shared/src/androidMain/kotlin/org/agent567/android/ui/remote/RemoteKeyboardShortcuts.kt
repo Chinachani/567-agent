@@ -51,7 +51,11 @@ internal fun RemoteKeyboardQuickKeys(onKey: (String, String) -> Unit, enabled: B
 }
 
 @Composable
-internal fun RemoteKeyboardShortcuts(onKey: (String, String) -> Unit, enabled: Boolean = true) {
+internal fun RemoteKeyboardShortcuts(
+    onKey: (String, String) -> Unit,
+    enabled: Boolean = true,
+    onEditorOpenChange: (Boolean) -> Unit = {},
+) {
     val context = LocalContext.current
     val preferences = remember(context) { context.getSharedPreferences("remote-controls", Context.MODE_PRIVATE) }
     var order by remember(preferences) { mutableStateOf(
@@ -61,6 +65,7 @@ internal fun RemoteKeyboardShortcuts(onKey: (String, String) -> Unit, enabled: B
     var configure by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val currentKey by rememberUpdatedState(onKey)
+    LaunchedEffect(configure) { onEditorOpenChange(configure) }
     fun update(ids: List<String>) { order = ids; preferences.edit().putString("shortcuts-v1", ids.joinToString(",")).apply() }
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         order.mapNotNull { id -> shortcuts.find { it.id == id } }.forEach { shortcut ->

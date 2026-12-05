@@ -31,6 +31,7 @@ internal fun RemoteDirectTyping(
     onKey: (String, String) -> Unit,
     onDismiss: () -> Unit,
     enabled: Boolean = true,
+    onShortcutEditorOpenChange: (Boolean) -> Unit = {},
     grip: Modifier = Modifier,
 ) {
     var showKeys by remember { mutableStateOf(false) }
@@ -87,7 +88,10 @@ internal fun RemoteDirectTyping(
                                 }
                             }
                         }
-                        RemoteKeyboardShortcuts({ code, action -> if (code !in modifiers) onKey(code, action) })
+                        RemoteKeyboardShortcuts(
+                            onKey = { code, action -> if (code !in modifiers) onKey(code, action) },
+                            onEditorOpenChange = onShortcutEditorOpenChange,
+                        )
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {

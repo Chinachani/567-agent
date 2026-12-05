@@ -212,11 +212,11 @@ it("delivers physical shortcuts and Unicode paste and completes a scroll series"
 	);
 });
 
-const monitor = (width = 1920) => [
+const monitor = (width = 1920, height = 1080, x = 0, y = 0) => [
 	77,
 	{
-		position: new Variant("(ii)", [0, 0]),
-		size: new Variant("(ii)", [width, 1080]),
+		position: new Variant("(ii)", [x, y]),
+		size: new Variant("(ii)", [width, height]),
 		source_type: new Variant("u", 1),
 	},
 ];
@@ -241,6 +241,15 @@ it("enables tablet coordinates only after portal consent returns the exact captu
 	const count = f.portal.NotifyPointerMotionAbsolute.mock.calls.length;
 	f.adapter.apply({ type: "pointer.move", sequence: 4, x: 1, y: 1 });
 	expect(f.portal.NotifyPointerMotionAbsolute).toHaveBeenCalledTimes(count);
+});
+it("keeps tablet coordinates when the Wayland portal reports physical pixels for a scaled display", async () => {
+	const f = fixture(false, [monitor(3840, 2160)]);
+	f.adapter.setCaptureTarget?.({ x: 0, y: 0, width: 1920, height: 1080 });
+	await f.adapter.setEnabled(true);
+	expect(f.adapter.pointerMode).toBe("absolute");
+	f.adapter.apply({ type: "pointer.move", sequence: 1, x: 0.25, y: 0.5 });
+	await vi.waitFor(() => expect(f.portal.NotifyPointerMotionAbsolute).toHaveBeenCalledOnce());
+	expect(f.portal.NotifyPointerMotionAbsolute).toHaveBeenCalledWith(expect.any(String), {}, 77, 959.75, 1079.5);
 });
 it.each([
 	{ streams: [monitor(1280)] },

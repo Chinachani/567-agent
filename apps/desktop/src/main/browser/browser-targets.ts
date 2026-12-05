@@ -1,7 +1,8 @@
 import { spawn } from "node:child_process";
-import { access, constants } from "node:fs/promises";
+import { access, constants, mkdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
+import { getAgent567HomePath } from "@567agent/action-rpc";
 import { app } from "electron";
 import {
 	BROWSER_EXTENSION_URL,
@@ -136,15 +137,30 @@ export async function prepareBrowserTarget(
 	if (action === "bundled") {
 		try {
 			extensionDirectory = await prepareBundledExtension();
+			if (extensionDirectory.includes(",")) throw new Error("Browser extension path cannot contain a comma");
 		} catch {
 			throw new Error("browser_extension_prepare_failed");
 		}
 	}
 	if (action !== "resolve") {
-		const url =
-			action === "store" ? BROWSER_EXTENSION_URL : id === "msedge" ? "edge://extensions/" : "chrome://extensions/";
+		const args =
+			action === "bundled"
+				? [
+						`--user-data-dir=${await managedBrowserProfile(id)}`,
+						`--load-extension=${extensionDirectory}`,
+						"--no-first-run",
+						"--no-default-browser-check",
+						"about:blank",
+					]
+				: [
+						action === "store"
+							? BROWSER_EXTENSION_URL
+							: id === "msedge"
+								? "edge://extensions/"
+								: "chrome://extensions/",
+					];
 		await new Promise<void>((resolve, reject) => {
-			const child = spawn(target.executablePath, [url], {
+			const child = spawn(target.executablePath, args, {
 				shell: false,
 				detached: true,
 				stdio: "ignore",
@@ -162,4 +178,10 @@ export async function prepareBrowserTarget(
 		...(target.customExecutable ? { executablePath: target.executablePath } : {}),
 		...(extensionDirectory ? { extensionDirectory } : {}),
 	};
+}
+
+async function managedBrowserProfile(id: BrowserTargetId): Promise<string> {
+	const directory = path.join(getAgent567HomePath(), "browser-profiles", id);
+	await mkdir(directory, { recursive: true });
+	return directory;
 }
