@@ -99,6 +99,7 @@ data class AppUpdateCheckResult(
     val apkName: String? = null,
     val apkSize: Long? = null,
     val apkSha256: String? = null,
+    val releaseUrl: String? = null,
 )
 
 private fun isNewerVersion(remote: String, local: String): Boolean {
@@ -1108,6 +1109,8 @@ internal class Agent567Api(
                 )
             }
             val body = (root?.get("body") as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()
+            val releaseUrl = (root?.get("html_url") as? kotlinx.serialization.json.JsonPrimitive)?.content
+                ?.takeIf { it.startsWith("https://github.com/Chinachani/567-agent/releases/tag/") }
             val assets = root?.get("assets") as? kotlinx.serialization.json.JsonArray
             val apk = org.agent567.android.core.updates.releaseApkAsset(assets)
             val cleanTag = tagName.removePrefix("v").trim()
@@ -1122,6 +1125,7 @@ internal class Agent567Api(
                 apkName = apk?.name,
                 apkSize = apk?.size,
                 apkSha256 = apk?.sha256,
+                releaseUrl = releaseUrl,
             )
         } catch (e: Exception) {
             if (e is CancellationException) throw e

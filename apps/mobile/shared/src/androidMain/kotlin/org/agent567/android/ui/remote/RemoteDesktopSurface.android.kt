@@ -305,6 +305,7 @@ actual fun RemoteDesktopSurface(
                             onText = { typing == RemoteTyping.System && session.sendText(it) },
                             onKey = { code, action -> if (typing == RemoteTyping.System || action == "up") session.sendKey(code, action) },
                             onDismiss = { closeKeyboard(); dialogKeyboard?.hide() }, grip = grip,
+                            enabled = inputEnabled,
                         )
                     } else if (typing == RemoteTyping.Draft) Surface(color = MaterialTheme.colorScheme.surface) {
                         val shiftedTransform = transformRemoteView(
@@ -319,6 +320,8 @@ actual fun RemoteDesktopSurface(
                         val canShiftForKeyboard = effectiveBottomInsetPx > 0f && shiftedTransform.panY < canvasTransform.panY - 1f
                         var toolsOpen by remember { mutableStateOf(false) }
                         Column {
+                            Text(Str.remoteComputerKeys, Modifier.padding(horizontal = 8.dp), style = MaterialTheme.typography.labelSmall)
+                            RemoteKeyboardQuickKeys(session::sendKey, enabled = inputEnabled)
                             if (toolsOpen) Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
                                 RemoteKeyboardShortcuts(session::sendKey, enabled = inputEnabled)
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

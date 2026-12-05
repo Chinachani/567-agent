@@ -287,6 +287,7 @@ object Str {
     const val remoteTouch = "平板点按"
     const val remoteFitScreen = "适应屏幕"
     const val remoteKeyboardTools = "键盘工具"
+    const val remoteComputerKeys = "电脑按键"
     const val remotePasteUnavailable = "无法读取手机剪贴板，请重试。"
     const val remoteInputText = "输入文字"
     const val remoteLeftButton = "左键"

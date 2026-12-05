@@ -70,6 +70,21 @@
 				"docs/reference.md",
 				"docs/session-relocation.md"
 			]
+		},
+		{
+			"id": "rustdesk",
+			"repository": "rustdesk/rustdesk",
+			"ref": "master",
+			"pinned": "669cb8ac62aa20d3626395877d7dd0357aec7ed2",
+			"purpose": "Remote desktop input, keyboard and session recovery audit upstream",
+			"highValuePaths": [
+				"flutter/lib/mobile/",
+				"flutter/lib/models/",
+				"src/keyboard.rs",
+				"src/server/input_service.rs",
+				"src/server/video_qos.rs",
+				"libs/scrap/src/wayland/"
+			]
 		}
 	]
 }

@@ -118,7 +118,9 @@ namespace and exits when its parent IPC disconnects. See [ADR-0161](../../docs/a
 The mobile fullscreen input selector offers tablet taps and a trackpad. Wayland direct taps require
 an identified whole primary monitor plus a matching monitor returned by the user-authorized desktop
 portal. Unknown/window sources remain in trackpad mode; changing display geometry revokes the old
-mapping. No input permission is requested or granted by merely selecting a phone-side input mode.
+mapping. Linux X11 hosts advertise absolute input for the primary display, so the phone can use
+tablet taps after the desktop grants remote input. No input permission is requested or granted by
+merely selecting a phone-side input mode.
 
 ## Reading and comparing replies
 

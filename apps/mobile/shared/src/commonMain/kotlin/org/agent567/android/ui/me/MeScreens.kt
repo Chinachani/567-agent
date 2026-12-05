@@ -1144,7 +1144,7 @@ fun AboutScreen(
                             updateOpenError = null
                             return@FilledTonalButton
                         }
-                        val targetUrl = "https://github.com/Chinachani/567-agent/releases/latest"
+                        val targetUrl = update.releaseUrl ?: "https://github.com/Chinachani/567-agent/releases/latest"
                         try {
                             uriHandler.openUri(targetUrl)
                             updateResult = null

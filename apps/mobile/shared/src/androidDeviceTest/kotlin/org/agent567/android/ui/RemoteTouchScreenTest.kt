@@ -21,6 +21,7 @@ import org.agent567.android.ui.remote.RemoteFullscreenOrientation
 import org.agent567.android.ui.remote.RemoteTouchLayer
 import org.agent567.android.ui.remote.RemoteFullscreenToolbar
 import org.agent567.android.ui.remote.RemoteKeyboardShortcuts
+import org.agent567.android.ui.remote.RemoteKeyboardQuickKeys
 import org.junit.Rule
 import org.junit.runner.RunWith
 import kotlin.test.*
@@ -111,6 +112,25 @@ class RemoteTouchScreenTest {
         composeRule.onNodeWithContentDescription(Str.remoteShortcutPaste).performScrollTo().performClick()
         composeRule.runOnIdle {
             assertEquals(listOf("Tab" to "down", "Tab" to "up", "ControlLeft" to "down", "KeyV" to "down", "KeyV" to "up", "ControlLeft" to "up"), keys)
+        }
+    }
+
+    @Test fun primaryKeyboardKeysStayVisibleWithoutOpeningTheToolsPanel() {
+        val keys = mutableListOf<Pair<String, String>>()
+        composeRule.setContent { RemoteKeyboardQuickKeys(onKey = { key, action -> keys += key to action }) }
+
+        composeRule.onNodeWithText("Tab").performClick()
+        composeRule.onNodeWithText("Enter").performClick()
+        composeRule.runOnIdle {
+            assertEquals(
+                listOf(
+                    "Tab" to "down",
+                    "Tab" to "up",
+                    "Enter" to "down",
+                    "Enter" to "up",
+                ),
+                keys,
+            )
         }
     }
 

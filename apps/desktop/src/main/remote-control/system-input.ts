@@ -137,6 +137,7 @@ function createWindowsInputAdapter(): SystemInputAdapter {
 	let enabled = true;
 	return {
 		supported: true,
+		pointerMode: "absolute",
 		setEnabled(value) {
 			enabled = value;
 			if (!value) wheel.reset();
@@ -243,6 +244,7 @@ function createMacInputAdapter(): SystemInputAdapter {
 	};
 	return {
 		supported: true,
+		pointerMode: "absolute",
 		setEnabled(value) {
 			enabled = value;
 			if (!value) pressedButtons.clear();
@@ -326,6 +328,7 @@ function createLinuxX11InputAdapter(): SystemInputAdapter {
 	let enabled = true;
 	return {
 		supported: true,
+		pointerMode: "absolute",
 		setEnabled(value) {
 			enabled = value;
 			if (!value) wheel.reset();
@@ -438,7 +441,7 @@ function macMouseEventType(button: "left" | "middle" | "right", action: "down" |
 	return action === "down" ? 25 : 26;
 }
 
-function macVirtualKey(code: string): number | undefined {
+export function macVirtualKey(code: string): number | undefined {
 	const keys: Record<string, number> = {
 		KeyA: 0,
 		KeyS: 1,
@@ -483,6 +486,33 @@ function macVirtualKey(code: string): number | undefined {
 		ShiftLeft: 56,
 		AltLeft: 58,
 		ControlLeft: 59,
+		ControlRight: 62,
+		ShiftRight: 60,
+		AltRight: 61,
+		MetaRight: 54,
+		Minus: 27,
+		Equal: 24,
+		BracketLeft: 33,
+		BracketRight: 30,
+		Backslash: 42,
+		Semicolon: 41,
+		Quote: 39,
+		Backquote: 50,
+		Comma: 43,
+		Period: 47,
+		Slash: 44,
+		F1: 122,
+		F2: 120,
+		F3: 99,
+		F4: 118,
+		F5: 96,
+		F6: 97,
+		F7: 98,
+		F8: 100,
+		F9: 101,
+		F10: 109,
+		F11: 103,
+		F12: 111,
 		ArrowLeft: 123,
 		ArrowRight: 124,
 		ArrowDown: 125,
@@ -492,6 +522,21 @@ function macVirtualKey(code: string): number | undefined {
 		End: 119,
 		PageUp: 116,
 		PageDown: 121,
+		NumpadEnter: 76,
+		Numpad0: 82,
+		Numpad1: 83,
+		Numpad2: 84,
+		Numpad3: 85,
+		Numpad4: 86,
+		Numpad5: 87,
+		Numpad6: 88,
+		Numpad7: 89,
+		Numpad8: 91,
+		Numpad9: 92,
+		NumpadMultiply: 67,
+		NumpadAdd: 69,
+		NumpadSubtract: 78,
+		NumpadDecimal: 65,
 	};
 	return keys[code];
 }
@@ -500,7 +545,7 @@ function linuxMouseButton(button: "left" | "middle" | "right"): number {
 	return button === "left" ? 1 : button === "middle" ? 2 : 3;
 }
 
-function linuxKeySym(code: string): string {
+export function linuxKeySym(code: string): string {
 	if (/^Key[A-Z]$/.test(code)) return code.slice(3).toLowerCase();
 	if (/^Digit[0-9]$/.test(code)) return code.slice(5);
 	return (
@@ -524,6 +569,33 @@ function linuxKeySym(code: string): string {
 				ControlLeft: "Control_L",
 				AltLeft: "Alt_L",
 				MetaLeft: "Super_L",
+				MetaRight: "Super_R",
+				ControlRight: "Control_R",
+				ShiftRight: "Shift_R",
+				AltRight: "Alt_R",
+				Minus: "minus",
+				Equal: "equal",
+				BracketLeft: "bracketleft",
+				BracketRight: "bracketright",
+				Backslash: "backslash",
+				Semicolon: "semicolon",
+				Quote: "apostrophe",
+				Backquote: "grave",
+				Comma: "comma",
+				Period: "period",
+				Slash: "slash",
+				Insert: "Insert",
+				NumpadEnter: "KP_Enter",
+				Numpad0: "KP_0",
+				Numpad1: "KP_1",
+				Numpad2: "KP_2",
+				Numpad3: "KP_3",
+				Numpad4: "KP_4",
+				Numpad5: "KP_5",
+				Numpad6: "KP_6",
+				Numpad7: "KP_7",
+				Numpad8: "KP_8",
+				Numpad9: "KP_9",
 			} as Record<string, string>
 		)[code] ?? code
 	);
@@ -538,7 +610,7 @@ function buttonFlag(button: "left" | "middle" | "right", action: "down" | "up"):
 	return flags[button][action === "down" ? 0 : 1];
 }
 
-function virtualKey(code: string): { readonly virtualKey: number; readonly extended?: boolean } | undefined {
+export function virtualKey(code: string): { readonly virtualKey: number; readonly extended?: boolean } | undefined {
 	if (/^Key[A-Z]$/.test(code)) return { virtualKey: code.charCodeAt(3) };
 	if (/^Digit[0-9]$/.test(code)) return { virtualKey: code.charCodeAt(5) };
 	const virtualKey = {
@@ -560,9 +632,41 @@ function virtualKey(code: string): { readonly virtualKey: number; readonly exten
 		ControlLeft: 0xa2,
 		AltLeft: 0xa4,
 		MetaLeft: 0x5b,
+		MetaRight: 0x5c,
+		ShiftRight: 0xa1,
+		ControlRight: 0xa3,
+		AltRight: 0xa5,
+		CapsLock: 0x14,
+		NumLock: 0x90,
+		ScrollLock: 0x91,
+		Insert: 0x2d,
+		Minus: 0xbd,
+		Equal: 0xbb,
+		BracketLeft: 0xdb,
+		BracketRight: 0xdd,
+		Backslash: 0xdc,
+		Semicolon: 0xba,
+		Quote: 0xde,
+		Backquote: 0xc0,
+		Comma: 0xbc,
+		Period: 0xbe,
+		Slash: 0xbf,
+		F1: 0x70,
+		F2: 0x71,
+		F3: 0x72,
+		F4: 0x73,
+		F5: 0x74,
+		F6: 0x75,
+		F7: 0x76,
+		F8: 0x77,
+		F9: 0x78,
+		F10: 0x79,
+		F11: 0x7a,
+		F12: 0x7b,
+		NumpadEnter: 0x0d,
 	} as Record<string, number>;
 	const value = virtualKey[code];
 	return value === undefined
 		? undefined
-		: { virtualKey: value, extended: /^(Arrow|Delete|Home|End|Page|Meta)/.test(code) };
+		: { virtualKey: value, extended: /^(Arrow|Delete|Home|End|Page|Insert|Meta|NumpadEnter)/.test(code) };
 }

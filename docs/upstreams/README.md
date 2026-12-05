@@ -1,6 +1,6 @@
 # 上游检查
 
-统一检查清单包含 OpenVetta、ZCode、Kettu 和 Magpie。OpenVetta 用于跟踪兼容性，ZCode 用于产品和架构审查，Kettu 用于跟踪外部客户端协议、会话目录和投递恢复，Magpie 用于跟踪本机会话读取、消息详情和用量估算。检查仅生成增量报告。 [上游清单](./sources.json)
+统一检查清单包含 OpenVetta、ZCode、Kettu、Magpie 和 RustDesk。OpenVetta 用于跟踪兼容性，ZCode 用于产品和架构审查，Kettu 用于跟踪外部客户端协议、会话目录和投递恢复，Magpie 用于跟踪本机会话读取、消息详情和用量估算，RustDesk 用于跟踪远程输入、键盘组合和弱网恢复。检查仅生成增量报告。 [上游清单](./sources.json)
 
 运行以下命令检查已登记上游的新提交。
 
@@ -14,6 +14,8 @@ bun run check:upstreams
 
 Kettu 的初始基线为 `0d22f24`。审查优先关注原生协议和兼容路径、项目与会话归属校验、稳定回执，以及断线后如何只读核对投递。Kettu 使用 AGPL-3.0，567 Agent 按客户端公开协议独立实现适配。 [Kettu 基线](https://github.com/KettuAI/Kettu/tree/0d22f24d89ddd704f0d925566e6bf67bac02b6c2)
 
+RustDesk 的初始审查基线为 `669cb8ac`。审查优先关注 Android 软键盘与物理键盘分流、按键按下与释放配对、组合键映射、远程输入权限生命周期、屏幕坐标和弱网恢复。RustDesk 仅作为公开行为和协议边界参考，567 Agent 保持自己的 Compose、Electron、WebRTC 和配对实现，不复制其代码、素材或服务。 [RustDesk 基线](https://github.com/rustdesk/rustdesk/tree/669cb8ac62aa20d3626395877d7dd0357aec7ed2)
+
 ## 本轮复审
 
 Codex、Gemini 4 Hydrogen 和 GLM 5.3 Flash 分别核对了上游候选及 567 的调用链。Gemini 通过 567 CLI 的反重力 ACP 适配器审阅开源片段。OpenVetta 和 Kettu 的 GitHub 比较超过 300 条文件上限，提交数及路径数以完整 Git 差异为准。
@@ -22,6 +24,7 @@ Codex、Gemini 4 Hydrogen 和 GLM 5.3 Flash 分别核对了上游候选及 567 �
 | --- | --- |
 | Kettu `0d22f24` → `0b625fe`（42 个提交，339 个路径） | `8ce1e30` 的 MCP 动态目录按公开协议独立接入，支持分页、单次共享刷新、失败保留、回合租约及连接关闭。Antigravity 恢复读取同一会话通知的模型信息，权限模式由外部客户端决定。CLI 发现已有平台路径回退，Pi 每次调用读自身配置。`0b625fe` 的 speed 列表和子会话首次发送队列属于 Kettu 的会话管理，567 直接消费外部会话的模型配置与回合回执。参考 `fcf6dd9` 后，Windows 本地 PTY 改用单次公开关闭调用。强制终止 ConPTY 进程树仍需验证进程身份及整套退出时序。 |
 | Kettu `0b625fe` → `daffe16c`（1 个提交，3 个路径） | 三方复核了启动白屏对应的 React #185 快照循环。567 的跨端主机列表、SSH 设置和用量页在查询完成后更新组件状态，智能体模式订阅读取既有缓存引用。这些路径无需增加派生快照缓存。 |
+| RustDesk `669cb8ac` → `0f65927`（187 个路径） | `shortcut_model` 的按会话快捷键注册和平台过滤、Android 软键盘与物理键盘分流、输入释放和主机端锁定状态管理值得持续参考。567 保留现有 `vetta-input-v1`，先补常用键可见性、Linux X11 绝对触控声明和跨平台功能键映射。剪贴板通道、主机平台能力协商和组合键掩码列入后续协议阶段，需真机矩阵验证。 [RustDesk 对比](https://github.com/rustdesk/rustdesk/compare/669cb8ac62aa20d3626395877d7dd0357aec7ed2...0f65927e914926571774a5773acc1f61029a8745) |
 | OpenVetta `3a0c1477` → `8c8c39a5`（328 个提交，1283 个路径） | 接入 `c06d02e3` 配置热重载、`8e6d9dfe` Claw 显式选模、`60075a4f` 首发切换回滚、`245f0dc4` 团队预设容错、`b4410842` 旧会话路径去重、`223a8c6a` 无模型查看历史、`59f12423` 跨盘符画布、`9741f73a` 主窗导航拦截。更新源错误与旧会话打开失败已有可见恢复。上游的品牌、云端路由、全局快捷键和兄弟项目免确认读取依赖不同的产品或权限约定。 |
 | ZCode `a4b4445` | 相对已登记基线没有新提交。继续使用现有适配审计。 [ZCode 适配审计](./zcode-audit.md) |
 

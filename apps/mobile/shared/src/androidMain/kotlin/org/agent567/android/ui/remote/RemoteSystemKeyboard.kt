@@ -26,7 +26,13 @@ import androidx.compose.ui.viewinterop.AndroidView
 import org.agent567.android.ui.i18n.Str
 
 @Composable
-internal fun RemoteDirectTyping(onText: (String) -> Boolean, onKey: (String, String) -> Unit, onDismiss: () -> Unit, grip: Modifier = Modifier) {
+internal fun RemoteDirectTyping(
+    onText: (String) -> Boolean,
+    onKey: (String, String) -> Unit,
+    onDismiss: () -> Unit,
+    enabled: Boolean = true,
+    grip: Modifier = Modifier,
+) {
     var showKeys by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf<String?>(null) }
     val modifiers = remember { mutableStateListOf<String>() }
@@ -60,6 +66,10 @@ internal fun RemoteDirectTyping(onText: (String) -> Boolean, onKey: (String, Str
         Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surface.copy(alpha = .88f)) {
             Column {
                 feedback?.let { Text(it, Modifier.padding(horizontal = 8.dp, vertical = 4.dp), style = MaterialTheme.typography.labelSmall) }
+                RemoteKeyboardQuickKeys(
+                    onKey = { code, action -> if (code !in modifiers) currentKey(code, action) },
+                    enabled = enabled,
+                )
                 if (showKeys) {
                     // Scroll within short landscape/IME height while keeping the primary bar anchored on the IME top edge.
                     Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {

@@ -56,12 +56,19 @@ class MobileEntryPointsTest {
                 override fun openUri(uri: String) { opened = uri }
             }) {
                 Agent567Theme(ThemeMode.Light) {
-                    org.agent567.android.ui.me.AboutScreen(onBack = {}, knownUpdate = org.agent567.android.core.api.AppUpdateCheckResult(true, "v9.0", "v1.3.3", "", "https://github.com/Chinachani/567-agent/releases/download/v9/production.apk"))
+                    org.agent567.android.ui.me.AboutScreen(onBack = {}, knownUpdate = org.agent567.android.core.api.AppUpdateCheckResult(
+                        true,
+                        "v9.0",
+                        "v1.3.3",
+                        "",
+                        "https://github.com/Chinachani/567-agent/releases/download/v9/production.apk",
+                        releaseUrl = "https://github.com/Chinachani/567-agent/releases/tag/v9.0",
+                    ))
                 }
             }
         }
         rule.onNodeWithText(Str.updateOpenRelease).performClick()
-        rule.runOnIdle { assertEquals("https://github.com/Chinachani/567-agent/releases/latest", opened) }
+        rule.runOnIdle { assertEquals("https://github.com/Chinachani/567-agent/releases/tag/v9.0", opened) }
     }
 
 }

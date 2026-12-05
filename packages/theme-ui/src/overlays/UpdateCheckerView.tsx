@@ -2,7 +2,7 @@ import { Button } from "@vetta-org/ui";
 import { Progress } from "radix-ui";
 import { type JSX, useEffect, useMemo, useRef, useState } from "react";
 import { ReleaseNoteMarkdown } from "./ReleaseNoteMarkdown";
-import { parseReleaseNote } from "./release-note";
+import { htmlToMarkdown, parseReleaseNote } from "./release-note";
 import { SettingRow } from "../settings/SettingChrome";
 import { FadingScrollArea } from "../chat/FadingScrollArea";
 
@@ -235,32 +235,6 @@ export function UpdateCheckerDetail({
 const MAX_LINES = 10;
 // Line height ~1.5rem (24px) for 13px font text, 10 lines is ~240px
 const MAX_HEIGHT_PX = 240;
-
-function htmlToMarkdown(html: string): string {
-	if (!html || !/<[a-z][\s\S]*>/i.test(html)) return html;
-	let md = html;
-	md = md.replace(/<h1[^>]*>([\s\S]*?)<\/h1>/gi, "# $1\n\n");
-	md = md.replace(/<h2[^>]*>([\s\S]*?)<\/h2>/gi, "## $1\n\n");
-	md = md.replace(/<h3[^>]*>([\s\S]*?)<\/h3>/gi, "### $1\n\n");
-	md = md.replace(/<h4[^>]*>([\s\S]*?)<\/h4>/gi, "#### $1\n\n");
-	md = md.replace(/<(strong|b)[^>]*>([\s\S]*?)<\/\1>/gi, "**$2**");
-	md = md.replace(/<(em|i)[^>]*>([\s\S]*?)<\/\1>/gi, "*$2*");
-	md = md.replace(/<code[^>]*>([\s\S]*?)<\/code>/gi, "`$1`");
-	md = md.replace(/<a[^>]*href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/gi, "[$2]($1)");
-	md = md.replace(/<li[^>]*>([\s\S]*?)<\/li>/gi, "- $1\n");
-	md = md.replace(/<\/?(ul|ol)[^>]*>/gi, "\n");
-	md = md.replace(/<p[^>]*>([\s\S]*?)<\/p>/gi, "$1\n\n");
-	md = md.replace(/<br\s*\/?>/gi, "\n");
-	md = md.replace(/<[^>]+>/g, "");
-	md = md
-		.replace(/&amp;/g, "&")
-		.replace(/&lt;/g, "<")
-		.replace(/&gt;/g, ">")
-		.replace(/&quot;/g, '"')
-		.replace(/&#39;/g, "'")
-		.replace(/&nbsp;/g, " ");
-	return md.replace(/\n{3,}/g, "\n\n").trim();
-}
 
 function ReleaseNotePreview({
 	releaseNote,

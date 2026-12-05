@@ -1,7 +1,13 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import type { RefObject } from "react";
 import { afterEach, expect, it, vi } from "vitest";
-import { UpdateReleaseHistoryView, UpdateCheckerDetail, UpdateCheckerView } from "@vetta-org/theme-ui/overlays";
+import {
+	UpdateReleaseHistoryView,
+	UpdateCheckerDetail,
+	UpdateCheckerView,
+	UpdateRestartDialogView,
+} from "@vetta-org/theme-ui/overlays";
 
 afterEach(cleanup);
 const body =
@@ -112,4 +118,22 @@ it("keeps long preview links usable and offers a working full-notes action witho
 	view.rerender(<UpdateCheckerView {...props} />);
 	expect(screen.queryByRole("button", { name: "Full release notes" })).toBeNull();
 	expect(screen.getByRole("link", { name: "Last change" })).toBeTruthy();
+});
+
+it("keeps Markdown formatting in the automatic restart dialog", () => {
+	const overlayRef = { current: null } as RefObject<HTMLDivElement | null>;
+	render(
+		<UpdateRestartDialogView
+			visible
+			overlayRef={overlayRef}
+			onClose={() => {}}
+			onInstall={() => {}}
+			releaseNote="<h2>修复</h2><ul><li><strong>稳定性</strong> 提升</li></ul>"
+			labels={{ install: "Install", later: "Later", message: "Ready", title: "Update" }}
+		/>,
+	);
+	const dialog = screen.getByRole("heading", { name: "Update" }).closest("div.fixed");
+	expect(dialog).toBeTruthy();
+	expect(within(dialog as HTMLElement).getByRole("heading", { name: "修复" })).toBeTruthy();
+	expect(within(dialog as HTMLElement).getByRole("listitem").textContent).toContain("稳定性");
 });
