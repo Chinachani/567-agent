@@ -21,6 +21,14 @@ class ChatFailureDiagnosticsTest {
         assertFalse(diagnostic.contains("PRIVATE"))
     }
 
+    @Test fun interruptedStreamsAndInvalidToolArgumentsHaveSafeDistinctDiagnostics() {
+        fun diagnostic(message: String) = chatFailureDiagnostic(ChatFailureStage.Chat, Agent567Exception.Protocol(message))
+        assertTrue("category=stream_interrupted" in diagnostic("流式响应意外结束，未收到完整响应标记"))
+        assertTrue("category=tool_arguments" in diagnostic("工具调用参数必须是有效 JSON 对象"))
+        assertTrue("category=empty_reply" in diagnostic("模型返回空响应，请重试"))
+        assertFalse("secret" in diagnostic("unknown provider error secret"))
+    }
+
     @Test fun distinguishesContextLimitFromImageHttpFailure() {
         val context = Agent567Exception.Api(400, null, "The input token count exceeds the maximum number of tokens allowed 1048576.")
         assertTrue(chatFailureDiagnostic(ChatFailureStage.Chat, context).contains("category=context_limit"))

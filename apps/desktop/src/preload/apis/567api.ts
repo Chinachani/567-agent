@@ -5,6 +5,9 @@ import { onIpcEvent } from "./helper.js";
 export function create567Api(ipc: IpcRenderer): { api567: Api567Api } {
 	return {
 		api567: {
+			deviceGrant: (input) => ipc.invoke("agent567:account:grant", input),
+			accountCenter: (input) => ipc.invoke("agent567:account:center", input),
+			getSiteUsage: (query) => ipc.invoke("agent567:usage:site", query),
 			getBilledUsage: () => ipc.invoke("agent567:usage:billed"),
 			getLocalUsageLog: () => ipc.invoke("agent567:usage:local"),
 			getLocalUsageCallDetail: (id) => ipc.invoke("agent567:usage:local-detail", id),

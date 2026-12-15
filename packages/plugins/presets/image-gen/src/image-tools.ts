@@ -22,9 +22,15 @@ interface EditImageInput extends GenerateImageInput {
 	sourceImagePath?: string;
 }
 
+interface DirectGenerateImageInput extends GenerateImageInput {
+	cwd: string;
+	sessionId: string;
+	sourceImagePath?: string;
+}
+
 const PREVIEW_CARD_TYPE = "image-gen:preview";
-const IMAGE_REFS_OPEN = "<vetta-images>";
-const IMAGE_REFS_CLOSE = "</vetta-images>";
+const IMAGE_REFS_OPEN = "<agent567-images>";
+const IMAGE_REFS_CLOSE = "</agent567-images>";
 const SCOPE_USE = ["im-claw", "conversation", "project", "cli"] as const;
 const HISTORY_TAB_ID = "history";
 const BUILTIN_API567_PROVIDER_ID = "desktop-app:api567";
@@ -72,6 +78,19 @@ const editParameters = {
 	additionalProperties: false,
 };
 
+const directGenerateParameters = {
+	type: "object",
+	properties: {
+		prompt: { type: "string", description: "Detailed image prompt." },
+		size: sizeSchema,
+		cwd: { type: "string", description: "Current conversation workspace." },
+		sessionId: { type: "string", description: "Current conversation id." },
+		sourceImagePath: { type: "string", description: "Optional attached image path to edit." },
+	},
+		required: ["prompt", "cwd", "sessionId"],
+	additionalProperties: false,
+};
+
 function cards(images: PluginImageRef[]): unknown[] {
 	if (images.length === 0) return [];
 	return [
@@ -94,6 +113,13 @@ function result(kind: "generated" | "edited", images: PluginImageRef[]): Record<
 		images,
 		cards: cards(images),
 	};
+}
+
+function openImageSurfaces(ctx: PluginContext, cwd: string, sessionId: string): void {
+	ctx.ui.openActivityTab(HISTORY_TAB_ID, { cwd, sessionId });
+	if (typeof window !== "undefined") {
+		window.dispatchEvent(new CustomEvent("agent567:open-design-canvas", { detail: { cwd, sessionId } }));
+	}
 }
 
 /**
@@ -222,7 +248,7 @@ async function generateThroughMedia(
 	ctx: PluginContext,
 	input: { prompt: string; size?: string },
 	source?: PluginMediaInput,
-): Promise<{ blob: PluginStoredBlobRef; providerId: string }> {
+): Promise<{ blob: PluginStoredBlobRef; providerId: string; modelId?: string }> {
 	const mode = source ? "image-to-image" : "text-to-image";
 	const { providerId, modelId } = await findProviderAndModel(ctx, mode);
 	const submitted = await ctx.media.submit({
@@ -247,6 +273,7 @@ async function generateThroughMedia(
 		return {
 			blob: { id: saved.blobId, url: saved.url, mimeType: saved.mimeType },
 			providerId,
+			modelId,
 		};
 	} finally {
 		await ctx.artifacts.release(artifact).catch(() => undefined);
@@ -274,7 +301,7 @@ export function registerImageTools(ctx: PluginContext, repository: ImageReposito
 				providerId: generated.providerId,
 				sessionId: session.id,
 			});
-			ctx.ui.openActivityTab(HISTORY_TAB_ID, { cwd: session.cwd, sessionId: session.id });
+			openImageSurfaces(ctx, session.cwd, session.id);
 			return result("generated", [image]);
 		},
 	});
@@ -336,8 +363,40 @@ export function registerImageTools(ctx: PluginContext, repository: ImageReposito
 				providerId: generated.providerId,
 				sessionId: session.id,
 			});
-			ctx.ui.openActivityTab(HISTORY_TAB_ID, { cwd: session.cwd, sessionId: session.id });
+			openImageSurfaces(ctx, session.cwd, session.id);
 			return result("edited", [image]);
+		},
+	});
+
+	ctx.appActions?.register<DirectGenerateImageInput>({
+		id: "generate-direct",
+		publicId: "image.generate-direct",
+		title: "直接绘图",
+		summary: "直接调用已配置的绘图模型生成图片。",
+		description: "跳过主对话模型，使用当前图片 Provider 和模型生成一张图片。",
+		keywords: ["image", "draw", "绘图", "生图"],
+		effect: "execute",
+		inputSchema: directGenerateParameters,
+		timeoutMs: 300_000,
+		handler: async ({ input }) => {
+			const source = input.sourceImagePath
+				? { kind: "image" as const, source: { type: "workspace-file" as const, path: input.sourceImagePath } }
+				: undefined;
+			const generated = await generateThroughMedia(ctx, input, source);
+			const image = await repository.persist(generated.blob, {
+				providerId: generated.providerId,
+				sessionId: input.sessionId,
+			});
+			const blob = await ctx.storage.readBlob(generated.blob.id);
+			if (!blob) throw new Error("Generated image data is unavailable");
+			openImageSurfaces(ctx, input.cwd, input.sessionId);
+			return {
+				ok: true,
+				image: { ...image, data: blob.data },
+				prompt: input.prompt,
+				providerId: generated.providerId,
+				modelId: generated.modelId,
+			};
 		},
 	});
 }

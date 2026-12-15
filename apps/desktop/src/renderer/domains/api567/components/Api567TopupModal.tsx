@@ -1,3 +1,4 @@
+import { accountBalance } from "../format-balance";
 import { isPaymentUnavailable } from "@/shared/api567/payment-failure";
 import { Button } from "@shared/components/ui/button";
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@shared/components/ui/dialog";
@@ -23,7 +24,7 @@ import { useTranslation } from "react-i18next";
 import { useApi567 } from "../hooks/useApi567";
 
 const QUICK_AMOUNTS = [10, 20, 50, 100, 200];
-const PAYMENT_POLL_INTERVAL_MS = 5_000;
+const PAYMENT_POLL_INTERVAL_MS = 30_000;
 const PAYMENT_POLL_TIMEOUT_MS = 15 * 60_000;
 
 export function Api567TopupModal(): JSX.Element | null {
@@ -74,10 +75,11 @@ export function Api567TopupModal(): JSX.Element | null {
 		const remainingMs = Math.max(0, paymentStartedAt + PAYMENT_POLL_TIMEOUT_MS - Date.now());
 		const timeout = setTimeout(() => setPaymentPollExpired(true), remainingMs);
 		const request = generation.current;
+		let active = true;
 		const timer = setInterval(async () => {
-			const res = await refreshQuota(false, true);
-			if (request !== generation.current) return;
-			if (res.success && res.quotaUsd !== undefined && res.quotaUsd > initialQuota + 0.001) {
+			const res = await refreshQuota(true, true);
+			if (!active || request !== generation.current) return;
+			if (res.success && res.quota !== undefined && res.quota > initialQuota) {
 				setPayView("success");
 				clearInterval(timer);
 				clearTimeout(timeout);
@@ -92,6 +94,7 @@ export function Api567TopupModal(): JSX.Element | null {
 			}
 		}, PAYMENT_POLL_INTERVAL_MS);
 		return () => {
+			active = false;
 			clearTimeout(timeout);
 			clearInterval(timer);
 		};
@@ -131,7 +134,7 @@ export function Api567TopupModal(): JSX.Element | null {
 		try {
 			const refreshedQuota = await refreshQuota(true, true);
 			if (request !== generation.current) return;
-			const quotaBeforePayment = refreshedQuota.success ? refreshedQuota.quotaUsd : undefined;
+			const quotaBeforePayment = refreshedQuota.success ? refreshedQuota.quota : undefined;
 			if (quotaBeforePayment === undefined) {
 				setErrorMsg(t("topupStatus.baselineUnavailable"));
 				return;
@@ -153,10 +156,7 @@ export function Api567TopupModal(): JSX.Element | null {
 			// 优先尝试原生二维码渲染
 			if (res.qrCode) {
 				let generatedQr: string | null = null;
-				if (
-					res.qrCode.startsWith("data:image/") ||
-					(res.qrCode.startsWith("http") && res.qrCode.includes(".png"))
-				) {
+				if (res.qrCode.startsWith("data:image/") || (res.qrCode.startsWith("http") && res.qrCode.includes(".png"))) {
 					generatedQr = res.qrCode;
 				} else {
 					try {
@@ -222,12 +222,7 @@ export function Api567TopupModal(): JSX.Element | null {
 		try {
 			const res = await refreshQuota(true, true);
 			if (request !== generation.current) return;
-			if (
-				res.success &&
-				res.quotaUsd !== undefined &&
-				initialQuota !== null &&
-				res.quotaUsd > initialQuota + 0.001
-			) {
+			if (res.success && res.quota !== undefined && initialQuota !== null && res.quota > initialQuota) {
 				setPayView("success");
 				closeTimer.current = setTimeout(() => {
 					if (request !== generation.current) return;
@@ -277,7 +272,7 @@ export function Api567TopupModal(): JSX.Element | null {
 							<DialogDescription className="text-[11px] text-muted-foreground">
 								{t("topupUi.balance")}:{" "}
 								<span className="font-bold text-foreground">
-									${status.quotaUsd !== undefined ? status.quotaUsd.toFixed(2) : "0.00"}
+									{accountBalance(status)}
 								</span>
 							</DialogDescription>
 						</div>
@@ -314,8 +309,7 @@ export function Api567TopupModal(): JSX.Element | null {
 						<h4 className="mt-3 font-bold text-base text-foreground">{t("topupUi.success")}</h4>
 						<p className="mt-1 text-xs text-muted-foreground">{t("topupUi.credited")}</p>
 						<div className="mt-4 rounded-xl bg-primary/10 px-4 py-2 text-xs font-semibold text-foreground">
-							{t("topupUi.latestBalance")}: $
-							{status.quotaUsd !== undefined ? status.quotaUsd.toFixed(2) : "0.00"}
+							{t("topupUi.latestBalance")}: {accountBalance(status)}
 						</div>
 					</div>
 				)}
@@ -361,7 +355,11 @@ export function Api567TopupModal(): JSX.Element | null {
 							<Button
 								variant="outline"
 								size="sm"
-								onClick={() => setPayView("input")}
+								onClick={() => {
+									generation.current++;
+									setRefreshingQuota(false);
+									setPayView("input");
+								}}
 								className="h-8 flex-1 gap-1 text-xs"
 							>
 								<ArrowLeft className="h-3.5 w-3.5" />
@@ -373,6 +371,7 @@ export function Api567TopupModal(): JSX.Element | null {
 								disabled={refreshingQuota}
 								onClick={handleManualRefresh}
 								className="h-8 gap-1 text-xs px-3"
+								aria-label={t("topupUi.paidRefresh")}
 								title={t("topupUi.refresh")}
 							>
 								<RefreshCw className={`h-3.5 w-3.5 ${refreshingQuota ? "animate-spin text-primary" : ""}`} />
@@ -419,7 +418,11 @@ export function Api567TopupModal(): JSX.Element | null {
 							<Button
 								variant="outline"
 								size="sm"
-								onClick={() => setPayView("input")}
+								onClick={() => {
+									generation.current++;
+									setRefreshingQuota(false);
+									setPayView("input");
+								}}
 								className="h-8 gap-1 text-xs"
 							>
 								<ArrowLeft className="h-3.5 w-3.5" />
@@ -504,9 +507,7 @@ export function Api567TopupModal(): JSX.Element | null {
 							<form onSubmit={handlePaySubmit} className="space-y-4">
 								{/* 支付方式 */}
 								<div>
-									<label className="mb-1.5 block font-medium text-xs text-foreground">
-										{t("topupUi.channel")}
-									</label>
+									<label className="mb-1.5 block font-medium text-xs text-foreground">{t("topupUi.channel")}</label>
 									<div className="grid grid-cols-2 gap-2">
 										<button
 											type="button"
@@ -606,9 +607,7 @@ export function Api567TopupModal(): JSX.Element | null {
 							/* 卡密兑换 Tab */
 							<form onSubmit={handleCardSubmit} className="space-y-4">
 								<div>
-									<label className="mb-1.5 block font-medium text-xs text-foreground">
-										{t("topupUi.keyLabel")}
-									</label>
+									<label className="mb-1.5 block font-medium text-xs text-foreground">{t("topupUi.keyLabel")}</label>
 									<Input
 										type="text"
 										placeholder={t("topupUi.keyPlaceholder")}

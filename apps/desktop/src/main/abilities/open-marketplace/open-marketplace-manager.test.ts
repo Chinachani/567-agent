@@ -1,4 +1,5 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -21,7 +22,7 @@ vi.mock("../../logger", () => ({ getAppLogger: () => marketplaceLog }));
 const temporaryRoots: string[] = [];
 
 async function temporaryRoot(): Promise<string> {
-	const root = await mkdtemp(join(tmpdir(), "vetta-marketplace-manager-test-"));
+	const root = await mkdtemp(join(tmpdir(), "567-marketplace-manager-test-"));
 	temporaryRoots.push(root);
 	return root;
 }
@@ -82,6 +83,101 @@ const preparedMcp: OpenMarketplacePreparedMcp = {
 };
 
 describe("OpenMarketplaceManager", () => {
+	it("does not default an installation to a custom source occupying the new ID", async () => {
+		const root = await temporaryRoot();
+		const filePath = join(root, "sources.json");
+		const custom = source("567-official", 200);
+		await writeFile(filePath, JSON.stringify({ version: 1, sources: [custom] }));
+		const vault = memoryCredentialStore();
+		vault.values.set(custom.id, "private");
+		const manager = new OpenMarketplaceManager({
+			appVersion: "1.0.0",
+			store: new MarketplaceSourceStore({ filePath }),
+			credentialStore: vault.store,
+			cacheRoot: join(root, "cache"),
+		});
+		await expect(manager.install("plugin", "demo")).rejects.toThrow("source not found");
+		await expect(manager.prepareMcp("demo")).rejects.toThrow("source not found");
+		expect(vault.values.get(custom.id)).toBe("private");
+	});
+
+	it("moves only the matching cache and keeps vault references through restart and clear", async () => {
+		const root = await temporaryRoot();
+		const filePath = join(root, "sources.json");
+		const official = { ...source("567-official", 100, false), builtin: true };
+		const old = { ...official, id: "vetta-official" };
+		const custom = source("private", 300);
+		await writeFile(filePath, JSON.stringify({ version: 1, sources: [old, custom] }));
+		const vault = memoryCredentialStore();
+		vault.values.set(old.id, "old-secret");
+		vault.values.set(custom.id, "private-secret");
+		const digest = createHash("sha256").update([old.repository, old.archiveUrl, old.ref].join("\n")).digest("hex");
+		const previous = join(root, "cache", old.id, digest);
+		const target = join(root, "cache", official.id, digest);
+		await mkdir(previous, { recursive: true });
+		await writeFile(
+			join(previous, "state.json"),
+			JSON.stringify({
+				schemaVersion: 1,
+				sourceId: old.id,
+				repository: old.repository,
+				ref: old.ref,
+				archiveUrl: old.archiveUrl,
+				marketplaceVersion: "1",
+				archiveSha256: "abc",
+				syncedAt: old.createdAt,
+				etag: "test",
+			}),
+		);
+		await writeFile(join(previous, "snapshot"), "cached");
+		const open = () =>
+			new OpenMarketplaceManager({
+				appVersion: "1.0.0",
+				store: new MarketplaceSourceStore({ filePath, defaultSources: [official] }),
+				credentialStore: vault.store,
+				cacheRoot: join(root, "cache"),
+			});
+		const manager = open();
+		expect((await manager.listSource(old.id)).source).toMatchObject({ id: official.id, credentialConfigured: true });
+		expect(JSON.parse(await readFile(join(target, "state.json"), "utf8"))).toMatchObject({
+			sourceId: official.id,
+			etag: "test",
+		});
+		expect(await readFile(join(target, "snapshot"), "utf8")).toBe("cached");
+		expect(await readFile(filePath, "utf8")).not.toContain("secret");
+		open().updateSource(official.id, { credential: "replacement" });
+		expect(vault.values.get(old.id)).toBe("replacement");
+		open().clearSourceCredential(official.id);
+		expect(vault.values).toEqual(new Map([[custom.id, "private-secret"]]));
+		expect(() => manager.removeSource(old.id)).toThrow("cannot be removed");
+	});
+
+	it.each([false, true])(
+		"does not bind another repository's credential to the new default (builtin=%s)",
+		async (builtin) => {
+			const root = await temporaryRoot();
+			const filePath = join(root, "sources.json");
+			const old = { ...source("vetta-official", 200), builtin };
+			const official = { ...source("567-official", 100), builtin: true };
+			await writeFile(filePath, JSON.stringify({ version: 1, sources: [old] }));
+			const vault = memoryCredentialStore();
+			vault.values.set(old.id, "private");
+			const manager = new OpenMarketplaceManager({
+				appVersion: "1.0.0",
+				store: new MarketplaceSourceStore({ filePath, defaultSources: [official] }),
+				credentialStore: vault.store,
+				cacheRoot: join(root, "cache"),
+			});
+			expect(manager.listSources().find((item) => item.id === official.id)?.credentialConfigured).toBeUndefined();
+			manager.clearSourceCredential(official.id);
+			expect(vault.values.get(old.id)).toBe("private");
+			expect(manager.listSources().find((item) => item.id === old.id)).toMatchObject({
+				...old,
+				credentialConfigured: true,
+			});
+		},
+	);
+
 	it("isolates source failures and keeps source priority order", async () => {
 		const root = await temporaryRoot();
 		const sources = [source("first", 100), source("broken", 200)];

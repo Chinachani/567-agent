@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { FakeRelay, RemoteConnection } from "@567agent/remote-control";
 import { describe, expect, it, vi } from "vitest";
 import zhMain from "../../shared/i18n/locales/zh/main.json";
+import { getDesktopUserQuestionBroker } from "../conversations/user-question-broker.js";
 
 vi.mock("../logger.js", () => ({ getAppLogger: () => ({ info: () => {}, warn: () => {} }) }));
 
@@ -423,7 +424,7 @@ describe("DesktopRemoteConnector", () => {
 			capabilities: { chat: true, sessionRead: true },
 			connectionId: "desktop-models",
 		});
-		let selectedModel = "provider/model-a";
+		let selectedModel: string | null = null;
 		let retryArguments: unknown[] = [];
 		const operations: DesktopRemoteOperations = {
 			listSessions: async () => [],
@@ -431,9 +432,15 @@ describe("DesktopRemoteConnector", () => {
 			openSession: async (sessionId) => ({ sessionId }),
 			readModels: () => ({
 				currentModelId: selectedModel,
+				currentModelUnavailable: selectedModel === null,
 				lastUserMessageId: "user-turn-1",
-				models: [{ id: selectedModel }],
+				models: [{ id: "provider/model-b", providerName: "provider", groupName: "Team A" }],
 			}),
+			assertPromptModel: () => {
+				if (selectedModel === null) {
+					throw Object.assign(new Error("Model unavailable"), { code: "MODEL_UNAVAILABLE" });
+				}
+			},
 			selectModel: async (_sessionId, modelKey) => {
 				selectedModel = modelKey;
 			},
@@ -451,18 +458,32 @@ describe("DesktopRemoteConnector", () => {
 
 		await expect(mobile.request("session.create")).resolves.toMatchObject({
 			sessionId: "session-models",
-			modelCatalog: { currentModelId: "provider/model-a" },
-		});
-		await mobile.request("session.model.select", { modelKey: "provider/model-b" }, "session-models");
-		await mobile.request(
-			"session.prompt",
-			{
-				text: "redo",
-				retryPreviousTurn: true,
-				retryTargetMessageId: "user-turn-1",
+			modelCatalog: {
+				currentModelId: null,
+				currentModelUnavailable: true,
+				models: [{ id: "provider/model-b", providerName: "provider", groupName: "Team A" }],
 			},
-			"session-models",
-		);
+		});
+		await expect(mobile.request("session.models", {}, "session-models")).resolves.toMatchObject({
+			currentModelId: null,
+			currentModelUnavailable: true,
+		});
+		const retry = {
+			text: "redo",
+			turnId: "retry-model",
+			retryPreviousTurn: true,
+			retryTargetMessageId: "user-turn-1",
+		};
+		await expect(mobile.request("session.prompt", retry, "session-models")).rejects.toThrow("模型已不可用");
+		expect(retryArguments).toEqual([]);
+		await expect(
+			mobile.request("session.model.select", { modelKey: "provider/model-b" }, "session-models"),
+		).resolves.toMatchObject({
+			currentModelId: "provider/model-b",
+			currentModelUnavailable: false,
+			models: [{ groupName: "Team A" }],
+		});
+		await mobile.request("session.prompt", retry, "session-models");
 		await waitFor(() => retryArguments.length > 0);
 		expect(selectedModel).toBe("provider/model-b");
 		expect(retryArguments).toEqual(["session-models", "redo", true, "user-turn-1", { images: [], refs: [] }]);
@@ -787,39 +808,34 @@ describe("DesktopRemoteConnector", () => {
 			capabilities: { chat: true, sessionRead: true },
 			connectionId: "desktop-question-connection",
 		});
-		let releaseQuestion: (() => void) | undefined;
 		let receivedAnswer: unknown;
 		const operations: DesktopRemoteOperations = {
 			listSessions: async () => [],
 			createSession: async () => ({ sessionId: "session-question" }),
 			openSession: async (sessionId) => ({ sessionId }),
-			prompt: async function* () {
-				yield {
-					type: "input",
-					payload: {
-						kind: "question",
+			prompt: async function* (sessionId) {
+				const broker = getDesktopUserQuestionBroker();
+				const endTurn = broker.beginRemoteTurn(sessionId);
+				try {
+					const answer = await broker.handle({
+						sessionId,
 						requestId: "question-1",
 						questions: [{ question: "继续吗？", header: "确认", options: [{ label: "继续", description: "" }] }],
-					},
-				};
-				await new Promise<void>((resolve) => {
-					releaseQuestion = resolve;
-				});
-				yield {
-					type: "delta",
-					text: `continued:${String((receivedAnswer as { answers?: unknown[] })?.answers?.length ?? 0)}`,
-				};
-				yield { type: "state", payload: { state: "completed" } };
+					});
+					receivedAnswer = answer;
+					yield { type: "delta", text: `continued:${answer.answers.length}` };
+					yield { type: "state", payload: { state: "completed" } };
+				} finally {
+					endTurn();
+				}
 			},
 			abort: async () => undefined,
-			respond: async (_sessionId, _requestId, result) => {
-				receivedAnswer = result;
-				releaseQuestion?.();
-			},
+			canInteract: (id, pairingId) => id === "session-question" && pairingId === "pair-question",
+			checkInteractionAccess: async () => undefined,
 			resume: async () => undefined,
 			diagnostics: async () => ({}),
 		};
-		const connector = new DesktopRemoteConnector(desktop, operations);
+		const connector = new DesktopRemoteConnector(desktop, operations, undefined, "pair-question");
 		const events: unknown[] = [];
 		mobile.onEvent((event) => {
 			if (event.type === "remote-event") events.push(event.event.payload);

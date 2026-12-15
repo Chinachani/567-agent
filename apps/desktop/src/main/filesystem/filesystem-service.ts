@@ -423,6 +423,18 @@ export async function createFilesystemDirectory(dirPath: string): Promise<void> 
 	await mkdir(resolve(expandTilde(dirPath)), { recursive: true });
 }
 
+/** Only the parent may already exist when creating a new local project. */
+export async function createEmptyLocalDirectory(dirPath: string): Promise<void> {
+	const target = resolve(expandTilde(dirPath));
+	await mkdir(dirname(target), { recursive: true });
+	try {
+		await mkdir(target);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new Error(FILE_EXPLORER_ENTRY_EXISTS_ERROR);
+		throw error;
+	}
+}
+
 export async function createFilesystemEntry(
 	parentDirectory: string,
 	name: string,

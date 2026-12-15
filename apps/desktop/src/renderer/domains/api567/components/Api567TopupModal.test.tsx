@@ -9,7 +9,7 @@ const api = vi.hoisted(() => ({ createPayOrder: vi.fn(), refreshQuota: vi.fn(), 
 vi.mock("../hooks/useApi567", () => ({
 	useApi567: () => {
 		const [open, setOpen] = useState(true);
-		return { status: { isLoggedIn: true }, topupModalOpen: open, setTopupModalOpen: setOpen, ...api };
+		return { status: { isLoggedIn: true, quota: 500000, billing: { perUsd: 1000000, symbol: "¥", exchange: 7 } }, topupModalOpen: open, setTopupModalOpen: setOpen, ...api };
 	},
 }));
 import { Api567TopupModal } from "./Api567TopupModal";
@@ -22,8 +22,13 @@ afterEach(() => {
 	vi.resetAllMocks();
 });
 
+it("uses the site currency in the payment dialog", () => {
+	render(<Api567TopupModal />);
+	expect(screen.getByText(/¥3\.50/)).toBeTruthy();
+});
+
 it("shows channel unavailability and lets the user switch to redemption without creating another order", async () => {
-	api.refreshQuota.mockResolvedValue({ success: true, quotaUsd: 20 });
+	api.refreshQuota.mockResolvedValue({ success: true, quota: 10000000, quotaUsd: 20 });
 	api.createPayOrder.mockResolvedValue({ success: false, errorCode: "payment_unavailable" });
 	const user = userEvent.setup();
 	render(<Api567TopupModal />);
@@ -77,4 +82,21 @@ it("ignores late balance checks after the payment dialog is closed", async () =>
 	await act(async () => resolve({ success: true, quotaUsd: 20 }));
 	expect(api.createPayOrder).not.toHaveBeenCalled();
 	expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("checks raw balance instead of exchange-rate movements when confirming an online top-up", async () => {
+	const user = userEvent.setup();
+	api.refreshQuota
+		.mockResolvedValueOnce({ success: true, quota: 10000, quotaUsd: 1 })
+		.mockResolvedValueOnce({ success: true, quota: 10000, quotaUsd: 2 })
+		.mockResolvedValueOnce({ success: true, quota: 10001, quotaUsd: 2 });
+	api.createPayOrder.mockResolvedValue({ success: true, qrCode: "data:image/png;base64,AA==" });
+	render(<Api567TopupModal />);
+	await user.click(screen.getByRole("button", { name: /生成付款码支付/ }));
+	const refresh = await screen.findByRole("button", { name: /已支付，刷新余额/ });
+	await user.click(refresh);
+	expect(screen.queryByText("充值成功！")).toBeNull();
+	await user.click(refresh);
+	await screen.findByText("充值成功！");
+	expect(api.createPayOrder).toHaveBeenCalledOnce();
 });

@@ -48,7 +48,7 @@ export function PluginBottomPanelSlot({ panel }: { panel: RegisteredBottomPanel 
 	);
 
 	return (
-		<div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-vetta-plugin-bottom-panel={panelKey}>
+		<div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-agent567-plugin-bottom-panel={panelKey}>
 			<PluginI18nBoundary pluginId={panel.pluginId}>
 				<__BottomPanelContext.Provider value={contextValue}>
 					<PanelComponent />

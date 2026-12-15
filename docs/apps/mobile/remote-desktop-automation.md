@@ -1,12 +1,12 @@
 # 自动化验证与可观测性
 
-真机不能由开发 Agent 直接替代验证，因此采用分层测试：快速纯逻辑测试覆盖协议，Worker 合同测试覆盖真实连接顺序，Chromium E2E 覆盖视频像素和输入，Android 构建/设备测试覆盖 Kotlin 集成，最后才用实体手机验证厂商系统和网络差异。
+协议测试检查事件顺序和输入校验。Worker 测试检查双方连接与信令转发。Chromium E2E 检查视频像素和输入。Android 测试检查手机界面、输入法和桌面连接器。厂商系统和网络差异需要用实体手机验证。以下 PowerShell 命令可从仓库内任意目录开始。
 
 ## 1. Remote Desktop 包
 
 ```powershell
-Set-Location "C:\develop\yiyun\vetta\open-vetta\packages\remote-desktop"
-bun run build
+$repo = (git rev-parse --show-toplevel)
+Set-Location "$repo\packages\remote-desktop"
 bun run test
 bun run test:e2e
 ```
@@ -23,7 +23,8 @@ bun run test:e2e
 ## 2. Cloudflare Worker
 
 ```powershell
-Set-Location "C:\develop\yiyun\vetta\open-vetta\apps\remote-relay"
+$repo = (git rev-parse --show-toplevel)
+Set-Location "$repo\apps\remote-relay"
 bun run test
 bun run typecheck
 bun run deploy:dry
@@ -42,14 +43,16 @@ Worker 测试必须覆盖：
 ## 3. Android 构建和测试
 
 ```powershell
-Set-Location "C:\develop\yiyun\vetta\open-vetta\apps\mobile"
-.\gradlew.bat :shared:testAndroidHostTest :androidApp:assembleDebug --no-daemon
+$repo = (git rev-parse --show-toplevel)
+Set-Location "$repo\apps\mobile"
+.\gradlew.bat :shared:testAndroidHostTest :shared:assembleAndroidDeviceTest :androidApp:assembleDebugTest --no-daemon
 ```
 
-连接 Android 设备后，可以运行：
+从 `adb devices -l` 选择测试设备，运行[分设备回归](remote-desktop-real-device-testing.md#按设备运行专项回归)。`full` 会在本机启动测试中继和桌面连接器，包含 `connector` 的收发测试。报告将跳过的用例单列。
 
 ```powershell
-.\gradlew.bat :shared:connectedAndroidDeviceTest --no-daemon
+$serial = "emulator-5554"
+bun scripts/test-device.mjs $serial full
 ```
 
 带真实邀请的 `RemoteLiveConversationE2ETest` 是显式 opt-in 测试，可能调用真实模型或产生费用。未提供测试参数时应跳过，不能把它作为普通 CI 测试默认运行。
@@ -57,22 +60,21 @@ Set-Location "C:\develop\yiyun\vetta\open-vetta\apps\mobile"
 ## 4. 仓库质量门禁
 
 ```powershell
-Set-Location "C:\develop\yiyun\vetta\open-vetta"
+Set-Location (git rev-parse --show-toplevel)
 bun run check:quick
 bun run check
 ```
 
 `bun run check` 不运行测试；它负责 lint、TypeScript、架构守卫和包边界。行为测试要使用上面的定向命令。
 
-`bun run test:changed` 可能因为当前分支相对 `origin/dev` 的其他改动而扩大测试范围。它失败时要看失败文件是否属于本次变更，不能把全局基线失败误判为远程桌面回归。
+`bun run test:changed` 默认相对 `origin/main` 选择受影响的包。工作区有其他改动时，可传入具体文件限定检查范围。
 
 ## 5. Android 日志观测
 
 ```powershell
 $adb = "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe"
-& $adb logcat -c
-& $adb logcat -v time |
-  Select-String "VettaRemote|org.webrtc.Logging|AndroidRuntime|FATAL EXCEPTION"
+$serial = "emulator-5554"
+& $adb -s $serial logcat -T 1 -v time 'Agent567Remote:I' 'org.webrtc.Logging:W' 'AndroidRuntime:E' '*:S'
 ```
 
 状态日志的含义：

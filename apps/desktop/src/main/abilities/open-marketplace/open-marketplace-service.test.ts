@@ -393,6 +393,7 @@ describe("OpenMarketplaceService", () => {
 				hostApiVersion,
 				rootDir,
 				fetchArchive: async () => response(source),
+				fetchManifest: async () => manifestResponse(source),
 				installAbility: async (_root, ability) => {
 					installed.push(ability.version);
 				},
@@ -497,7 +498,7 @@ describe("OpenMarketplaceService", () => {
 		expect(snapshot.marketplaceVersion).toBe("2026.07.1");
 		await vi.waitFor(() => expect(fetchManifest).toHaveBeenCalledOnce());
 		expect(fetchManifest).toHaveBeenCalledWith(
-			"https://api.github.com/repos/example/vetta-abilities/contents/.vetta/marketplace.json?ref=main",
+			"https://api.github.com/repos/example/vetta-abilities/contents/.567agent/marketplace.json?ref=main",
 			expect.objectContaining({ redirect: "follow" }),
 		);
 	});
@@ -718,7 +719,7 @@ describe("OpenMarketplaceService", () => {
 		expect(prepareMcpAbility).toHaveBeenCalledOnce();
 		expect(prepareMcpAbility.mock.calls[0]?.[0]).toContain(join("snapshots", "2026.07.3"));
 		expect(prepareMcpAbility.mock.calls[0]?.[1]).toMatchObject({ type: "mcp", slug: "context7" });
-		expect(prepareMcpAbility.mock.calls[0]?.[2]).toBe("vetta-official");
+		expect(prepareMcpAbility.mock.calls[0]?.[2]).toBe("567-official");
 	});
 
 	it("validates and activates a GitHub repository snapshot", async () => {
@@ -733,7 +734,7 @@ describe("OpenMarketplaceService", () => {
 		const snapshot = await service.refresh();
 
 		expect(snapshot.error).toBeUndefined();
-		expect(snapshot.sourceId).toBe("vetta-official");
+		expect(snapshot.sourceId).toBe("567-official");
 		expect(snapshot.marketplaceVersion).toBe("2026.07.1");
 		expect(snapshot.abilities[0]).toMatchObject({
 			slug: "demo-skill",
@@ -748,7 +749,7 @@ describe("OpenMarketplaceService", () => {
 		const state: unknown = JSON.parse(await readFile(join(rootDir, "state.json"), "utf-8"));
 		expect(state).toMatchObject({
 			schemaVersion: 1,
-			sourceId: "vetta-official",
+			sourceId: "567-official",
 			ref: "main",
 			marketplaceVersion: "2026.07.1",
 		});
@@ -913,7 +914,7 @@ describe("OpenMarketplaceService", () => {
 			installable: true,
 			configVersion: 3,
 			config: { mcp: { type: "http", url: "https://mcp.context7.com/mcp" } },
-			origin: { kind: "github-marketplace", sourceId: "vetta-official" },
+			origin: { kind: "github-marketplace", sourceId: "567-official" },
 		});
 		expect(bundle?.config.members).toEqual([
 			{
@@ -954,7 +955,7 @@ describe("OpenMarketplaceService", () => {
 		expect(marketplaceLog.error).toHaveBeenCalledWith(
 			"marketplace sync failed",
 			expect.objectContaining({
-				sourceId: "vetta-official",
+				sourceId: "567-official",
 				repository: "https://github.com/example/vetta-abilities",
 				ref: "main",
 				operation: "refresh",
@@ -1086,10 +1087,30 @@ describe("OpenMarketplaceService", () => {
 		expect(snapshot.error).toBeUndefined();
 		await vi.waitFor(() => expect(fetchManifest).toHaveBeenCalledOnce());
 		expect(fetchManifest).toHaveBeenCalledWith(
-			"https://github.com/example/vetta-abilities/raw/refs/heads/main/.vetta/marketplace.json",
+			"https://github.com/example/vetta-abilities/raw/refs/heads/main/.567agent/marketplace.json",
 			expect.objectContaining({ redirect: "follow" }),
 		);
 		expect(fetchArchive).not.toHaveBeenCalled();
+	});
+
+	it("reads a legacy catalog only when the canonical manifest is missing", async () => {
+		const rootDir = await temporaryRoot();
+		const zip = archive();
+		await new OpenMarketplaceService({
+			appVersion: APP_VERSION,
+			rootDir,
+			fetchArchive: async () => response(zip),
+		}).refresh();
+		const fetchManifest = vi.fn(async (url: string) =>
+			url.includes("/.567agent/") ? new Response(null, { status: 404 }) : manifestResponse(zip),
+		);
+		const service = new OpenMarketplaceService({ appVersion: APP_VERSION, rootDir, fetchManifest });
+		await service.list();
+		await vi.waitFor(() => expect(fetchManifest).toHaveBeenCalledTimes(2));
+		expect(fetchManifest.mock.calls.map(([url]) => new URL(url).pathname.split("/").at(-2))).toEqual([
+			".567agent",
+			".vetta",
+		]);
 	});
 
 	it("updates the cache in the background and exposes it on the next list", async () => {
@@ -1167,7 +1188,7 @@ describe("OpenMarketplaceService", () => {
 
 		const empty = await service.listCached();
 
-		expect(empty).toMatchObject({ sourceId: "vetta-official", abilities: [], stale: true });
+		expect(empty).toMatchObject({ sourceId: "567-official", abilities: [], stale: true });
 		expect(fetchArchive).not.toHaveBeenCalled();
 	});
 

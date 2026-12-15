@@ -79,3 +79,20 @@ function withDirectory(run: (directory: string) => void): void {
 		rmSync(directory, { recursive: true, force: true });
 	}
 }
+
+it("preserves disabled presets and commands without transferring third-party permissions", () => {
+	withDirectory((directory) => {
+		const store = new SystemPluginPreferenceStore(join(directory, "system-plugin-prefs.json"));
+		store.write({
+			"vetta-ui-design": { enabled: false, disabledCommands: ["node"] },
+			"cowart-vetta": { enabled: true },
+			"cowart-agent567": { enabled: false },
+			"vetta-third-party": { enabled: false },
+		});
+		expect(store.read()).toEqual({
+			"agent567-ui-design": { enabled: false, disabledCommands: ["node"] },
+			"cowart-agent567": { enabled: false },
+			"vetta-third-party": { enabled: false },
+		});
+	});
+});

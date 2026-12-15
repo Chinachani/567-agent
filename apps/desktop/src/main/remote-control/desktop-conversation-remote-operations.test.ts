@@ -537,6 +537,21 @@ describe("DesktopConversationRemoteOperations", () => {
 					timestamp: 2,
 					source: "agent",
 				});
+				for (const prefix of ["agent567", "vetta"]) {
+					subscriber?.({
+						type: "tool.end",
+						toolCallId: `image-${prefix}`,
+						toolName: "generate_image",
+						result: `Generated <${prefix}-images>[{"id":"asset"}]</${prefix}-images>`,
+						isError: false,
+						durationMs: 10,
+						schemaVersion: 1,
+						sessionId: session.sessionId,
+						eventId: `image-${prefix}`,
+						timestamp: 2,
+						source: "agent",
+					} as SessionEvent);
+				}
 				subscriber?.({
 					type: "retry.start",
 					attempt: 1,
@@ -598,6 +613,13 @@ describe("DesktopConversationRemoteOperations", () => {
 				type: "tool",
 				payload: { phase: "phase", toolCallId: "call-1", toolName: "read_file", label: "读取文件内容" },
 			},
+			...["agent567", "vetta"].map((prefix) => ({
+				type: "tool",
+				payload: expect.objectContaining({
+					toolCallId: `image-${prefix}`,
+					images: [{ id: "asset", mimeType: "image/png" }],
+				}),
+			})),
 			{ type: "state", payload: { state: "retrying", attempt: 1, maxAttempts: 2 } },
 			{ type: "state", payload: { state: "compacting" } },
 			{ type: "state", payload: { state: "usage", input: 100, output: 25, total: 125, contextPercent: 12 } },

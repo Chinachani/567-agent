@@ -27,7 +27,7 @@ export function createLangfuseRuntimeTracer(options: LangfuseRuntimeTracerOption
 		const { serviceName, ...processorOptions } = options;
 		spanProcessor = new LangfuseSpanProcessor(processorOptions);
 		sdk = new NodeSDK({
-			serviceName: serviceName ?? "vetta-agent",
+			serviceName: serviceName ?? "567-agent",
 			spanProcessors: [spanProcessor],
 		});
 		sdk.start();
@@ -47,7 +47,7 @@ export function createLangfuseRuntimeTracerFromEnv(env: NodeJS.ProcessEnv = proc
 		secretKey: env.LANGFUSE_SECRET_KEY,
 		environment: env.LANGFUSE_TRACING_ENVIRONMENT,
 		release: env.LANGFUSE_RELEASE,
-		serviceName: env.OTEL_SERVICE_NAME ?? "vetta-agent",
+		serviceName: env.OTEL_SERVICE_NAME ?? "567-agent",
 	});
 }
 

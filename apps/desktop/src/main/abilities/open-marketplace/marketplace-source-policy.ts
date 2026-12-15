@@ -1,5 +1,7 @@
 import type { MarketplaceSource } from "../../../preload/api-types/abilities.js";
 
+import { DEFAULT_MARKETPLACE_SOURCE_ID } from "./official-marketplace-source.js";
+
 /**
  * Reconcile distribution defaults without changing user-owned identities or switches.
  * Built-in sources are owned by the distribution: they are always present and enabled.
@@ -24,6 +26,8 @@ export function reconcileMarketplaceSources(
 			continue;
 		}
 		if (!existing.builtin) continue;
+		// A distributor changing repositories must never inherit another repository's vault owner.
+		if (configured.id === DEFAULT_MARKETPLACE_SOURCE_ID && existing.repository.toLowerCase() !== repository) continue;
 		if (
 			existing.name === configured.name &&
 			existing.repository === configured.repository &&

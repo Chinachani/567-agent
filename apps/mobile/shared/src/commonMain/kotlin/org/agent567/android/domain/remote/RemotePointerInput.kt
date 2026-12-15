@@ -8,6 +8,7 @@ internal class RemotePointerInput(
     private var cursor = RemotePointerPosition(.5f, .5f)
 
     private var heldButton: String? = null
+    val isHolding: Boolean get() = heldButton != null
     private val canvasDown = mutableSetOf<String>()
 
     fun hold(button: String): (() -> Unit)? {

@@ -1,5 +1,6 @@
 import type { AppMonitorEvent, AppMonitorResourceKind } from "../../preload/api-types/app-monitor.js";
 import { getAppLogger } from "../logger.js";
+import type { PluginArchiveKind } from "../plugins/plugin-archive-format.js";
 
 const log = getAppLogger("ability");
 
@@ -8,11 +9,9 @@ type ResourceLifecycleEvent = Extract<AppMonitorEvent, { type: "resource.lifecyc
 export type AbilityInstallMode = "marketplace" | "manual-package" | "plugin-cli" | "plugin-workbench" | "plugin-api";
 
 export type AbilityArtifactKind =
-	| "vettapkg"
-	| "legacy-zip"
+	| PluginArchiveKind
 	| "snapshot-source"
 	| "npm-package"
-	| "remote-archive"
 	| "archive-buffer"
 	| "development-project";
 

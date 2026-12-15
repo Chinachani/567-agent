@@ -17,7 +17,7 @@
 
 TypeBox 1 不能成为修改 Runtime Tool 执行器的理由。应先给 product-neutral `RuntimeToolDefinition` 增加可选 `validateInput(input)`，并透传到 Agent engine 已有的同语义能力；Vetta native Extension 先用该 Port 实现 `normalizeInput -> TypeBox/JSON Schema validate` 并通过测试。
 
-完成这一步后，Pi adapter 只是为 TypeBox 1 Schema 编译 Ajv validator，并把 Pi `prepareArguments` 映射到 native `normalizeInput`。`runtime-core`、Agent engine 和 Tool policy 都不会出现 Pi 类型或 TypeBox 1 import。详细模块所有权见 [Vetta 原生能力先行方案](07-vetta-native-first.md#n2native-tool-contract)。
+完成这一步后，Pi adapter 只是为 TypeBox 1 Schema 编译 Ajv validator，并把 Pi `prepareArguments` 映射到 native `normalizeInput`。`runtime-core`、Agent engine 和 Tool policy 都不会出现 Pi 类型或 TypeBox 1 import。详细模块所有权见 [Vetta 原生能力先行方案](07-agent567-native-first.md#n2native-tool-contract)。
 
 ## 为什么需要 TypeBox 1 facade
 

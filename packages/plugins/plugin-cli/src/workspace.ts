@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 /**
@@ -12,6 +12,8 @@ import { dirname, join, resolve } from "node:path";
 /** 到此为止不再往上找：再往上就出了用户的项目，撞进无关仓库或用户主目录。 */
 const BOUNDARY_MARKERS = [".git"] as const;
 const MAX_WALK_DEPTH = 32;
+export const HUB_MANIFEST = ".567agent/marketplace.json";
+export const LEGACY_HUB_MANIFEST = ".vetta/marketplace.json";
 
 export interface PluginProject {
 	/** 含 plugin.json 的目录。 */
@@ -21,7 +23,7 @@ export interface PluginProject {
 }
 
 export interface PluginHub {
-	/** 含 .vetta/marketplace.json 的仓库根。 */
+	/** 含市场清单的仓库根。 */
 	readonly root: string;
 	readonly manifestPath: string;
 }
@@ -71,11 +73,25 @@ export function findPluginProject(from: string): PluginProject | undefined {
 	return undefined;
 }
 
-/** 从 `from` 向上找最近的能力市场 hub（`.vetta/marketplace.json`）。 */
+/** 只检查指定目录。已有清单即使损坏也应报错，避免覆盖或悄悄切到另一份索引。 */
+export function hubManifestAt(root: string): string | undefined {
+	for (const path of [HUB_MANIFEST, LEGACY_HUB_MANIFEST]) {
+		const candidate = join(root, path);
+		try {
+			if (lstatSync(candidate, { throwIfNoEntry: false })) return candidate;
+		} catch (error) {
+			// 旧工程可能已有名为 .567agent 的普通文件，仍可使用 .vetta 下的索引。
+			if ((error as NodeJS.ErrnoException).code !== "ENOTDIR") throw error;
+		}
+	}
+	return undefined;
+}
+
+/** 先找距离最近的市场，同一目录优先使用 .567agent。 */
 export function findPluginHub(from: string): PluginHub | undefined {
 	for (const dir of walkUp(from)) {
-		const manifestPath = join(dir, ".vetta", "marketplace.json");
-		if (existsSync(manifestPath)) return { root: dir, manifestPath };
+		const manifestPath = hubManifestAt(dir);
+		if (manifestPath) return { root: dir, manifestPath };
 		if (isBoundary(dir)) return undefined;
 	}
 	return undefined;

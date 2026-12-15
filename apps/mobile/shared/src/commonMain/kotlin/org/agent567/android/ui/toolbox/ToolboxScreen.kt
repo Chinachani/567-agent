@@ -38,6 +38,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.agent567.android.domain.conversation.RemoteToolboxAbility
+import org.agent567.android.domain.device.DeviceStatus
 import org.agent567.android.ui.theme.agent567Extra
 import org.agent567.android.ui.components.Agent567Card
 import org.agent567.android.ui.components.Agent567TextField
@@ -57,8 +58,10 @@ fun ToolboxScreen(
     onConnectDesktop: () -> Unit,
     onBack: () -> Unit,
     deviceName: String?,
+    deviceStatus: DeviceStatus = DeviceStatus.Online,
 ) {
-    var pendingInstall by remember { mutableStateOf<RemoteToolboxAbility?>(null) }
+    val online = deviceStatus == DeviceStatus.Online
+    var pendingInstall by remember(deviceName, deviceStatus) { mutableStateOf<RemoteToolboxAbility?>(null) }
     val filtered = remember(abilities, query) {
         val needle = query.trim().lowercase()
         val visible = abilities.filter { it.type != "scene" }
@@ -79,7 +82,7 @@ fun ToolboxScreen(
                     }
                 },
                 actions = {
-                    IconButton(onClick = onRefresh, enabled = !loading) {
+                    IconButton(onClick = onRefresh, enabled = online && !loading) {
                         if (loading) CircularProgressIndicator()
                         else Icon(Icons.Default.Refresh, contentDescription = "刷新工具箱")
                     }
@@ -101,14 +104,24 @@ fun ToolboxScreen(
                 singleLine = true,
                 label = { Text("搜索能力") },
             )
-            if (error != null) {
+            if (online && error != null && abilities.isNotEmpty()) {
                 Spacer(Modifier.height(10.dp))
                 Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
-                if (error.contains("连接") || error.contains("电脑")) {
-                    TextButton(onClick = onConnectDesktop) { Text("连接电脑") }
-                }
             }
             when {
+                !online -> Column(
+                    Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    if (deviceStatus == DeviceStatus.Connecting) {
+                        CircularProgressIndicator()
+                        Text("正在恢复这台电脑的连接…")
+                    } else {
+                        Text("这台电脑当前离线", style = MaterialTheme.typography.titleMedium)
+                        TextButton(onClick = onConnectDesktop) { Text("查看远程设备") }
+                    }
+                }
                 loading && abilities.isEmpty() -> Column(
                     Modifier.fillMaxSize(),
                     verticalArrangement = Arrangement.Center,
@@ -119,8 +132,7 @@ fun ToolboxScreen(
                     verticalArrangement = Arrangement.Center,
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Text(if (error == null) "暂无能力目录" else "暂时无法读取工具箱", style = MaterialTheme.typography.titleMedium)
-                    Text("连接电脑后可浏览并安装桌面能力。", color = MaterialTheme.agent567Extra.secondaryText)
+                    Text(error ?: "这台电脑暂时没有可用的能力", style = MaterialTheme.typography.bodyMedium)
                     TextButton(onClick = onRefresh) { Text("重试") }
                 }
                 filtered.isEmpty() -> Column(
@@ -145,7 +157,7 @@ fun ToolboxScreen(
                                         when {
                                             ability.installed -> "已安装"
                                             ability.type == "mcp" -> "桌面配置"
-                                            ability.installable -> "可安装"
+                                            ability.installable && ability.type in setOf("skill", "plugin") -> "可安装"
                                             else -> "仅浏览"
                                         },
                                         style = MaterialTheme.typography.labelSmall,
@@ -159,7 +171,7 @@ fun ToolboxScreen(
                                     ability.tags.take(4).joinToString(" · ").takeIf(String::isNotBlank),
                                 ).joinToString("  ·  ")
                                 if (metadata.isNotBlank()) Text(metadata, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.agent567Extra.secondaryText, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                if (!ability.installed && ability.installable) {
+                                if (!ability.installed && ability.installable && ability.type in setOf("skill", "plugin")) {
                                     Button(onClick = { pendingInstall = ability }, enabled = !loading) { Text("安装到电脑") }
                                 } else if (ability.type == "mcp") {
                                     Text("MCP 需要在桌面端完成连接参数和密钥配置。", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.agent567Extra.secondaryText)

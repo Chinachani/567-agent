@@ -1,10 +1,10 @@
 import { type InputSegment, segmentsToText } from "@shared/lib/input-tokens";
 
 /** Private renderer-to-renderer format. HTML below is the standard-format fallback. */
-export const INPUT_SEGMENTS_CLIPBOARD_MIME = "application/x-vetta-input-segments";
+export const INPUT_SEGMENTS_CLIPBOARD_MIME = "application/x-agent567-input-segments";
 const INPUT_SEGMENTS_CLIPBOARD_VERSION = 1;
-const INPUT_SEGMENTS_CLIPBOARD_ATTRIBUTE = "data-vetta-input-segments";
-const INPUT_SEGMENTS_CLIPBOARD_PAYLOAD_ATTRIBUTE = "data-vetta-input-segments-payload";
+const INPUT_SEGMENTS_CLIPBOARD_ATTRIBUTE = "data-agent567-input-segments";
+const INPUT_SEGMENTS_CLIPBOARD_PAYLOAD_ATTRIBUTE = `${INPUT_SEGMENTS_CLIPBOARD_ATTRIBUTE}-payload`;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null;
@@ -89,15 +89,18 @@ function getData(data: ClipboardDataReader, format: string): string {
 
 /** Read structured segments from our MIME first, then the HTML marker. */
 export function readInputSegmentsFromClipboard(data: ClipboardDataReader): InputSegment[] | null {
-	const custom = parsePayload(getData(data, INPUT_SEGMENTS_CLIPBOARD_MIME));
+	const custom =
+		parsePayload(getData(data, INPUT_SEGMENTS_CLIPBOARD_MIME)) ??
+		parsePayload(getData(data, "application/x-vetta-input-segments"));
 	if (custom) return custom;
 	const html = getData(data, "text/html");
-	if (
-		!new RegExp(`${INPUT_SEGMENTS_CLIPBOARD_ATTRIBUTE}=["']${INPUT_SEGMENTS_CLIPBOARD_VERSION}["']`, "i").test(html)
-	) {
+	const attribute = html.includes(INPUT_SEGMENTS_CLIPBOARD_ATTRIBUTE)
+		? INPUT_SEGMENTS_CLIPBOARD_ATTRIBUTE
+		: "data-vetta-input-segments";
+	if (!new RegExp(`${attribute}=["']${INPUT_SEGMENTS_CLIPBOARD_VERSION}["']`, "i").test(html)) {
 		return null;
 	}
-	const marker = new RegExp(`${INPUT_SEGMENTS_CLIPBOARD_PAYLOAD_ATTRIBUTE}=["']([^"']+)["']`, "i").exec(html);
+	const marker = new RegExp(`${attribute}-payload=["']([^"']+)["']`, "i").exec(html);
 	if (!marker?.[1]) return null;
 	try {
 		return parsePayload(decodeURIComponent(marker[1]));

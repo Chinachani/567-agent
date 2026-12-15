@@ -1,4 +1,5 @@
 import { PixelHand } from "@shared/components/hand/PixelHand";
+import { readPreference, writePreference } from "@shared/lib/local-preferences";
 import { motion, useReducedMotion } from "motion/react";
 import { useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -9,7 +10,7 @@ const HAND_UNIT = 62;
 /** 画出来 128 宽，与马里奥同档，收起门槛也取同一档。 */
 const HAND_MIN_SLOT_WIDTH = 420;
 /** 敲还是不敲记在本地：换台机器重新点一下无所谓，不值得占一条设置项。 */
-const HAND_TAPPING_STORAGE_KEY = "vetta-new-session-hand-tapping";
+const HAND_TAPPING_STORAGE_KEY = "agent567-new-session-hand-tapping";
 
 interface HandOrnamentProps {
 	autoplay: boolean;
@@ -34,7 +35,7 @@ export function HandOrnament({ autoplay, mounted }: HandOrnamentProps): JSX.Elem
 	const handleToggle = useCallback(() => {
 		setTapping((current) => {
 			const next = !current;
-			window.localStorage.setItem(HAND_TAPPING_STORAGE_KEY, String(next));
+			writePreference(HAND_TAPPING_STORAGE_KEY, String(next));
 			return next;
 		});
 	}, []);
@@ -67,5 +68,5 @@ export function HandOrnament({ autoplay, mounted }: HandOrnamentProps): JSX.Elem
 
 function readHandTapping(): boolean {
 	// 默认在敲：装饰件选了玩手还给一只不动的手，像是没加载出来。
-	return window.localStorage.getItem(HAND_TAPPING_STORAGE_KEY) !== "false";
+	return readPreference(HAND_TAPPING_STORAGE_KEY) !== "false";
 }

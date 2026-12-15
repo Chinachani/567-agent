@@ -20,7 +20,7 @@ import {
 	transitionTeamWorkItem,
 } from "@567agent/agent-team";
 import type { ConversationDocument, PromptAttachmentRef } from "@567agent/runtime-core";
-import { TeamOperationQueue } from "./team-operation-queue.js";
+import { KeyedOperationQueue } from "../keyed-operation-queue.js";
 
 export interface TeamCollaborationConversationPort {
 	readSessionDocument(sessionId: string): ConversationDocument;
@@ -49,7 +49,7 @@ export interface TeamWorkItemInput {
 }
 
 export class TeamCollaborationStore {
-	private readonly mutations = new TeamOperationQueue();
+	private readonly mutations = new KeyedOperationQueue();
 	private readonly listeners = new Map<string, Set<() => void>>();
 
 	constructor(private readonly conversation: TeamCollaborationConversationPort) {}

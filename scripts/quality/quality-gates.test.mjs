@@ -293,7 +293,7 @@ describe("affected package selection", () => {
 			expect.arrayContaining(["coding-agent", "ecosystem-adapter", "desktop"]),
 		);
 		expect(expandTestablePackages(["plugin-sdk"])).toEqual(
-			expect.arrayContaining(["presets/image-gen", "presets/vetta-ui-design", "desktop"]),
+			expect.arrayContaining(["presets/image-gen", "presets/agent567-ui-design", "desktop"]),
 		);
 	});
 

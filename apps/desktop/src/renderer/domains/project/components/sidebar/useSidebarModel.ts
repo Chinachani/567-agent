@@ -1,4 +1,5 @@
 import { desktopHostedRouteService } from "@shared/hosted-routes/hosted-route-service";
+import { readPreference, writePreference } from "@shared/lib/local-preferences";
 import {
 	pluginWorkspaceViewsAtom,
 	SIDEBAR_WIDTH_STORAGE_KEY,
@@ -91,7 +92,7 @@ const DEFAULT_PINNED_NAV_KEYS = ["/abilities", "/knowledge", "/automation"];
 
 function loadStoredNavLayout(): SidebarNavLayout {
 	try {
-		const raw = localStorage.getItem(SIDEBAR_NAV_LAYOUT_STORAGE_KEY);
+		const raw = readPreference(SIDEBAR_NAV_LAYOUT_STORAGE_KEY);
 		const parsed = raw ? (JSON.parse(raw) as unknown) : null;
 		const layout = parseSidebarNavLayout(parsed);
 		const version = readSidebarNavLayoutVersion(parsed);
@@ -106,14 +107,7 @@ function loadStoredNavLayout(): SidebarNavLayout {
 }
 
 function persistNavLayout(layout: SidebarNavLayout): void {
-	try {
-		localStorage.setItem(
-			SIDEBAR_NAV_LAYOUT_STORAGE_KEY,
-			JSON.stringify({ ...layout, version: SIDEBAR_NAV_LAYOUT_VERSION }),
-		);
-	} catch {
-		// 隐私模式 / 配额不足：内存态仍可用，只是重启不保留。
-	}
+	writePreference(SIDEBAR_NAV_LAYOUT_STORAGE_KEY, JSON.stringify({ ...layout, version: SIDEBAR_NAV_LAYOUT_VERSION }));
 }
 
 /**
@@ -399,7 +393,7 @@ export function useSidebarModel({
 	const resizeEnd = useCallback(() => {
 		// committed 值落定：React 的 width 与 DOM 上已写入的值对齐，后续渲染不会再跳。
 		setWidth(liveWidthRef.current);
-		localStorage.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(liveWidthRef.current));
+		writePreference(SIDEBAR_WIDTH_STORAGE_KEY, String(liveWidthRef.current));
 	}, [setWidth]);
 
 	// committed 值从别处变化（启动时从 localStorage 读回、被夹紧）时对齐实时值。

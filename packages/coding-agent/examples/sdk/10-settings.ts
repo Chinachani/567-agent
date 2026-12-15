@@ -13,7 +13,7 @@ import { NodeScopedTextStorage } from "@567agent/runtime-node/host";
 function createNodeSettingsRuntime() {
 	return SettingsRuntime.fromStorage(
 		new NodeScopedTextStorage({
-			global: join(homedir(), ".vetta", "agent", "settings.json"),
+			global: join(homedir(), ".567agent", "agent", "settings.json"),
 			project: join(process.cwd(), CONFIG_DIR_NAME, "settings.json"),
 		}),
 	);

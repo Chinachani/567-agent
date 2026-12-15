@@ -1,3 +1,4 @@
+import { readPreference, writePreference } from "@shared/lib/local-preferences";
 import type {
 	ConversationScenario,
 	PluginAbilityDetailSlotContribution,
@@ -268,7 +269,7 @@ export interface SessionInputActionState {
 	knowledgeRetrieval: boolean;
 }
 
-export const SESSION_INPUT_ACTIONS_STORAGE_KEY = "vetta-session-input-actions";
+export const SESSION_INPUT_ACTIONS_STORAGE_KEY = "agent567-session-input-actions";
 
 function normalizeSessionInputActionState(raw: unknown): SessionInputActionState | null {
 	if (raw == null || typeof raw !== "object") return null;
@@ -284,7 +285,7 @@ function normalizeSessionInputActionState(raw: unknown): SessionInputActionState
 
 function loadSessionInputActionStateMap(): Record<string, SessionInputActionState> {
 	try {
-		const raw = localStorage.getItem(SESSION_INPUT_ACTIONS_STORAGE_KEY);
+		const raw = readPreference(SESSION_INPUT_ACTIONS_STORAGE_KEY);
 		if (!raw) return {};
 		const parsed: unknown = JSON.parse(raw);
 		if (parsed == null || typeof parsed !== "object") return {};
@@ -315,11 +316,7 @@ export const sessionInputActionStateMapAtom = atom(
 	(get) => get(sessionInputActionStateMapBaseAtom),
 	(_get, set, next: Record<string, SessionInputActionState>) => {
 		set(sessionInputActionStateMapBaseAtom, next);
-		try {
-			localStorage.setItem(SESSION_INPUT_ACTIONS_STORAGE_KEY, JSON.stringify(next));
-		} catch {
-			// private mode / quota — 内存态仍可用
-		}
+		writePreference(SESSION_INPUT_ACTIONS_STORAGE_KEY, JSON.stringify(next));
 	},
 );
 

@@ -32,7 +32,7 @@ describe("readClipboardImages", () => {
 		);
 
 		expect(result).toEqual({
-			kind: "vetta-message",
+			kind: "user-message",
 			messageText: "message text",
 			images: [
 				{ data: "AQID", mimeType: "image/png", name: "copied-image-1.png" },
@@ -65,13 +65,13 @@ describe("readClipboardImages", () => {
 
 		const result = readClipboardImages(
 			clipboardData({
-				html: `<div data-vetta-user-message="1"><img data-vetta-clipboard-image="" src="data:image/png;base64,${payload}" alt=""></div>`,
+				html: `<div data-agent567-user-message="1"><img data-agent567-clipboard-image="" src="data:image/png;base64,${payload}" alt=""></div>`,
 				text: "large image",
 			}),
 		);
 
-		expect(result.kind).toBe("vetta-message");
-		if (result.kind === "vetta-message") expect(result.images[0]?.data).toBe(payload);
+		expect(result.kind).toBe("user-message");
+		if (result.kind === "user-message") expect(result.images[0]?.data).toBe(payload);
 		expect(atobSpy).not.toHaveBeenCalled();
 	});
 });

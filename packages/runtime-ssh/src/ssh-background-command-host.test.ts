@@ -13,7 +13,7 @@ function start(connection: ReturnType<typeof createLoopbackSshConnection>, comma
 	const onError = vi.fn();
 	const process = createSshBackgroundCommandHost(connection).processOperations.spawn({
 		command,
-		cwd: realpathSync(mkdtempSync(join(tmpdir(), "vetta-remote-task-"))),
+		cwd: realpathSync(mkdtempSync(join(tmpdir(), "567-remote-task-"))),
 		env: {},
 		onOutput: (text) => output.push(text),
 		onExit,

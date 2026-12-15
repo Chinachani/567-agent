@@ -1,4 +1,5 @@
 import { PixelTorch } from "@shared/components/torch/PixelTorch";
+import { readPreference, writePreference } from "@shared/lib/local-preferences";
 import { motion, useReducedMotion } from "motion/react";
 import { useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -9,7 +10,7 @@ const TORCH_UNIT = 18;
 /** 火把只有 25px 宽，比星轨还窄一圈，收起门槛再往下放一档。 */
 const TORCH_MIN_SLOT_WIDTH = 300;
 /** 点没点着记在本地：换台机器重新点一次无所谓，不值得占一条设置项。 */
-const TORCH_LIT_STORAGE_KEY = "vetta-new-session-torch-lit";
+const TORCH_LIT_STORAGE_KEY = "agent567-new-session-torch-lit";
 
 interface TorchOrnamentProps {
 	autoplay: boolean;
@@ -34,7 +35,7 @@ export function TorchOrnament({ autoplay, mounted }: TorchOrnamentProps): JSX.El
 	const handleToggle = useCallback(() => {
 		setLit((current) => {
 			const next = !current;
-			window.localStorage.setItem(TORCH_LIT_STORAGE_KEY, String(next));
+			writePreference(TORCH_LIT_STORAGE_KEY, String(next));
 			return next;
 		});
 	}, []);
@@ -67,5 +68,5 @@ export function TorchOrnament({ autoplay, mounted }: TorchOrnamentProps): JSX.El
 
 function readTorchLit(): boolean {
 	// 默认点着：装饰件选了火把还给一根灭的，像是没加载出来。
-	return window.localStorage.getItem(TORCH_LIT_STORAGE_KEY) !== "false";
+	return readPreference(TORCH_LIT_STORAGE_KEY) !== "false";
 }

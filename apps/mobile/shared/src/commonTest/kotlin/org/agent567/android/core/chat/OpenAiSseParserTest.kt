@@ -7,6 +7,11 @@ import kotlin.test.assertIs
 import kotlin.test.assertNull
 
 class OpenAiSseParserTest {
+    @Test fun bufferedResponseIncludesLengthStopBeforeDone() {
+        val events = OpenAiSseParser.parseNonStreamJson("""{"choices":[{"message":{"content":"partial"},"finish_reason":"length"}]}""")
+        assertEquals(listOf(ChatStreamEvent.Delta("partial"), ChatStreamEvent.Finished("length"), ChatStreamEvent.Done), events)
+    }
+
     @Test
     fun parsesDelta() {
         val line =
@@ -54,7 +59,10 @@ class OpenAiSseParserTest {
     fun streamingAndBufferedToolsKeepFactsWithoutImageOnlyProgress() {
         for (name in listOf("generate_image", "search", "custom_function")) {
             val chunk = """data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c","function":{"name":"$name","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"""
-            val streamed = OpenAiSseStreamParser().parseLine(chunk).filterIsInstance<ChatStreamEvent.Tool>().single()
+            val streamParser = OpenAiSseStreamParser()
+            val streamed = streamParser.parseLine(chunk).filterIsInstance<ChatStreamEvent.Tool>().single()
+            assertEquals(listOf(ChatStreamEvent.Done), streamParser.parseLine("data: [DONE]"))
+            assertEquals(listOf(org.agent567.android.core.model.ChatToolCall("c", name, "{}")), streamParser.completedToolCalls())
             val single = OpenAiSseParser.parseLine(chunk) as ChatStreamEvent.Tool
             val buffered = OpenAiSseParser.parseNonStreamJson("""{"choices":[{"message":{"tool_calls":[{"id":"c","function":{"name":"$name","arguments":"{}"}}]}}]}""").filterIsInstance<ChatStreamEvent.Tool>().single()
             for (call in listOf(streamed, single, buffered)) {

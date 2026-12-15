@@ -95,13 +95,17 @@ export class DesktopRemotePairingService {
 		};
 	}
 
-	reportOperationError(error: unknown): DesktopRemotePairingState {
+	reportOperationError(error: unknown, scope: "pairing" | "preference" = "pairing"): DesktopRemotePairingState {
 		const errorCode = remotePairingErrorCode(error);
-		this.state = { ...this.state, status: "error", errorCode };
 		log.warn("remote pairing operation failed", {
 			errorCode,
 			error: error instanceof Error ? error.stack : String(error),
 		});
+		// A rejected edit or system permission dialog does not change the live connection.
+		if (scope === "preference" || errorCode === "invalid_relay_url" || errorCode === "relay_change_requires_revoke") {
+			return { ...this.getState(), status: "error", errorCode };
+		}
+		this.state = { ...this.state, status: "error", errorCode };
 		return this.getState();
 	}
 
@@ -360,6 +364,12 @@ export class DesktopRemotePairingService {
 	async setAutoShareScreen(enabled: boolean): Promise<DesktopRemotePairingState> {
 		if (!this.state.pairingId) throw new Error("请先配对手机");
 		this.host?.setAutoShareScreen(enabled);
+		if (!enabled)
+			this.vault.remove({
+				namespace: CREDENTIAL_NAMESPACE,
+				ownerId: this.state.pairingId,
+				name: "wayland-screen-restore",
+			});
 		await this.persistRemoteConfig({ autoShareScreen: enabled });
 		this.state = { ...this.state, autoShareScreen: enabled };
 		log.info("remote screen auto-share preference changed", { enabled });
@@ -373,6 +383,12 @@ export class DesktopRemotePairingService {
 				namespace: CREDENTIAL_NAMESPACE,
 				ownerId: this.state.pairingId,
 				name: "wayland-input-restore",
+			});
+		if (this.state.pairingId)
+			this.vault.remove({
+				namespace: CREDENTIAL_NAMESPACE,
+				ownerId: this.state.pairingId,
+				name: "wayland-screen-restore",
 			});
 		await stopDesktopRemoteAccess();
 		await stopDesktopRemoteDesktopHost();
@@ -425,6 +441,8 @@ export class DesktopRemotePairingService {
 				? [
 						{
 							target: `${cloudWebSocketRelay}/v1/relay/${pairingId}/desktop#${cloudParams.toString()}`,
+							// The cloud relay authenticates both peers before acknowledging this pairing.
+							canInteract: () => this.state.pairingId === pairingId,
 							allowSessionMigrationTransfer: false,
 						},
 					]
@@ -432,6 +450,9 @@ export class DesktopRemotePairingService {
 			{
 				target: `${lanWebSocketRelay}/v1/relay/${pairingId}/desktop#${lanParams.toString()}`,
 				webSocketCaCertificate: localRelayCertificate?.certificate,
+				canInteract: (connectionId: string, peerDeviceId: string) =>
+					this.state.pairingId === pairingId &&
+					getDesktopLocalRelay().canInteract(pairingId, connectionId, peerDeviceId),
 				allowSessionMigrationTransfer: Boolean(localRelayCertificate?.certificate),
 			},
 		];
@@ -449,7 +470,20 @@ export class DesktopRemotePairingService {
 				if (this.state.pairingId === pairingId) this.handleConnectionState(state);
 			},
 		});
+		const screenRef = {
+			namespace: CREDENTIAL_NAMESPACE,
+			ownerId: pairingId,
+			name: "wayland-screen-restore",
+		} as const;
 		this.host = await startDesktopRemoteDesktopHost({
+			waylandScreenTokens: {
+				read: async () => this.vault.get(screenRef) ?? null,
+				replace: async (value) => {
+					if (this.state.pairingId !== pairingId || !this.state.autoShareScreen) return;
+					if (value) this.vault.put(screenRef, value, { kind: "wayland-screen", consumer: "desktop" });
+					else this.vault.remove(screenRef);
+				},
+			},
 			signalingTargets,
 			inputEnabled,
 			waylandInputTokens: {

@@ -2,6 +2,7 @@ package org.agent567.android.core
 
 import io.ktor.client.HttpClient
 import org.agent567.android.core.api.Agent567Api
+import org.agent567.android.core.api.MobileWebSearch
 import org.agent567.android.core.auth.SettingsTokenStore
 import org.agent567.android.core.auth.TokenStore
 import org.agent567.android.core.net.UnauthorizedHandler
@@ -30,8 +31,15 @@ class Agent567Client private constructor(
     val chat: ChatRepository,
     private val httpClient: HttpClient,
     private val bareHttpClient: HttpClient,
+    private val preferences: org.agent567.android.app.AppPreferences?,
 ) {
+    private val search = lazy { MobileWebSearch() }
+
+    suspend fun webSearch(query: String): String =
+        search.value.search(query) { preferences?.workspaceWebSearchEnabled?.value == true }
+
     fun close() {
+        if (search.isInitialized()) search.value.close()
         httpClient.close()
         bareHttpClient.close()
     }
@@ -58,7 +66,7 @@ class Agent567Client private constructor(
                             prefs.authRefreshToken = outcome.refreshToken
                             outcome.user?.let { user ->
                                 prefs.authUsername = user.nickname.ifBlank { user.username }
-                                prefs.authQuotaUsd = user.quotaUsd
+                                prefs.authQuota = user.quota
                                 prefs.authUserId = user.id
                             }
                         }
@@ -76,6 +84,7 @@ class Agent567Client private constructor(
                 chat = ChatRepository(api),
                 httpClient = client,
                 bareHttpClient = bare,
+                preferences = preferences,
             )
         }
     }

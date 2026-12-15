@@ -1,5 +1,5 @@
 {
-  "source": "/Volumes/attach1/dev/opensource/vetta-proj/openvetta/docs/plugin",
+  "source": "docs/plugin",
   "files": [
     "README.md",
     "ability-details.md",

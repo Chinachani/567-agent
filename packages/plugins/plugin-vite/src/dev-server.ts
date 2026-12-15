@@ -27,7 +27,7 @@ export interface VettaPluginDevServer {
 
 function debugDevServer(message: string): void {
 	if (process.env.AGENT567_PLUGIN_DEV_DEBUG === "1") {
-		process.stderr.write(`[vetta-plugin dev] ${message}\n`);
+		process.stderr.write(`[567 Agent plugin dev] ${message}\n`);
 	}
 }
 
@@ -103,7 +103,7 @@ function resolveViteConfigFile(rootDir: string): string | undefined {
 }
 
 function assertDevPluginsConfigured(server: ViteDevServer): void {
-	if (!server.config.plugins.some((plugin) => plugin.name === "vetta-plugin-dev-runtime")) {
+	if (!server.config.plugins.some((plugin) => plugin.name === "agent567-plugin-dev-runtime")) {
 		throw new Error("Vite config must include vettaPluginFederation() to enable the plugin development runtime");
 	}
 }

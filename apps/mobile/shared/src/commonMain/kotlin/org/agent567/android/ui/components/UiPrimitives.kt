@@ -180,6 +180,7 @@ fun Agent567ErrorBanner(
     onAction: ((UiErrorAction) -> Unit)? = null,
     modifier: Modifier = Modifier,
     secondaryAction: ErrorBannerAction? = null,
+    retryAction: ErrorBannerAction? = null,
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -205,7 +206,7 @@ fun Agent567ErrorBanner(
                 }
                 val actionLabel =
                     when (error.action) {
-                        UiErrorAction.Retry -> Str.actionRetry
+                        UiErrorAction.Retry -> retryAction?.label ?: Str.actionRetry
                         UiErrorAction.ResumeRemoteTurn -> Str.remoteTurnCheck
                         UiErrorAction.OpenPlan -> Str.actionOpenPlan
                         UiErrorAction.ReLogin -> Str.actionRelogin
@@ -214,7 +215,10 @@ fun Agent567ErrorBanner(
                         UiErrorAction.None -> null
                     }
                 if (actionLabel != null && onAction != null) {
-                    Button(onClick = { onAction(error.action) }) {
+                    Button(onClick = {
+                        if (error.action == UiErrorAction.Retry && retryAction != null) retryAction.onClick()
+                        else onAction(error.action)
+                    }) {
                         Text(actionLabel)
                     }
                 }

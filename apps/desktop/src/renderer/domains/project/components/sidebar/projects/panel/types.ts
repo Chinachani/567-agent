@@ -46,7 +46,7 @@ export interface ProjectsPanelModel {
 		collapseProject(cwd: string): void;
 		deleteProject(cwd: string): void;
 		deleteConversation(session: SidebarConversationInfo): Promise<void>;
-		deleteSession(session: SessionContextMenuSession): void;
+		deleteSession(session: SessionContextMenuSession): Promise<void>;
 		defaultNewSession(cwd: string): void;
 		defaultSelectSession(cwd: string, session: SidebarConversationInfo): void;
 		expandBatchProject(cwd: string): void;

@@ -14,7 +14,8 @@ import type { Static, TSchema } from "@sinclair/typebox";
 export interface AgentRunLimits {
 	/** Null disables only the model-call budget; cancellation and other limits still apply. */
 	readonly maxModelCalls: number | null;
-	readonly maxToolCalls: number;
+	readonly maxToolCalls: number | null;
+	readonly maxToolRounds?: number;
 	readonly maxRecoveryAttempts: number;
 	readonly checkpointTimeoutMs: number;
 	readonly deadlineMs?: number;
@@ -24,6 +25,7 @@ export type AgentRunStatus =
 	| "completed"
 	| "max_model_calls"
 	| "max_tool_calls"
+	| "max_tool_rounds"
 	| "recovery_exhausted"
 	| "aborted"
 	| "failed";
@@ -167,6 +169,7 @@ export interface AgentTurnRequest {
 	readonly checkpoint?: AgentCheckpointHandler;
 	readonly takeSteeringMessages?: AgentInputCollector;
 	readonly takeContinuationMessages?: AgentInputCollector;
+	readonly isUserInput?: (message: Message) => boolean;
 	readonly limits: AgentRunLimits;
 	readonly signal: AbortSignal;
 	readonly observer?: (event: AgentExecutionEvent) => void;

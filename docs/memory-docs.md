@@ -33,7 +33,7 @@ IM 用户大量时间在飞书/微信聊天，但 Claw 的会话之间过去**�
 ```
 <root>/
 ├── MEMORY.md                      # L1 常驻记忆（稳定路径，与运行 cwd 解耦）
-├── .vetta/sessions/               # L2 所有会话 jsonl（SessionDir，钉死在根）
+├── .567agent/sessions/               # L2 所有会话 jsonl（SessionDir，钉死在根）
 │   ├── 2026-05-29T..._<id1>.jsonl     # 旧会话（rollover 后归档）
 │   └── 2026-05-29T..._<id2>.jsonl     # 新会话（parentSession 指回 id1）
 ├── 2026-05-29/                    # L3 今日日期目录（= agent 运行 cwd）
@@ -58,7 +58,7 @@ im-gateway 收到消息 → `router.forwardToAgent`：
 
 1. `agentCwd()` 计算今日日期目录 `<root>/<YYYY-MM-DD>/`，`MkdirAll` 创建（`internal/router/router.go`）。
 2. `pool.Acquire(cwd=日期目录, sessionPath=该 chat 上次的 jsonl)`。`closeOnIdle` 下每条消息 spawn 新进程。
-3. `local/client.OpenSession` 拼 argv：`--mode rpc --cwd <日期目录> --session <path> --session-dir <root>/.vetta/sessions --enable-host-bridge --memory-mode --memory-file <root>/MEMORY.md`（`internal/hostclient/local/client.go`）。`cmd.Dir = 日期目录`（OS 级 cwd）。
+3. `local/client.OpenSession` 拼 argv：`--mode rpc --cwd <日期目录> --session <path> --session-dir <root>/.567agent/sessions --enable-host-bridge --memory-mode --memory-file <root>/MEMORY.md`（`internal/hostclient/local/client.go`）。`cmd.Dir = 日期目录`（OS 级 cwd）。
 
 ### 3.2 注入 MEMORY.md（L1，冻结快照）
 

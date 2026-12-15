@@ -1,5 +1,5 @@
 import ignore from "ignore";
-import { CONFIG_DIR_NAME } from "../../identity.js";
+import { CONFIG_DIR_NAME, PROJECT_SKILL_CONFIG_DIRS } from "../../identity.js";
 import type { ResourceDiagnostic } from "../contracts/diagnostics.js";
 import type { ResourceAccessPort } from "../contracts/resource-access.js";
 import { parseFrontmatter } from "../shared/frontmatter.js";
@@ -15,12 +15,10 @@ import type {
 const MAX_NAME_LENGTH = 64;
 const MAX_DESCRIPTION_LENGTH = 1024;
 const IGNORE_FILE_NAMES = [".gitignore", ".ignore", ".fdignore"];
-const PROJECT_CONFIG_DIRECTORY = CONFIG_DIR_NAME;
-const LEGACY_PROJECT_CONFIG_DIRECTORY = ".vetta";
 type IgnoreMatcher = ReturnType<typeof ignore>;
 
 function provenanceForSource(source: string): SkillProvenance {
-	if (source === "builtin") return { kind: "builtin", providerId: "vetta" };
+	if (source === "builtin") return { kind: "builtin", providerId: "agent567" };
 	if (source.startsWith("sdk:")) return { kind: "provided", providerType: "sdk", providerId: source.slice(4) };
 	if (source.startsWith("plugin:")) return { kind: "provided", providerType: "plugin", providerId: source.slice(7) };
 	if (source.startsWith("runtime:")) return { kind: "provided", providerType: "runtime", providerId: source.slice(8) };
@@ -229,8 +227,7 @@ function resolveSkillPath(access: ResourceAccessPort, input: string, cwd: string
 export async function loadSkills(options: LoadSkillsOptions): Promise<LoadSkillsResult> {
 	const access = options.resourceAccess;
 	const cwd = access.paths.resolve(options.cwd);
-	const agentDir =
-		options.agentDir ?? access.paths.join(access.paths.homeDirectory(), PROJECT_CONFIG_DIRECTORY, "agent");
+	const agentDir = options.agentDir ?? access.paths.join(access.paths.homeDirectory(), CONFIG_DIR_NAME, "agent");
 	const includeDefaults = options.includeDefaults ?? true;
 	const includeAgentSkills = options.includeAgentSkills ?? true;
 	const skillMap = new Map<string, Skill>();
@@ -268,18 +265,13 @@ export async function loadSkills(options: LoadSkillsOptions): Promise<LoadSkills
 	};
 
 	const userSkillsDir = access.paths.join(agentDir, "skills");
-	const projectSkillsDir = access.paths.resolve(cwd, PROJECT_CONFIG_DIRECTORY, "skills");
-	const legacyProjectSkillsDir =
-		(PROJECT_CONFIG_DIRECTORY as string) !== LEGACY_PROJECT_CONFIG_DIRECTORY
-			? access.paths.resolve(cwd, LEGACY_PROJECT_CONFIG_DIRECTORY, "skills")
-			: undefined;
+	const projectSkillsDirs = PROJECT_SKILL_CONFIG_DIRS.map((directory) =>
+		access.paths.resolve(cwd, directory, "skills"),
+	);
 	if (includeDefaults) {
 		await addSkills(await loadSkillsFromDirInternal(access, userSkillsDir, "user", true, options.signal));
-		await addSkills(await loadSkillsFromDirInternal(access, projectSkillsDir, "project", true, options.signal));
-		if (legacyProjectSkillsDir) {
-			await addSkills(
-				await loadSkillsFromDirInternal(access, legacyProjectSkillsDir, "project", true, options.signal),
-			);
+		for (const directory of projectSkillsDirs) {
+			await addSkills(await loadSkillsFromDirInternal(access, directory, "project", true, options.signal));
 		}
 	}
 
@@ -294,11 +286,7 @@ export async function loadSkills(options: LoadSkillsOptions): Promise<LoadSkills
 	const getSource = (path: string): "user" | "project" | "path" => {
 		if (!includeDefaults) {
 			if (isUnderPath(path, userSkillsDir)) return "user";
-			if (
-				isUnderPath(path, projectSkillsDir) ||
-				(legacyProjectSkillsDir && isUnderPath(path, legacyProjectSkillsDir))
-			)
-				return "project";
+			if (projectSkillsDirs.some((directory) => isUnderPath(path, directory))) return "project";
 		}
 		return "path";
 	};

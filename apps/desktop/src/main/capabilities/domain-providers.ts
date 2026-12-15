@@ -41,21 +41,21 @@ import { registerDesktopMediaProviders } from "./media-providers.js";
 import { registerDesktopModelProviders } from "./model-providers.js";
 import { getDesktopOcrService, registerDesktopOcrProviders } from "./ocr-providers.js";
 
-const DOMAIN_BATCH_TASK_PROVIDER_OWNER = "vetta.domain.batch-task";
-const DOMAIN_AGENT_SETTINGS_PROVIDER_OWNER = "vetta.domain.agent-settings";
-const DOMAIN_GENERAL_SETTINGS_PROVIDER_OWNER = "vetta.domain.general-settings";
-const DOMAIN_IM_PROVIDER_OWNER = "vetta.domain.im";
-const DOMAIN_PROJECT_PROVIDER_OWNER = "vetta.domain.project";
-const DOMAIN_SESSION_PROVIDER_OWNER = "vetta.domain.session";
-const DOMAIN_SKILL_PROVIDER_OWNER = "vetta.domain.skill";
-const DOMAIN_SHORTCUT_PROVIDER_OWNER = "vetta.domain.shortcut";
-const DOMAIN_QUICK_PANEL_PROVIDER_OWNER = "vetta.domain.quick-panel";
-const DOMAIN_DOWNLOAD_PROVIDER_OWNER = "vetta.domain.download";
-const DOMAIN_UPDATER_PROVIDER_OWNER = "vetta.domain.updater";
-const DOMAIN_KNOWLEDGE_PROVIDER_OWNER = "vetta.domain.knowledge";
-const DOMAIN_SCHEDULER_PROVIDER_OWNER = "vetta.domain.scheduler";
-const DOMAIN_WEBHOOK_PROVIDER_OWNER = "vetta.domain.webhook";
-const DOMAIN_OCR_PROVIDER_OWNER = "vetta.domain.ocr";
+const DOMAIN_BATCH_TASK_PROVIDER_OWNER = "agent567.domain.batch-task";
+const DOMAIN_AGENT_SETTINGS_PROVIDER_OWNER = "agent567.domain.agent-settings";
+const DOMAIN_GENERAL_SETTINGS_PROVIDER_OWNER = "agent567.domain.general-settings";
+const DOMAIN_IM_PROVIDER_OWNER = "agent567.domain.im";
+const DOMAIN_PROJECT_PROVIDER_OWNER = "agent567.domain.project";
+const DOMAIN_SESSION_PROVIDER_OWNER = "agent567.domain.session";
+const DOMAIN_SKILL_PROVIDER_OWNER = "agent567.domain.skill";
+const DOMAIN_SHORTCUT_PROVIDER_OWNER = "agent567.domain.shortcut";
+const DOMAIN_QUICK_PANEL_PROVIDER_OWNER = "agent567.domain.quick-panel";
+const DOMAIN_DOWNLOAD_PROVIDER_OWNER = "agent567.domain.download";
+const DOMAIN_UPDATER_PROVIDER_OWNER = "agent567.domain.updater";
+const DOMAIN_KNOWLEDGE_PROVIDER_OWNER = "agent567.domain.knowledge";
+const DOMAIN_SCHEDULER_PROVIDER_OWNER = "agent567.domain.scheduler";
+const DOMAIN_WEBHOOK_PROVIDER_OWNER = "agent567.domain.webhook";
+const DOMAIN_OCR_PROVIDER_OWNER = "agent567.domain.ocr";
 
 function assertNotAborted(signal: AbortSignal): void {
 	if (signal.aborted) {

@@ -23,6 +23,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -30,6 +33,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -42,6 +48,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.times
 import com.mikepenz.markdown.compose.LocalMarkdownColors
+import com.mikepenz.markdown.compose.LocalMarkdownComponents
+import com.mikepenz.markdown.compose.MarkdownElement
 import com.mikepenz.markdown.compose.LocalMarkdownDimens
 import com.mikepenz.markdown.compose.components.MarkdownComponentModel
 import com.mikepenz.markdown.compose.components.markdownComponents
@@ -56,8 +64,11 @@ import com.mikepenz.markdown.m3.Markdown
 import com.mikepenz.markdown.m3.markdownColor
 import com.mikepenz.markdown.m3.markdownTypography
 import com.mikepenz.markdown.model.markdownDimens
+import com.mikepenz.markdown.model.MarkdownState
+import com.mikepenz.markdown.model.State
 import com.mikepenz.markdown.model.rememberMarkdownState
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.conflate
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.withFrameNanos
@@ -69,6 +80,72 @@ import org.agent567.android.ui.theme.agent567Extra
 import org.intellij.markdown.ast.findChildOfType
 import org.intellij.markdown.flavours.gfm.GFMElementTypes.HEADER
 import org.intellij.markdown.flavours.gfm.GFMTokenTypes.CELL
+
+internal const val IMMEDIATE_REPLY_LENGTH = 1024
+private const val CACHED_REPLY_LENGTH = 8192
+
+/** Keep recently parsed replies with the current reader, never across accounts or sessions. */
+internal class ReplyMarkdownCache {
+    private val entries = linkedMapOf<String, MarkdownState>()
+
+    operator fun get(source: String): MarkdownState? = entries[source]
+
+    fun store(parsed: State.Success, links: Map<String, String?>, initial: Boolean = false) {
+        if ((!initial && parsed.content.length > CACHED_REPLY_LENGTH) || parsed.content in entries) return
+        if (entries.size >= 12) entries.remove(entries.keys.first())
+        // The live renderer can be updated in place when a reply changes.
+        entries[parsed.content] = object : MarkdownState {
+            override val state = MutableStateFlow<State>(parsed)
+            override val links = MutableStateFlow(links)
+            override suspend fun parse() = parsed
+        }
+    }
+
+    fun releaseOversized(source: String) {
+        if (source.length > CACHED_REPLY_LENGTH) entries.remove(source)
+    }
+}
+
+internal val LocalReplyMarkdownCache = staticCompositionLocalOf<ReplyMarkdownCache?> { null }
+
+private fun replyMarkdownSource(text: String) = normalizeReplyBlocks(escapeConversationTags(withoutInlineImageData(text)))
+
+/** Measure the tail with its actual height. Never restart this wait as new messages arrive. */
+@Composable
+internal fun ReplyMarkdownCache.readyForFirstLayout(initialReply: () -> String?): Boolean {
+    var pending by remember {
+        val source = initialReply()?.let(::replyMarkdownSource)
+        mutableStateOf(source?.takeIf { this[it] == null })
+    }
+    val source = pending ?: return true
+    val markdown = rememberMarkdownState(source, immediate = false)
+    val parsed = markdown.state.collectAsState().value
+    if (parsed is State.Loading) return false
+    SideEffect {
+        if (parsed is State.Success) store(parsed, markdown.links.value, initial = true)
+        pending = null
+    }
+    return false
+}
+
+@Composable
+private fun rememberReplyMarkdown(source: String, streaming: Boolean): MarkdownState {
+    val cache = LocalReplyMarkdownCache.current
+    val cached = remember(cache, source, streaming) { if (streaming) null else cache?.get(source) }
+    if (cached != null) {
+        SideEffect { cache?.releaseOversized(source) }
+        return cached
+    }
+    // Measure short, finished replies in the first layout. Keep large documents and streaming off the UI thread.
+    val state = rememberMarkdownState(
+        source, retainState = true, immediate = cache != null && !streaming && source.length <= IMMEDIATE_REPLY_LENGTH,
+    )
+    if (cache != null && !streaming) {
+        val parsed = state.state.collectAsState().value as? State.Success
+        if (parsed != null && parsed.content == source) SideEffect { cache.store(parsed, state.links.value) }
+    }
+    return state
+}
 
 /**
  * Shared Markdown boundary for assistant text and tool details.
@@ -105,9 +182,9 @@ fun MarkdownContent(
         }
         snapshot
     } else source
-    val renderSource = remember(visibleSource) { escapeConversationTags(withoutInlineImageData(visibleSource)) }
+    val renderSource = remember(visibleSource) { replyMarkdownSource(visibleSource) }
     if (renderSource.isBlank()) return
-    val state = rememberMarkdownState(renderSource, retainState = true)
+    val state = rememberReplyMarkdown(renderSource, streaming)
     val components = remember {
         markdownComponents(
             codeFence = { model ->
@@ -121,6 +198,7 @@ fun MarkdownContent(
                 }
             },
             table = { model -> MobileMarkdownTable(model) },
+            blockQuote = { model -> MobileMarkdownQuote(model) },
             unorderedList = { model ->
                 val files = remember(model.content, model.node) { artifactFiles(model.content, model.node) }
                 if (files != null) ArtifactFiles(files)
@@ -174,10 +252,33 @@ fun MarkdownContent(
                     ),
                 table = codeTypography.copy(color = textColor),
             ),
-        dimens = markdownDimens(tableCellWidth = 180.dp, tableCellPadding = 10.dp),
+        dimens = markdownDimens(tableCellWidth = 136.dp, tableCellPadding = 8.dp),
         components = components,
         modifier = modifier.fillMaxWidth(),
     )
+}
+
+@Composable
+private fun MobileMarkdownQuote(model: MarkdownComponentModel) {
+    val components = LocalMarkdownComponents.current
+    val accent = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+    Column(
+        Modifier.fillMaxWidth().drawBehind {
+            val stroke = 2.dp.toPx()
+            val x = stroke / 2
+            val end = size.height - x
+            if (end > x) {
+                drawLine(accent, Offset(x, x), Offset(x, end), stroke, StrokeCap.Round)
+                drawLine(accent, Offset(x, x), Offset(6.dp.toPx(), x), stroke, StrokeCap.Round)
+                drawLine(accent, Offset(x, end), Offset(6.dp.toPx(), end), stroke, StrokeCap.Round)
+            }
+        }.padding(start = 14.dp, top = 4.dp, bottom = 4.dp),
+    ) {
+        for (child in model.node.children) {
+            if (child.type == org.intellij.markdown.MarkdownTokenTypes.BLOCK_QUOTE) continue
+            MarkdownElement(child, components, model.content, includeSpacer = false)
+        }
+    }
 }
 
 @Composable
@@ -187,52 +288,59 @@ private fun MobileMarkdownTable(model: MarkdownComponentModel) {
     val columnCount = remember(model.node) { model.node.findChildOfType(HEADER)?.children?.count { it.type == CELL } ?: 0 }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val scrollable = columnCount * dimens.tableCellWidth > maxWidth
-        Column {
-            MarkdownTable(
-                content = model.content,
-                node = model.node,
-                style = model.typography.table,
-                headerBlock = { content, header, tableWidth, style ->
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(topStart = dimens.tableCornerSize, topEnd = dimens.tableCornerSize))
-                            .background(colors.text.copy(alpha = 0.06f)),
-                    ) {
-                        MarkdownTableHeader(
-                            content = content,
-                            header = header,
-                            tableWidth = tableWidth,
-                            style = style,
-                            verticalAlignment = Alignment.Top,
-                            maxLines = Int.MAX_VALUE,
-                            overflow = TextOverflow.Clip,
-                        )
-                    }
-                },
-                rowBlock = { content, row, tableWidth, style ->
-                    Column(Modifier.fillMaxWidth()) {
-                        // The renderer defaults to one line with ellipsis; rows must keep every cell.
-                        MarkdownTableRow(
-                            content = content,
-                            header = row,
-                            tableWidth = tableWidth,
-                            style = style,
-                            verticalAlignment = Alignment.Top,
-                            maxLines = Int.MAX_VALUE,
-                            overflow = TextOverflow.Clip,
-                        )
-                        MarkdownDivider()
-                    }
-                },
-            )
-            if (scrollable) {
-                Text(
-                    text = Str.tableSwipeHint,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.text.copy(alpha = 0.7f),
-                    modifier = Modifier.padding(top = 6.dp),
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(dimens.tableCornerSize),
+            border = BorderStroke(1.dp, MaterialTheme.agent567Extra.border),
+            color = MaterialTheme.colorScheme.surface,
+        ) {
+            Column {
+                MarkdownTable(
+                    content = model.content,
+                    node = model.node,
+                    style = model.typography.table,
+                    headerBlock = { content, header, tableWidth, style ->
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(topStart = dimens.tableCornerSize, topEnd = dimens.tableCornerSize))
+                                .background(colors.text.copy(alpha = 0.06f)),
+                        ) {
+                            MarkdownTableHeader(
+                                content = content,
+                                header = header,
+                                tableWidth = tableWidth,
+                                style = style,
+                                verticalAlignment = Alignment.Top,
+                                maxLines = Int.MAX_VALUE,
+                                overflow = TextOverflow.Clip,
+                            )
+                        }
+                    },
+                    rowBlock = { content, row, tableWidth, style ->
+                        Column(Modifier.fillMaxWidth()) {
+                            // The renderer defaults to one line with ellipsis; rows must keep every cell.
+                            MarkdownTableRow(
+                                content = content,
+                                header = row,
+                                tableWidth = tableWidth,
+                                style = style,
+                                verticalAlignment = Alignment.Top,
+                                maxLines = Int.MAX_VALUE,
+                                overflow = TextOverflow.Clip,
+                            )
+                            MarkdownDivider()
+                        }
+                    },
                 )
+                if (scrollable) {
+                    Text(
+                        text = Str.tableSwipeHint,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.text.copy(alpha = 0.7f),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                    )
+                }
             }
         }
     }

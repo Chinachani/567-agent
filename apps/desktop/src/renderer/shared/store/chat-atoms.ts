@@ -10,6 +10,12 @@ import type {
 	PendingQuestion,
 } from "@shared/conversation";
 import type { InputSegment } from "@shared/lib/input-tokens";
+import {
+	EXECUTION_MODE_STORAGE_KEY,
+	readPreference,
+	removePreference,
+	writePreference,
+} from "@shared/lib/local-preferences";
 import { atom } from "jotai";
 import { selectAtom } from "jotai/utils";
 import type { LastActiveSession } from "./last-active-session-storage";
@@ -248,9 +254,9 @@ export const lastActiveSessionAtom = atom(
 	(_get, set, value: LastActiveSession | null) => {
 		set(lastActiveSessionStorageAtom, value);
 		if (value) {
-			localStorage.setItem(LAST_ACTIVE_SESSION_STORAGE_KEY, JSON.stringify(value));
+			writePreference(LAST_ACTIVE_SESSION_STORAGE_KEY, JSON.stringify(value));
 		} else {
-			localStorage.removeItem(LAST_ACTIVE_SESSION_STORAGE_KEY);
+			removePreference(LAST_ACTIVE_SESSION_STORAGE_KEY);
 		}
 	},
 );
@@ -286,7 +292,9 @@ export const isConversationBusyAtom = atom<boolean>(
 	(get) => get(isStreamingAtom) || get(pendingSessionSendAtom) !== null,
 );
 function getStoredExecutionMode(): SessionExecutionMode {
-	return localStorage.getItem("vetta-session-execution-mode") === "sandbox" ? "sandbox" : "full-access";
+	const stored = readPreference(EXECUTION_MODE_STORAGE_KEY);
+	// 仅在确实没有记录时沿用出厂默认，读取异常和未知值都保留沙箱限制。
+	return stored === null || stored === "full-access" ? "full-access" : "sandbox";
 }
 
 export const sessionExecutionModeAtom = atom<SessionExecutionMode>(getStoredExecutionMode());
@@ -369,10 +377,10 @@ export const selectedModelAtom = atom<string | null>(null);
  * Per-model reasoning level memory: maps modelKey ("provider/modelId") → chosen level value.
  * Persisted to localStorage so each model remembers its last-chosen level across sessions/restart.
  */
-const REASONING_BY_MODEL_KEY = "vetta-reasoning-by-model";
+const REASONING_BY_MODEL_KEY = "agent567-reasoning-by-model";
 function loadReasoningByModel(): Record<string, string> {
 	try {
-		const raw = localStorage.getItem(REASONING_BY_MODEL_KEY);
+		const raw = readPreference(REASONING_BY_MODEL_KEY);
 		return raw ? (JSON.parse(raw) as Record<string, string>) : {};
 	} catch {
 		return {};
@@ -383,11 +391,7 @@ export const reasoningByModelAtom = atom(
 	(get) => get(reasoningByModelBaseAtom),
 	(_get, set, next: Record<string, string>) => {
 		set(reasoningByModelBaseAtom, next);
-		try {
-			localStorage.setItem(REASONING_BY_MODEL_KEY, JSON.stringify(next));
-		} catch {
-			// ignore persistence errors (private mode / quota)
-		}
+		writePreference(REASONING_BY_MODEL_KEY, JSON.stringify(next));
 	},
 );
 
@@ -528,8 +532,8 @@ export interface SendMessageOptions {
 	metadata?: Record<string, unknown>;
 	/** Settings page tab id for the optimistic bubble badge (e.g. "mcp" →「MCP配置协助」). */
 	settingsAssistTabId?: string;
-	/** 插件 sendPrompt 路径：不清用户输入预测、不消费用户挂的 promptAttachment（ADR-0060）。 */
-	source?: "plugin";
+	/** 插件发送和断点继续均保留用户的 promptAttachment。继续时还需保留草稿和任务进度。 */
+	source?: "plugin" | "continuation";
 	/** New-session input already rendered optimistically before runtime creation. */
 	stagedInput?: StagedSendInput;
 	/** 用户发送意图：Ctrl+Enter 走 steer，Enter 走 followUp。 */

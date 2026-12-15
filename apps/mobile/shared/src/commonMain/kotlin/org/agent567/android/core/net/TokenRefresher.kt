@@ -22,13 +22,14 @@ internal class TokenRefresher(
     private class Attempt(val tokens: StoredTokens, val epoch: Long) {
         val result = CompletableDeferred<RefreshOutcome>()
     }
-    private data class Failure(val tokens: StoredTokens, val outcome: RefreshOutcome, val count: Int, val retryAt: Long)
+    private data class Failure(val tokens: StoredTokens, val count: Int, val retryAt: Long)
     private val mutex = Mutex()
     private val revision = kotlinx.coroutines.flow.MutableStateFlow(0L)
     private var epoch: Long
         get() = revision.value
         set(value) { revision.value = value }
     internal val sessionVersion: Long get() = epoch
+    internal val sessionChanges: kotlinx.coroutines.flow.StateFlow<Long> get() = revision
     private var inFlight: Attempt? = null
     private var failure: Failure? = null
 
@@ -59,7 +60,7 @@ internal class TokenRefresher(
             if (expectedAccessToken != null && tokens.accessToken != expectedAccessToken) {
                 return RefreshOutcome.Ok(tokens.accessToken, tokens.refreshToken)
             }
-            failure?.takeIf { it.tokens == tokens && clock() < it.retryAt }?.let { return it.outcome }
+            failure?.takeIf { it.tokens == tokens && clock() < it.retryAt }?.let { return RefreshOutcome.Transient }
             val active = inFlight
             if (active != null && active.epoch == epoch && active.tokens == tokens) {
                 active to false
@@ -102,10 +103,7 @@ internal class TokenRefresher(
                     if (inFlight === attempt) {
                         inFlight = null
                         if (tokenStore.tokens.value == attempt.tokens) {
-                            val previous = failure?.takeIf { it.tokens == attempt.tokens && it.outcome == RefreshOutcome.Transient }
-                            val count = (previous?.count ?: 0) + 1
-                            val delay = (30_000L * (1L shl (count - 1).coerceAtMost(4))).coerceAtMost(300_000L)
-                            failure = Failure(attempt.tokens, RefreshOutcome.Transient, count, clock() + delay)
+                            recordTransientFailure(attempt.tokens)
                         }
                     }
                     attempt.result.complete(RefreshOutcome.Transient)
@@ -122,19 +120,18 @@ internal class TokenRefresher(
                 failure = null
                 runCatching { onRenewed(outcome) }
             }
-            RefreshOutcome.Unauthorized -> {
+            RefreshOutcome.Unauthorized, RefreshOutcome.AccountRejected -> {
                 tokenStore.clear()
                 failure = null
                 runCatching { onUnauthorized?.onUnauthorized() }
             }
-            RefreshOutcome.Transient, RefreshOutcome.AccountRejected -> {
-                val previous = failure?.takeIf { it.tokens == tokens && it.outcome == outcome }
-                val count = (previous?.count ?: 0) + 1
-                val base = if (outcome == RefreshOutcome.AccountRejected) 300_000L else 30_000L
-                val maximum = if (outcome == RefreshOutcome.AccountRejected) 1_800_000L else 300_000L
-                val delay = (base * (1L shl (count - 1).coerceAtMost(6))).coerceAtMost(maximum)
-                failure = Failure(tokens, outcome, count, clock() + delay)
-            }
+            RefreshOutcome.Transient -> recordTransientFailure(tokens)
         }
+    }
+
+    private fun recordTransientFailure(tokens: StoredTokens) {
+        val count = (failure?.takeIf { it.tokens == tokens }?.count ?: 0) + 1
+        val delay = (30_000L * (1L shl (count - 1).coerceAtMost(4))).coerceAtMost(300_000L)
+        failure = Failure(tokens, count, clock() + delay)
     }
 }

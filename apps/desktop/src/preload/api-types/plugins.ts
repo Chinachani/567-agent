@@ -802,7 +802,7 @@ export interface DesktopPluginsApi {
 	listAll(): Promise<InstalledPlugin[]>;
 	installFromArchive(archiveBuffer: ArrayBuffer, options?: PluginInstallOptions): Promise<InstalledPlugin>;
 	installFromUrl(url: string, options?: PluginInstallOptions): Promise<InstalledPlugin>;
-	/** Install from a local .vettapkg absolute path; legacy .zip is accepted for compatibility. */
+	/** Install a local .567plugin package by absolute path. Older .vettapkg and .zip files are supported. */
 	installFromPath(path: string, options?: PluginInstallOptions): Promise<InstalledPlugin>;
 	uninstall(id: string): Promise<void>;
 	setEnabled(id: string, enabled: boolean): Promise<void>;

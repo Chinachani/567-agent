@@ -19,7 +19,7 @@ export function injectHostThemeBridge(css: string): string | undefined {
 export function createHostThemeBridgePlugin(): Plugin {
 	let rootDir = "";
 	return {
-		name: "vetta-plugin-host-theme",
+		name: "agent567-plugin-host-theme",
 		enforce: "pre",
 		configResolved(config) {
 			rootDir = config.root;

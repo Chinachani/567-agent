@@ -32,6 +32,16 @@ export interface NewProjectDialogViewProps {
 	readonly isNameTaken?: (name: string) => boolean;
 }
 
+/** Both project entry points validate the trimmed folder name before registering it. */
+export function projectNameError(
+	name: string,
+	isNameTaken?: (name: string) => boolean,
+): "emptyError" | "invalidError" | "duplicateError" | null {
+	if (!name) return "emptyError";
+	if (name === "." || name === ".." || /[/\\:*?"<>|]/.test(name)) return "invalidError";
+	return isNameTaken?.(name) ? "duplicateError" : null;
+}
+
 export function NewProjectDialogView({
 	onConfirm,
 	onCancel,
@@ -58,20 +68,13 @@ export function NewProjectDialogView({
 
 	const handleSubmit = useCallback(() => {
 		const trimmed = name.trim();
-		if (!trimmed) {
-			setError(labels.emptyError);
-			return;
-		}
-		if (/[/\\:*?"<>|]/.test(trimmed)) {
-			setError(labels.invalidError);
-			return;
-		}
-		if (isNameTaken?.(trimmed)) {
-			setError(labels.duplicateError);
+		const issue = projectNameError(trimmed, isNameTaken);
+		if (issue) {
+			setError(labels[issue]);
 			return;
 		}
 		onConfirm(trimmed);
-	}, [name, onConfirm, isNameTaken, labels.emptyError, labels.invalidError, labels.duplicateError]);
+	}, [name, onConfirm, isNameTaken, labels]);
 
 	return (
 		<Dialog
@@ -96,6 +99,7 @@ export function NewProjectDialogView({
 					<Input
 						ref={inputRef}
 						type="text"
+						aria-label={labels.title}
 						value={name}
 						// 有错时借 Input 自带的 aria-invalid 样式染边框，不用再写一套红框。
 						aria-invalid={error ? true : undefined}

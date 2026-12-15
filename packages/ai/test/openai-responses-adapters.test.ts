@@ -237,6 +237,7 @@ for (const fixture of fixtures) {
 			});
 			expect(events.map((event) => event.type)).toEqual(["start", "text_start", "text_delta", "text_end", "done"]);
 			expect(transport.requests).toHaveLength(1);
+			expect(transport.requests[0]?.headers.get("accept")).toBe("text/event-stream");
 			expect(JSON.parse(transport.requests[0]?.body ?? "{}")).toMatchObject({ stream: true });
 		});
 
@@ -277,6 +278,13 @@ for (const fixture of fixtures) {
 
 			expect(settled.eventError).toMatchObject({ code: "AI_STREAM_PROTOCOL_FAILED" });
 			expect(settled.resultError).toMatchObject({ code: "AI_STREAM_PROTOCOL_FAILED" });
+		});
+
+		it("reports a successful JSON reply without events distinctly from an empty SSE stream", async () => {
+			const transport = createProviderTestTransport([Response.json({ output: [] })]);
+			const settled = await settleResponse(await fixture.stream(transport.fetch));
+			expect(settled.eventError).toMatchObject({ providerCode: "non_stream_response", retryable: false });
+			expect(settled.resultError).toMatchObject({ providerCode: "non_stream_response", retryable: false });
 		});
 
 		it("rejects an empty provider stream", async () => {
@@ -462,6 +470,37 @@ describe("Responses family streaming laws", () => {
 			expect(messageResult).toMatchObject({ status: "rejected", reason: { code: "AI_ABORTED" } });
 			await expect(iterator.next()).rejects.toMatchObject({ code: "AI_ABORTED" });
 		}
+	});
+
+	it("streams Codex deltas across split CRLF boundaries before the final response arrives", async () => {
+		const encoder = new TextEncoder();
+		const body = new TransformStream<Uint8Array, Uint8Array>();
+		const writer = body.writable.getWriter();
+		const transport = createProviderTestTransport([
+			new Response(body.readable, { headers: { "content-type": "text/event-stream" } }),
+		]);
+		const response = await openAICodexResponsesAdapter.stream({
+			model: codexModel,
+			context,
+			options: { apiKey: codexToken, fetch: transport.fetch, transport: "sse" },
+		});
+		const events: AssistantMessageEvent[] = [];
+		const consume = (async () => {
+			for await (const event of response.events) events.push(event);
+		})();
+		const records = textEvents().map((event) => `data: ${JSON.stringify(event)}\r\n\r\n`);
+		const first = records.slice(0, 3).join("");
+		await writer.write(encoder.encode(first.slice(0, -1)));
+		await writer.write(encoder.encode("\n"));
+		try {
+			await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: "text_delta", delta: "hello" }));
+		} finally {
+			await writer.write(encoder.encode(records.slice(3).join("")));
+			await writer.close();
+			await Promise.allSettled([consume, response.result]);
+		}
+		expect(events.at(-1)).toMatchObject({ type: "done" });
+		expect(textOf(await response.result)).toBe("hello");
 	});
 
 	it("classifies malformed Codex SSE JSON as response validation failure", async () => {

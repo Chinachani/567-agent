@@ -9,6 +9,7 @@ import {
 } from "../src/runtime/adapter-registry.js";
 import { type LanguageModelAdapter, LanguageModelStream } from "../src/runtime/language-model-adapter.js";
 import { generateModel, streamModel } from "../src/runtime/stream-model.js";
+import { stream, streamSimple } from "../src/stream.js";
 import { AssistantMessageEventStream } from "../src/utils/event-stream.js";
 
 function provider(api: string): ApiProvider {
@@ -27,6 +28,24 @@ function adapter(api: string): LanguageModelAdapter {
 }
 
 describe("AdapterRegistry", () => {
+	it("reports missing native and legacy adapters as permanent local configuration errors", async () => {
+		const model = { ...testModel(), api: "missing-503-adapter", compat: undefined };
+		const context = { messages: [] };
+		const details = {
+			code: AI_ERROR_CODES.UNSUPPORTED_CAPABILITY,
+			phase: "resolve",
+			retryable: false,
+			modelId: model.id,
+			provider: model.provider,
+		};
+		const registry = new AdapterRegistry();
+		await expect(streamModel({ model, context }, registry)).rejects.toMatchObject(details);
+		await expect(generateModel({ model, context }, registry)).rejects.toMatchObject(details);
+		for (const call of [stream, streamSimple]) {
+			expect(() => call(model, context)).toThrowError(expect.objectContaining(details));
+		}
+	});
+
 	it("keeps registrations isolated between instances", () => {
 		const first = new AdapterRegistry();
 		const second = new AdapterRegistry();

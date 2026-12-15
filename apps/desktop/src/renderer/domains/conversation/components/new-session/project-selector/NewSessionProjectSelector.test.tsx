@@ -3,7 +3,7 @@
  * 项目选择器的交互契约：搜索框的出现阈值、键盘选中、「不指定项目」回退，
  * 以及「新建项目」只登记待创建意向、并在重名时当场拦下。
  */
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -32,9 +32,7 @@ const MANY = [
 	{ cwd: "/w/zeta", name: "Zeta" },
 ];
 
-function renderSelector(
-	overrides: Partial<Parameters<typeof NewSessionProjectSelector>[0]> = {},
-): {
+function renderSelector(overrides: Partial<Parameters<typeof NewSessionProjectSelector>[0]> = {}): {
 	readonly onSelectProject: ReturnType<typeof vi.fn>;
 	readonly onSelectPendingProject: ReturnType<typeof vi.fn>;
 } {
@@ -168,6 +166,47 @@ describe("NewSessionProjectSelector", () => {
 		await user.click(screen.getByRole("button", { name: /projectSelector\.clear/ }));
 
 		expect(onSelectProject).toHaveBeenCalledWith(null);
+	});
+
+	it("输入法选词时的方向键和回车不会改变项目", async () => {
+		const user = userEvent.setup();
+		const { onSelectProject } = renderSelector({ options: MANY });
+		await user.click(screen.getByRole("button", { name: /triggerTitle/ }));
+		const search = screen.getByLabelText("newSession.projectSelector.searchPlaceholder");
+		fireEvent.compositionStart(search);
+		fireEvent.keyDown(search, { key: "ArrowDown" });
+		fireEvent.keyDown(search, { key: "Enter" });
+		fireEvent.change(search, { target: { value: "alpha" } });
+		fireEvent.keyDown(search, { key: "Enter", isComposing: true });
+		fireEvent.compositionEnd(search);
+		fireEvent.keyDown(search, { key: "Enter" });
+		expect(onSelectProject).not.toHaveBeenCalled();
+		await user.click(screen.getByRole("button", { name: "Alpha" }));
+		expect(onSelectProject).toHaveBeenCalledWith("/w/alpha");
+	});
+
+	it("同名项目显示各自的路径，点击第二项绑定正确的目录", async () => {
+		const user = userEvent.setup();
+		const { onSelectProject } = renderSelector({ options: [...FEW, { cwd: "/other/alpha", name: "Alpha" }] });
+		await user.click(screen.getByRole("button", { name: /triggerTitle/ }));
+		expect(screen.getByText("/w/alpha")).toBeTruthy();
+		expect(screen.queryByText("/w/beta")).toBeNull();
+		await user.click(screen.getByText("/other/alpha"));
+		expect(onSelectProject).toHaveBeenCalledWith("/other/alpha");
+	});
+
+	it("工作目录本身和父目录不能登记为待创建项目", async () => {
+		const user = userEvent.setup();
+		const { onSelectPendingProject } = renderSelector();
+		await user.click(screen.getByRole("button", { name: /triggerTitle/ }));
+		await user.click(screen.getByRole("button", { name: /projectSelector\.newProject/ }));
+		const input = screen.getByPlaceholderText("newProjectDialog.placeholder");
+		for (const value of [".", " .. "]) {
+			fireEvent.change(input, { target: { value } });
+			await user.click(screen.getByRole("button", { name: "newProjectDialog.create" }));
+			expect(screen.getByRole("alert").textContent).toBe("newProjectDialog.invalidError");
+		}
+		expect(onSelectPendingProject).not.toHaveBeenCalled();
 	});
 
 	it("「新建项目」只登记待创建意向，此刻不创建任何目录", async () => {

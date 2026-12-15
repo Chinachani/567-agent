@@ -2,7 +2,6 @@ import type OpenAI from "openai";
 import type { ResponseCreateParamsStreaming, ResponseStreamEvent } from "openai/resources/responses/responses.js";
 import { calculateCost } from "../../models.js";
 import { mergeTextSources } from "../../protocol/text-sources.js";
-import { EmptyProviderStreamError } from "../../provider-kit/index.js";
 import type { LanguageModelStreamEvent } from "../../runtime/language-model-adapter.js";
 import type {
 	Api,
@@ -15,10 +14,12 @@ import type {
 	Usage,
 } from "../../types.js";
 import { parseStreamingJson } from "../../utils/json-parse.js";
+import { emptySseError } from "../sse.js";
 import { type ItemState, protocolError, ResponsesItemTracker } from "./item-tracker.js";
 import { validateResponsesStreamEvent } from "./response-schema.js";
 
 export interface OpenAIResponsesStreamOptions {
+	contentType?: string | null;
 	serviceTier?: ResponseCreateParamsStreaming["service_tier"];
 	applyServiceTierPricing?: (
 		usage: Usage,
@@ -151,7 +152,7 @@ export async function processResponsesStream<TApi extends Api>(
 		}
 	}
 
-	if (!receivedProviderEvent) throw new EmptyProviderStreamError();
+	if (!receivedProviderEvent) throw emptySseError(options?.contentType);
 	if (!receivedTerminalEvent) throw protocolError(model, "Stream ended without a terminal response event");
 }
 

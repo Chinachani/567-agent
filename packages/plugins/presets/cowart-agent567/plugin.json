@@ -1,0 +1,45 @@
+{
+	"id": "cowart-agent567",
+	"name": "%plugin.name%",
+	"version": "0.1.10",
+	"pluginApiVersion": "^2.0.0",
+	"entry": "dist/mf-manifest.json",
+	"moduleFederation": {
+		"remoteName": "cowart_agent567",
+		"expose": "./plugin"
+	},
+	"styles": [
+		"dist/style.css",
+		"dist/style2.css"
+	],
+	"icon": "assets/app-icon.png",
+	"permissions": [
+		"ui.slot.workspace-view",
+		"ui.slot.activity-tab",
+		"conversation.draft.read",
+		"ui.slot.input-action",
+		"workspace.read",
+		"agent.session.read",
+		"agent.session.write",
+		"agent.skills.control",
+		"agent.mcp.control",
+		"agent.tools.register",
+		"agent.toolHandler.execute",
+		"fs.read",
+		"fs.write"
+	],
+	"agent": {
+		"skillPaths": [
+			"agent/skills"
+		],
+		"mcpServers": "./.mcp.json"
+	},
+	"description": "%plugin.description%",
+	"author": "567 Agent (adapted from zhongerxin/Cowart)",
+	"defaultLocale": "zh",
+	"guidingWords": [
+		"%guidingWords.openCanvas%",
+		"%guidingWords.genImage%",
+		"%guidingWords.editAnnotated%"
+	]
+}

@@ -22,7 +22,8 @@ async function ensurePluginDevRuntime(plugin: InstalledPlugin): Promise<void> {
 	if (!origin) return;
 	let pending = pluginDevRuntimePromises.get(origin);
 	if (!pending) {
-		pending = import(/* @vite-ignore */ `${origin}/@vetta-plugin-dev-preamble`)
+		pending = import(/* @vite-ignore */ `${origin}/@agent567-plugin-dev-preamble`)
+			.catch(() => import(/* @vite-ignore */ `${origin}/@vetta-plugin-dev-preamble`))
 			.then(() => undefined)
 			.catch((error: unknown) => {
 				pluginDevRuntimePromises.delete(origin);
@@ -40,7 +41,7 @@ function getLatestPluginDevModule(pluginId: string): unknown {
 /** Propagates the manifest reload token to the federation remote entry URL. */
 function createReloadBustPlugin(): ModuleFederationRuntimePlugin {
 	return {
-		name: "vetta-reload-bust",
+		name: "agent567-reload-bust",
 		afterResolve(args) {
 			const token = remoteReloadTokens.get(args.remoteInfo.name);
 			if (token && args.remoteInfo.entry && !args.remoteInfo.entry.includes("reloadBust=")) {
@@ -54,7 +55,7 @@ function createReloadBustPlugin(): ModuleFederationRuntimePlugin {
 
 function getModuleFederationHost(): ModuleFederation {
 	moduleFederationHost ??= createInstance({
-		name: "vetta_plugin_host",
+		name: "agent567_plugin_host",
 		remotes: [],
 		shared: createPluginRuntimeShared(),
 		shareStrategy: "loaded-first",

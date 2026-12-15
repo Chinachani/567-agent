@@ -1,9 +1,19 @@
 package org.agent567.android.ui.formatting
 
+import org.agent567.android.domain.device.SessionListItem
+import org.agent567.android.ui.sessions.listSubtitle
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
 class DisplayFormatsTest {
+    @Test fun sessionTimeAdvancesWithoutRebuildingTheStoredList() {
+        val item = SessionListItem("one", "题目", "", "手机", "刚刚", true, updatedAtEpochMs = 10_000)
+        assertEquals("手机 · 刚刚", item.listSubtitle(10_000))
+        assertEquals("手机 · 2 分钟前", item.listSubtitle(130_000))
+        assertEquals("进行中 · 手机", item.listSubtitle(130_000, running = true))
+        assertEquals("手机 · 昨天", item.copy(updatedAtEpochMs = 0, timeLabel = "昨天").listSubtitle(130_000))
+    }
+
     @Test fun keepsSmallNonzeroUsageDistinctFromZeroAndGroupsTokenCounts() {
         assertEquals("< 1%", formatContextRatio(6272, 1048576))
         assertEquals("< 1%", formatContextRatio(1, Long.MAX_VALUE))

@@ -432,7 +432,7 @@ interface PluginCommandSpawnHandle {
 - `recentOutput` 是 stdout+stderr 合并环形缓冲（约 64KB 尾部），用于诊断/进度。
 - 端口竞争极小概率存在：配合 `--strictPort` 类参数，启动失败（onExit）后重试一次即可。
 
-示例：`packages/plugins/presets/vetta-ui-design`（设计引擎 vite dev server 与 `npm install`）。
+示例：`packages/plugins/presets/agent567-ui-design`（设计引擎 vite dev server 与 `npm install`）。
 
 ## 离屏截图 capture.offscreen
 
@@ -460,7 +460,7 @@ interface PluginCaptureApi {
 - 会话窗口闲置约 30s 自动回收；插件禁用/卸载/重载、App 退出时统一清扫；每插件并存会话上限 4。
 - `readyExpression` 求值抛错按「未就绪」处理并继续轮询，直到超时。
 
-示例：`packages/plugins/presets/vetta-ui-design` 的画布位图队列（`src/canvas/offscreen-raster.ts`）：一个引擎 dev server 复用一个会话，`prepareScript` 发 `show-frame` 切帧，`readyExpression` 轮询引擎写入的 `window.__vetdPainted`。
+示例：`packages/plugins/presets/agent567-ui-design` 的画布位图队列（`src/canvas/offscreen-raster.ts`）：一个引擎 dev server 复用一个会话，`prepareScript` 发 `show-frame` 切帧，`readyExpression` 轮询引擎写入的 `window.__vetdPainted`。
 
 ## 文件 API
 

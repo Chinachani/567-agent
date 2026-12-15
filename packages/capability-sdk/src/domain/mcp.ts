@@ -22,8 +22,8 @@ export const MCP_SCOPES = {
 const mcpScopeType = Type.Union([Type.Literal(MCP_SCOPES.GLOBAL), Type.Literal(MCP_SCOPES.PROJECT)]);
 
 /**
- * 配置落在哪一层。不传 `scope` 与 `cwd` 时只操作全局（`~/.vetta/agent/mcp.json`）；
- * `scope: "project"` 必须同时给出项目根 `cwd`，写入 `<cwd>/.vetta/mcp.json`。
+ * 配置落在哪一层。不传 `scope` 与 `cwd` 时只操作全局（`~/.567agent/agent/mcp.json`）；
+ * `scope: "project"` 必须同时给出项目根 `cwd`，写入 `<cwd>/.567agent/mcp.json`。
  */
 const mcpTargetFields = {
 	scope: Type.Optional(mcpScopeType),

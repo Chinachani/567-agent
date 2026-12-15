@@ -1,9 +1,57 @@
+import { createRequire } from "node:module";
+import type * as Koffi from "koffi";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createSystemInputAdapter, linuxKeySym, macVirtualKey, virtualKey } from "./system-input.js";
+import {
+	createSystemInputAdapter,
+	discreteWheel,
+	linuxKeySym,
+	macVirtualKey,
+	virtualKey,
+	windowsInputType,
+	windowsPointerInput,
+} from "./system-input.js";
 
 afterEach(() => vi.unstubAllEnvs());
 
 describe("createSystemInputAdapter", () => {
+	it("encodes Win32 INPUT with the native pointer alignment across repeated pairings", () => {
+		const koffi = createRequire(import.meta.url)("koffi") as typeof Koffi;
+		const offset = koffi.sizeof("uintptr_t");
+		for (let pairing = 0; pairing < 2; pairing++) {
+			const input = windowsInputType(koffi);
+			expect(koffi.sizeof(input)).toBe(offset === 8 ? 40 : 28);
+			const buffer = Buffer.alloc(koffi.sizeof(input));
+			const mi = windowsPointerInput({
+				type: "pointer.button",
+				sequence: 1,
+				button: "left",
+				action: "up",
+				x: 1,
+				y: 0.5,
+			});
+			koffi.encode(buffer, input, { type: 0, u: { mi } });
+			expect(buffer.readInt32LE(offset)).toBe(65535);
+			expect(buffer.readInt32LE(offset + 4)).toBe(32768);
+			expect(buffer.readUInt32LE(offset + 12)).toBe(0x8005);
+		}
+	});
+
+	it("moves and presses in one absolute Win32 input, including the last pixel and drag release", () => {
+		const edge = { type: "pointer.button", button: "left", action: "down", sequence: 1, x: 0, y: 1 } as const;
+		expect(windowsPointerInput(edge)).toMatchObject({ dx: 0, dy: 65535, dwFlags: 0x8003 });
+		expect(windowsPointerInput({ type: "pointer.move", sequence: 2, x: 0.5, y: 0.25 })).toMatchObject({
+			dx: 32768,
+			dy: 16384,
+			dwFlags: 0x8001,
+		});
+		expect(windowsPointerInput({ ...edge, sequence: 3, action: "up", x: 1, y: 0 })).toMatchObject({
+			dx: 65535,
+			dy: 0,
+			dwFlags: 0x8005,
+		});
+		expect(windowsPointerInput({ ...edge, button: "right" }).dwFlags).toBe(0x8009);
+	});
+
 	it("maps common mobile function keys on every desktop input backend", () => {
 		expect(virtualKey("F12")).toEqual({ virtualKey: 0x7b, extended: false });
 		expect(virtualKey("Insert")).toEqual({ virtualKey: 0x2d, extended: true });
@@ -37,4 +85,26 @@ describe("createSystemInputAdapter", () => {
 			expect(adapter.supported).toBe(false);
 		}
 	});
+});
+
+it("keeps small wheel deltas per axis and releases partial steps on reversal or disconnect", () => {
+	const wheel = discreteWheel(1);
+	for (let i = 0; i < 7; i++) expect(wheel.take(5, 5)).toEqual([0, 0]);
+	expect(wheel.take(-40, 5)).toEqual([-1, 1]);
+	wheel.take(30, 30);
+	wheel.reset();
+	expect(wheel.take(10, 10)).toEqual([0, 0]);
+});
+
+it.each([1, 120])("delivers exactly one notch split into ten reports at %i units per notch", (units) => {
+	const wheel = discreteWheel(units);
+	let horizontal = 0;
+	let vertical = 0;
+	for (let i = 0; i < 10; i++) {
+		const [x, y] = wheel.take(4, -4);
+		horizontal += x;
+		vertical += y;
+	}
+	expect([horizontal, vertical]).toEqual([units, -units]);
+	expect(wheel.take(40, -40)).toEqual([units, -units]);
 });

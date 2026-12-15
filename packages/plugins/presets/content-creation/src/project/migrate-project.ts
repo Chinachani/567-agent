@@ -1,7 +1,8 @@
 import type { ConfigRecord } from "@567agent/toolkit/versioned-config";
 import { resolveContentProjectRuntime } from "./legacy-runtime";
 import { migrateContentProjectConfig } from "./migrate-config";
-import { hydrateContentProject, isContentProjectFile } from "./persistence";
+import { parseContentProjectFile } from "./document-schema";
+import { hydrateContentProject } from "./persistence";
 import type { ContentProjectDocument } from "./types";
 
 export interface ContentProjectMigrationResult {
@@ -21,17 +22,18 @@ export function migrateContentProjectDocument(
 	} catch {
 		return null;
 	}
-	if (!isContentProjectFile(migration.config)) return null;
+	const document = parseContentProjectFile(migration.config);
+	if (!document) return null;
 
 	const runtimeResult = resolveContentProjectRuntime(
 		runtimeValue,
 		value,
-		migration.config.projectId,
-		migration.config.updatedAt,
+		document.projectId,
+		document.updatedAt,
 	);
 	return {
 		migrated: migration.migrated || runtimeResult.migrated,
-		project: hydrateContentProject(migration.config, cwd, runtimeResult.runtime),
+		project: hydrateContentProject(document, cwd, runtimeResult.runtime),
 	};
 }
 

@@ -1,10 +1,14 @@
-/** First-run setup wizard completion — show once, skip/finish both write this. */
-export const SETUP_WIZARD_STORAGE_KEY = "vetta-setup-wizard-completed";
+import { readPreference, writePreference } from "@shared/lib/local-preferences";
+import { LAST_ACTIVE_SESSION_STORAGE_KEY } from "../store/last-active-session-storage";
+import { CAPABILITIES_TOUR_STORAGE_KEY, SIDEBAR_TOUR_STORAGE_KEY } from "../tour/constants";
 
-export const SETUP_WIZARD_COMPLETED_EVENT = "vetta-setup-wizard-completed";
+/** First-run setup wizard completion — show once, skip/finish both write this. */
+export const SETUP_WIZARD_STORAGE_KEY = "agent567-setup-wizard-completed";
+
+export const SETUP_WIZARD_COMPLETED_EVENT = "agent567-setup-wizard-completed";
 
 /** Re-open the setup wizard from Settings (does not clear the completed flag). */
-export const SETUP_WIZARD_OPEN_EVENT = "vetta-setup-wizard-open";
+export const SETUP_WIZARD_OPEN_EVENT = "agent567-setup-wizard-open";
 
 /**
  * Signals that the user already used the app before this wizard shipped.
@@ -12,43 +16,22 @@ export const SETUP_WIZARD_OPEN_EVENT = "vetta-setup-wizard-open";
  * Keys must only appear after real prior usage (not set on brand-new first launch).
  */
 const PRIOR_USAGE_STORAGE_KEYS = [
-	"vetta.tour.sidebar.completed",
-	"vetta.tour.capabilities.completed",
-	"vetta-last-active-session",
+	SIDEBAR_TOUR_STORAGE_KEY,
+	CAPABILITIES_TOUR_STORAGE_KEY,
+	LAST_ACTIVE_SESSION_STORAGE_KEY,
 ] as const;
 
-function hasPriorAppUsage(): boolean {
-	return PRIOR_USAGE_STORAGE_KEYS.some((key) => {
-		try {
-			const value = localStorage.getItem(key);
-			return value != null && value !== "";
-		} catch {
-			return false;
-		}
-	});
-}
-
 export function isSetupWizardCompleted(): boolean {
-	try {
-		if (localStorage.getItem(SETUP_WIZARD_STORAGE_KEY) === "1") return true;
-		// Upgrade path: existing users skip the first-run wizard once.
-		if (hasPriorAppUsage()) {
-			localStorage.setItem(SETUP_WIZARD_STORAGE_KEY, "1");
-			return true;
-		}
-		return false;
-	} catch {
-		// Private mode / blocked storage: treat as completed so we do not loop.
-		return true;
-	}
+	const completed = readPreference(SETUP_WIZARD_STORAGE_KEY);
+	// Blocked storage must not loop the wizard on every startup.
+	if (completed === undefined || completed === "1") return true;
+	if (!PRIOR_USAGE_STORAGE_KEYS.some((key) => readPreference(key))) return false;
+	writePreference(SETUP_WIZARD_STORAGE_KEY, "1");
+	return true;
 }
 
 export function markSetupWizardCompleted(): void {
-	try {
-		localStorage.setItem(SETUP_WIZARD_STORAGE_KEY, "1");
-	} catch {
-		// ignore quota / private mode
-	}
+	writePreference(SETUP_WIZARD_STORAGE_KEY, "1");
 	window.dispatchEvent(new Event(SETUP_WIZARD_COMPLETED_EVENT));
 }
 

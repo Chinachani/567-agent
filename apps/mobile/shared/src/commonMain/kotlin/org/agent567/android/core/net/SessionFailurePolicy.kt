@@ -22,7 +22,7 @@ internal fun isRefreshCredentialRejected(status: Int, body: String): Boolean {
 
 internal fun isAccountLoginRejected(status: Int, message: String): Boolean {
     if (status == 429 || status >= 500) return false
-    if (status == 401 || status == 403) return true
+    if (status == 401) return true
     return Regex("password|credential|username|密码|用户名|账号|账户", RegexOption.IGNORE_CASE).containsMatchIn(message) &&
         Regex("invalid|incorrect|wrong|rejected|错误|不正确|不存在|拒绝|失败", RegexOption.IGNORE_CASE).containsMatchIn(message)
 }

@@ -21,12 +21,13 @@ export interface CreateVettaPluginPackageOptions {
 	manifestPath?: string;
 	releaseDir?: string;
 	distDir?: string;
-	/** Also write the stable npm distribution artifact `release/vetta-plugin.vettapkg`. */
+	/** Also write the stable npm archive declared in package.json (normally `release/567-plugin.567plugin`). */
 	npmArchive?: boolean;
 }
 
 export const VETTA_PLUGIN_PACKAGE_EXTENSION = ".567plugin";
-export const VETTA_NPM_PLUGIN_ARCHIVE_PATH = "release/vetta-plugin.vettapkg";
+export const VETTA_NPM_PLUGIN_ARCHIVE_PATH = `release/567-plugin${VETTA_PLUGIN_PACKAGE_EXTENSION}`;
+const LEGACY_NPM_PLUGIN_ARCHIVE_PATH = "release/vetta-plugin.vettapkg";
 
 const crcTable = new Uint32Array(256);
 for (let i = 0; i < 256; i += 1) {
@@ -361,10 +362,13 @@ export async function createVettaPluginPackage(
 				`npm package plugin id ${packageManifest.vetta.pluginId} must match plugin id ${pluginManifest.id}.`,
 			);
 		}
-		if (packageManifest.vetta.archive !== VETTA_NPM_PLUGIN_ARCHIVE_PATH) {
-			throw new Error(`npm package archive must be ${VETTA_NPM_PLUGIN_ARCHIVE_PATH}.`);
+		const { archive } = packageManifest.vetta;
+		if (archive !== VETTA_NPM_PLUGIN_ARCHIVE_PATH && archive !== LEGACY_NPM_PLUGIN_ARCHIVE_PATH) {
+			throw new Error(
+				`npm package archive must be ${VETTA_NPM_PLUGIN_ARCHIVE_PATH} or ${LEGACY_NPM_PLUGIN_ARCHIVE_PATH}.`,
+			);
 		}
-		npmOutputPath = resolve(rootDir, VETTA_NPM_PLUGIN_ARCHIVE_PATH);
+		npmOutputPath = resolve(rootDir, archive);
 	}
 
 	await mkdir(releaseDir, { recursive: true });

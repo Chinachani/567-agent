@@ -19,20 +19,25 @@ vi.mock("openai", () => {
 	class FakeOpenAI {
 		chat = {
 			completions: {
-				create: async () => ({
-					async *[Symbol.asyncIterator]() {
-						yield { choices: [{ delta: { content: "hi" }, finish_reason: null }] };
-						yield {
-							choices: [{ delta: {}, finish_reason: "stop" }],
-							usage: {
-								prompt_tokens: 1_000,
-								completion_tokens: 900,
-								prompt_tokens_details: { cached_tokens: 200 },
-								// 细分项：这 800 个 token 已经计入上面的 900。
-								completion_tokens_details: { reasoning_tokens: 800 },
+				create: () => ({
+					withResponse: async () => ({
+						response: new Response(),
+						data: {
+							async *[Symbol.asyncIterator]() {
+								yield { choices: [{ delta: { content: "hi" }, finish_reason: null }] };
+								yield {
+									choices: [{ delta: {}, finish_reason: "stop" }],
+									usage: {
+										prompt_tokens: 1_000,
+										completion_tokens: 900,
+										prompt_tokens_details: { cached_tokens: 200 },
+										// 细分项：这 800 个 token 已经计入上面的 900。
+										completion_tokens_details: { reasoning_tokens: 800 },
+									},
+								};
 							},
-						};
-					},
+						},
+					}),
 				}),
 			},
 		};

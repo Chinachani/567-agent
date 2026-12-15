@@ -107,7 +107,7 @@ async function buildForCurrentArch(arch) {
 		ensureCommandAvailable(command);
 	}
 
-	const workDir = join(tmpdir(), `vetta-bwrap-${bubblewrapVersion}-${arch}`);
+	const workDir = join(tmpdir(), `567-agent-bwrap-${bubblewrapVersion}-${arch}`);
 	const archivePath = join(workDir, `bubblewrap-${bubblewrapVersion}.tar.xz`);
 	const sourceDir = join(workDir, `bubblewrap-${bubblewrapVersion}`);
 	const buildDir = join(sourceDir, "_builddir");

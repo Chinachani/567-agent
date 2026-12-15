@@ -194,7 +194,7 @@ function toStringRecord(env: NodeJS.ProcessEnv): Record<string, string> {
 
 const localBackgroundCommandOutputStore: BackgroundCommandOutputStore = {
 	create(taskId) {
-		const path = join(tmpdir(), `vetta-remote-task-${taskId}-${randomBytes(4).toString("hex")}.log`);
+		const path = join(tmpdir(), `567-remote-task-${taskId}-${randomBytes(4).toString("hex")}.log`);
 		const stream = createWriteStream(path);
 		return {
 			path,

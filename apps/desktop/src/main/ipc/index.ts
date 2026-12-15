@@ -1,6 +1,7 @@
 import type { WebContents } from "electron";
 import { register567ApiIpc } from "../567api/ipc.js";
 import type { ActionApprovalBroker } from "../app-actions/approval-broker.js";
+import type { AppActionSystem } from "../app-actions/index.js";
 import type { PluginActionService } from "../plugins/plugin-action-service.js";
 import { registerAbilitiesIpc } from "./abilities.js";
 import { registerActionApprovalIpc } from "./action-approval.js";
@@ -102,6 +103,7 @@ export function registerAllIpc(
 	options: {
 		actionApprovalBroker: ActionApprovalBroker;
 		pluginActionService: PluginActionService;
+		actionSystem: AppActionSystem;
 		remotePairingService: import("../remote-control/desktop-remote-pairing-service.js").DesktopRemotePairingService;
 	},
 ): IpcTeardown {
@@ -130,7 +132,7 @@ export function registerAllIpc(
 		teardownFileTransfer: registerFileTransferIpc(),
 		teardownDownloads: registerDownloadsIpc(webContents),
 		teardownIm: registerImIpc(webContents),
-		teardownMedia: registerMediaIpc(webContents),
+		teardownMedia: registerMediaIpc(webContents, options.actionSystem.runtime),
 		teardownMarkdown: registerMarkdownIpc(webContents),
 		teardownDebug: registerDebugIpc(),
 		teardownProjectExport: registerProjectExportIpc(),

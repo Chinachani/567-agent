@@ -5,6 +5,7 @@ import org.agent567.android.AppVersion
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -15,6 +16,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -22,7 +24,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -32,6 +38,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 import org.agent567.android.app.AppContainer
+import org.agent567.android.app.StartupPage
 import org.agent567.android.app.ThemeMode
 import org.agent567.android.data.session.SessionMigrationBackup
 import org.agent567.android.core.model.ChatRole
@@ -39,6 +46,11 @@ import org.agent567.android.core.model.AssistantReplayState
 import org.agent567.android.core.model.ChatMessage
 import org.agent567.android.core.model.ChatStreamEvent
 import org.agent567.android.core.model.LlmModel
+import org.agent567.android.ui.chat.capabilityReference
+import org.agent567.android.core.model.GroupModelKind
+import org.agent567.android.core.model.groupModelKind
+import org.agent567.android.core.model.outputKind
+import org.agent567.android.core.model.isImageOnlyGroup
 import org.agent567.android.core.model.SubscriptionStatus
 import org.agent567.android.core.model.TokenUsage
 import org.agent567.android.core.model.User
@@ -47,11 +59,14 @@ import org.agent567.android.core.net.ChatNetworkLostException
 import org.agent567.android.core.net.isChatNetworkLoss
 import org.agent567.android.core.net.RefreshOutcome
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.agent567.android.domain.chat.MobileContextException
 import org.agent567.android.domain.remote.connection.RemoteRequestException
 import kotlinx.coroutines.TimeoutCancellationException
 import org.agent567.android.domain.chat.MobileContextManager
 import org.agent567.android.domain.session.ChatContextSnapshot
+import org.agent567.android.domain.chat.CONTINUE_PROMPT
+import org.agent567.android.domain.chat.continuationContext
 import org.agent567.android.domain.chat.prepareRetryTurn
 import org.agent567.android.domain.chat.shouldClearPendingImagesOnSessionChange
 import org.agent567.android.domain.conversation.RemoteSessionModelCatalog
@@ -78,12 +93,31 @@ import org.agent567.android.domain.session.MessageImage
 import org.agent567.android.domain.session.MessageStatus
 import org.agent567.android.domain.session.PendingQuestion
 import org.agent567.android.domain.session.ToolTrace
+import org.agent567.android.domain.session.SessionDraft
 import org.agent567.android.domain.session.SessionStore
+import org.agent567.android.domain.session.QueuedInput
 import org.agent567.android.domain.session.nowEpochMs
 import org.agent567.android.data.session.MigrationBackupTooLargeException
 import org.agent567.android.ui.i18n.Str
 import org.agent567.android.domain.session.PendingFileAttachment
 import org.agent567.android.domain.session.MessageFileAttachment
+import org.agent567.android.domain.workspace.exceedsEditorLimit
+import org.agent567.android.domain.workspace.WorkspaceEditorFile
+import org.agent567.android.domain.workspace.LocalWorkspaceFile
+import org.agent567.android.domain.workspace.LocalWorkspaceProject
+import org.agent567.android.domain.workspace.WorkspaceTemplate
+import org.agent567.android.domain.workspace.LocalWorkspaceToolExecutor
+import org.agent567.android.domain.ability.AbilityConfirmation
+import org.agent567.android.domain.ability.MobileAbilityTools
+import org.agent567.android.domain.workspace.buildMobileWorkspaceAgentContext
+import org.agent567.android.domain.workspace.shouldPersistMobileToolResult
+import org.agent567.android.domain.workspace.defaultTermuxCommand
+import org.agent567.android.domain.workspace.TermuxEnvironment
+import org.agent567.android.domain.workspace.TermuxFeedback
+import org.agent567.android.domain.workspace.TermuxInstallTracker
+import org.agent567.android.domain.workspace.TermuxInstallSource
+import org.agent567.android.domain.workspace.validateTermuxCommand
+import org.agent567.android.domain.workspace.formatTermuxOutput
 import org.agent567.android.ui.media.MAX_MESSAGE_IMAGE_TOTAL_BYTES
 import org.agent567.android.ui.media.MAX_MESSAGE_FILE_COUNT
 import org.agent567.android.ui.media.MAX_MESSAGE_FILE_TOTAL_BYTES
@@ -91,6 +125,8 @@ import org.agent567.android.ui.media.MAX_PICKED_IMAGE_COUNT
 import org.agent567.android.ui.media.byteSize
 import org.agent567.android.ui.media.pickedByteSize
 import org.agent567.android.ui.chat.toolActivityLabel
+import org.agent567.android.ui.chat.MobileSlashRequest
+import org.agent567.android.ui.chat.parseMobileSlashRequest
 import org.agent567.android.ui.chat.DraftHandoffState
 import org.agent567.android.ui.chat.DraftHandoffSignature
 import org.agent567.android.ui.chat.DRAFT_HANDOFF_MAX_MESSAGES
@@ -102,17 +138,39 @@ import org.agent567.android.domain.conversation.RemoteDraftTargetType
 import org.agent567.android.ui.navigation.AppRoute
 import org.agent567.android.ui.navigation.ChatSurface
 import org.agent567.android.ui.navigation.MainTab
+import org.agent567.android.ui.navigation.pushPage
+import org.agent567.android.ui.navigation.tab
+import org.agent567.android.ui.chat.resolveDraftHandoffDevice
+import org.agent567.android.ui.connect.withDistinctDeviceNames
+import org.agent567.android.ui.sessions.previewLabel
 import kotlin.random.Random
+
+data class DeviceSession(val deviceId: String, val summary: RemoteDesktopSessionSummary) {
+    val listId: String get() = "remote:${deviceId.length}:$deviceId:${summary.id}"
+}
+
+// A first pairing can recover before we know the desktop ID. Keep its identity out of UI text and logs.
+class RemoteConnectionIssue(
+    val error: UiError,
+    val deviceId: String? = null,
+    internal val pairingId: String? = null,
+)
 
 data class AppUiState(
     val bootstrapped: Boolean = false,
     val mainAccessGranted: Boolean = false,
     val route: AppRoute = AppRoute.Boot,
-    val mainTab: MainTab = MainTab.Home,
+    val backStack: List<AppRoute> = emptyList(),
     val themeMode: ThemeMode = ThemeMode.System,
-    val autoResumeLastSession: Boolean = true,
+    val startupPage: StartupPage = StartupPage.NewChat,
     val motionEnabled: Boolean = true,
     val inputPredictionEnabled: Boolean = true,
+    val toolRoundLimit: Int? = null,
+    val suggestedToolRounds: Int = 8,
+    val workspaceAiWriteEnabled: Boolean = false,
+    val workspaceAiExecuteEnabled: Boolean = false,
+    val termuxInstallSource: TermuxInstallSource = TermuxInstallSource.Current,
+    val workspaceWebSearchEnabled: Boolean = false,
     val autoRequestDesktopScreen: Boolean = false,
     val showBottomNavLabels: Boolean = true,
     val confirmBeforeDelete: Boolean = true,
@@ -133,11 +191,18 @@ data class AppUiState(
     val selectedModelId: String? = null,
     val desktopModels: List<LlmModel> = emptyList(),
     val desktopSelectedModelId: String? = null,
+    val desktopModelUnavailable: Boolean = false,
+    val desktopReasoningSupported: Boolean = false,
+    val reasoningSaving: Boolean = false,
+    val modelSyncing: Boolean = false,
+    val modelPickerNotice: String? = null,
     val desktopServiceRoute: String? = null,
     val desktopServiceRouteSessionId: String? = null,
     val currentSessionId: String? = null,
     val messages: List<LocalMessage> = emptyList(),
+    val localHistoryReady: Boolean = false,
     val draft: String = "",
+    val queuedInputs: List<QueuedInput> = emptyList(),
     val pendingImages: List<MessageImage> = emptyList(),
     val pendingFiles: List<PendingFileAttachment> = emptyList(),
     val retryFileSelection: org.agent567.android.ui.chat.RetryFileSelection? = null,
@@ -169,7 +234,6 @@ data class AppUiState(
     val available567Groups: Map<String, org.agent567.android.core.api.ApiGroupInfoDto> = emptyMap(),
     val active567Group: String? = null,
     val groupPickerOpen: Boolean = false,
-    val groupWizardOpen: Boolean = false,
     val activeImageGroup: String? = null,
     val activeImageModel: String? = null,
     val imageGenEnabled: Boolean = true,
@@ -183,8 +247,10 @@ data class AppUiState(
     val desktopSessionsError: String? = null,
     val desktopSessionsWarning: String? = null,
     /** 配对与设备管理错误，只在连接相关页面展示。 */
-    val remoteError: UiError? = null,
+    val remoteIssue: RemoteConnectionIssue? = null,
+    val desktopIdentityWarnings: Set<String> = emptySet(),
     val sessionDeletionError: UiError? = null,
+    val phoneChatOpenFailed: Boolean = false,
     /** 当前聊天的错误提示；切换会话时清空，后台任务不得写入。 */
     val chatError: UiError? = null,
     val authError: UiError? = null,
@@ -207,25 +273,77 @@ data class AppUiState(
     val topupLoading: Boolean = false,
     val topupMessage: String? = null,
     val sessionFilterIndex: Int = 0,
-    val discoverChannelIndex: Int = 0,
+    val discoverChannelIndex: Int = 1,
     /** New conversations start in the phone-direct channel. Desktop pairing remains selectable. */
     val newConversationChannelIndex: Int = 1,
     val devices: List<DesktopDevice> = emptyList(),
+    val toolboxDeviceId: String? = null,
     val toolboxAbilities: List<RemoteToolboxAbility> = emptyList(),
     val toolboxLoading: Boolean = false,
     val toolboxError: String? = null,
     val toolboxQuery: String = "",
-    val remoteDesktopSessions: List<RemoteDesktopSessionSummary> = emptyList(),
+    val remoteDesktopSessions: List<DeviceSession> = emptyList(),
     val desktopHistoryLoading: Boolean = false,
     val pendingQuestion: PendingQuestion? = null,
     val isQuestionSubmitting: Boolean = false,
     val draftHandoff: DraftHandoffState = DraftHandoffState(),
-)
+    val workspaceProjects: List<LocalWorkspaceProject> = emptyList(),
+    val workspaceFiles: List<LocalWorkspaceFile> = emptyList(),
+    val workspaceProjectId: String? = null,
+    val workspaceFilePath: String? = null,
+    val workspaceEditor: WorkspaceEditorFile? = null,
+    val workspaceLoading: Boolean = false,
+    val workspaceLoaded: Boolean = false,
+    val workspaceSaving: Boolean = false,
+    val workspacePreviewOpen: Boolean = false,
+    val workspaceError: String? = null,
+    val workspaceExternalRootUri: String? = null,
+    val termuxEnvironment: TermuxEnvironment = TermuxEnvironment(false, false, "尚未检查 Termux"),
+    internal val workspaceCommandDrafts: Map<String, String> = emptyMap(),
+    val termuxFallbackCommand: String = "",
+    val termuxRunning: Boolean = false,
+    val termuxRunId: String? = null,
+    val termuxOutput: TermuxFeedback = TermuxFeedback(),
+    val termuxInstallRequest: TermuxInstallRequest? = null,
+    val abilityRequest: MobileAbilityRequest? = null,
+) {
+    val remoteError: UiError? get() = remoteIssue?.error
+    val remoteErrorDeviceId: String? get() = remoteIssue?.deviceId
+
+    internal fun commandDraftKey(projectId: String) = "$projectId@${workspaceExternalRootUri.orEmpty()}"
+
+    val termuxCommand: String
+        get() {
+            val project = workspaceProjects.firstOrNull { it.id == workspaceProjectId } ?: return ""
+            return workspaceCommandDrafts[commandDraftKey(project.id)] ?: defaultTermuxCommand(project.template, workspaceFiles)
+        }
+}
+
+class MobileAbilityRequest internal constructor(val sessionId: String, internal val confirmation: AbilityConfirmation) {
+    internal val decision = CompletableDeferred<Boolean>()
+}
+
+class TermuxInstallRequest(val sessionId: String, val packageName: String, val source: TermuxInstallSource) {
+    internal val decision = CompletableDeferred<Boolean>()
+}
+
+val AppUiState.canNavigateBack: Boolean
+    get() = backStack.isNotEmpty() || (route.tab == null && route != AppRoute.Boot && route != AppRoute.Login) ||
+        imagePickerOpen || groupPickerOpen || modelPickerOpen || workbenchOpen || contextPanelOpen || draftHandoff.selectionMode
+
+private val AppUiState.draftKey: String?
+    get() = currentSessionId ?: SessionStore.NEW_CHAT_DRAFT.takeIf {
+        route == AppRoute.NewChat || route !is AppRoute.Chat && backStack.lastOrNull() == AppRoute.NewChat
+    }
+
+private fun SessionDraft.hasContent() =
+    text.isNotEmpty() || images.isNotEmpty() || files.isNotEmpty() || queue.isNotEmpty()
+
 
 private data class PreferenceSnapshot(
     val theme: ThemeMode,
     val server: String,
-    val autoResume: Boolean,
+    val startupPage: StartupPage,
     val motion: Boolean,
     val confirmDelete: Boolean,
 )
@@ -261,9 +379,18 @@ class AppViewModel(
                 themeMode = container.preferences.themeMode.value,
                 serverUrl = container.preferences.serverUrl.value,
                 serviceRouteCatalog = container.preferences.serviceRouteCatalog(),
-                autoResumeLastSession = container.preferences.autoResumeLastSession.value,
+                startupPage = container.preferences.startupPage.value,
                 motionEnabled = container.preferences.motionEnabled.value,
                 inputPredictionEnabled = container.preferences.inputPredictionEnabled.value,
+                toolRoundLimit = container.preferences.toolRoundLimit.value,
+                suggestedToolRounds = container.preferences.suggestedToolRounds,
+                workspaceAiWriteEnabled = container.preferences.workspaceAiWriteEnabled.value,
+                workspaceAiExecuteEnabled = container.preferences.workspaceAiExecuteEnabled.value,
+                termuxInstallSource = container.preferences.termuxInstallSource.value,
+                workspaceWebSearchEnabled = container.preferences.workspaceWebSearchEnabled.value,
+                workspaceProjectId = container.preferences.workspaceProjectId.value,
+                workspaceExternalRootUri = container.localWorkspace.externalRootUri.value,
+                workspaceCommandDrafts = container.preferences.workspaceCommandDrafts,
                 autoRequestDesktopScreen = container.preferences.autoRequestDesktopScreen.value,
                 showBottomNavLabels = container.preferences.showBottomNavLabels.value,
                 confirmBeforeDelete = container.preferences.confirmBeforeDelete.value,
@@ -278,8 +405,15 @@ class AppViewModel(
     private var authRevision = 0L
     private var authJob: Job? = null
     private var workspaceJob: Job? = null
-    private var pairingRestoreJob: Job? = null
+    private var localWorkspaceJob: Job? = null
+    private var projectCreationJob: Job? = null
+    private val projectSelection = Mutex()
+    private var commandSaveJob: Job? = null
+    private var termuxPollingJob: Job? = null
+    private val restoringDesktops = mutableMapOf<String, Job>()
+    private var savedDesktops = container.preferences.pairedDesktops
     private var pairingConnectJob: Job? = null
+    private var connectingPairingId: String? = null
     private var serviceRouteJob: Job? = null
     private var serviceRouteRevision = 0L
     private var serviceRouteCatalogJob: Job? = null
@@ -353,8 +487,11 @@ class AppViewModel(
     private val remoteTaskNotifications = org.agent567.android.domain.notifications.RemoteTaskNotifications(taskNotifications)
 
     fun openTaskNotification(sessionId: String, action: String? = null) {
+        if (!_state.value.mainAccessGranted) return
+        val revision = authRevision
         viewModelScope.launch {
             val session = container.sessionStore.getSession(sessionId) ?: return@launch
+            if (revision != authRevision) return@launch
             openChat(session.id, if (session.origin == ConversationOrigin.Desktop) ChatSurface.Desktop else ChatSurface.Cloud, session.title, session.remoteDeviceId)
         }
     }
@@ -366,7 +503,7 @@ class AppViewModel(
     private val sharedContentQueue = ArrayDeque<org.agent567.android.domain.session.SharedDraftContent>()
 
     fun openSharedContent(content: org.agent567.android.domain.session.SharedDraftContent) {
-        if (_state.value.loggingOut || content.epoch != container.sharedContentEpoch.value) return
+        if (!_state.value.mainAccessGranted || content.epoch != container.sharedContentEpoch.value) return
         val bounded = if (content.textTooLong || content.text.length > org.agent567.android.domain.session.MAX_SHARED_TEXT_CHARACTERS)
             content.copy(text = "", files = emptyList(), textTooLong = true, targetSessionId = null)
         else content
@@ -411,15 +548,15 @@ class AppViewModel(
         viewModelScope.launch {
             try {
                 var target = targetSessionId?.let { container.sessionStore.getSession(it) }
-                if (targetSessionId != null && target == null) error("Missing destination")
+                if (targetSessionId != null && target?.isVisibleTo(container.preferences.authUserId) != true) error("Missing destination")
                 if (authRevision != revision || composerOwner() != owner) return@launch
                 val prior = target?.let { destination ->
-                    if (_state.value.currentSessionId == destination.id) org.agent567.android.domain.session.SessionDraft(_state.value.draft, _state.value.pendingImages, _state.value.pendingFiles)
+                    if (_state.value.currentSessionId == destination.id) currentComposerDraft()
                     else composerDrafts[destination.id] ?: draftPersistence.withLock { container.sessionStore.getDraft(destination.id, owner) }
                 } ?: org.agent567.android.domain.session.SessionDraft()
                 if (authRevision != revision || composerOwner() != owner) return@launch
                 val latest = target?.let { destination ->
-                    if (_state.value.currentSessionId == destination.id) org.agent567.android.domain.session.SessionDraft(_state.value.draft, _state.value.pendingImages, _state.value.pendingFiles)
+                    if (_state.value.currentSessionId == destination.id) currentComposerDraft()
                     else composerDrafts[destination.id] ?: prior
                 } ?: prior
                 val files = latest.files + content.files
@@ -429,8 +566,7 @@ class AppViewModel(
                 val text = listOf(latest.text, content.text).filter { it.isNotBlank() }.joinToString("\n\n")
                 if (text.length > org.agent567.android.domain.session.MAX_SHARED_TEXT_CHARACTERS) { _state.update { it.copy(sharedContentError = Str.shareFileLimit) }; return@launch }
                 if (target == null) {
-                    val model = currentModel() ?: _state.value.models.firstOrNull()
-                    target = container.sessionStore.createSession(title = SessionStore.DEFAULT_TITLE, modelId = model?.id, modelName = model?.name)
+                    target = createPhoneSession()
                     if (authRevision != revision || composerOwner() != owner) { container.sessionStore.deleteSession(target.id); return@launch }
                 }
                 val appended = latest.copy(text = text, files = files)
@@ -456,11 +592,26 @@ class AppViewModel(
     private val streamJobs = mutableMapOf<String, Job>()
     private val remoteRecoveryJobs = mutableMapOf<String, Job>()
     private val pendingSendReservations = mutableSetOf<String>()
+    // A saved queue survives a restart as drafts. Only a live, explicitly started queue auto-sends.
+    private val activeQueueIds = mutableSetOf<String>()
     private val retryPreparingSessions = mutableSetOf<String>()
+    private val termuxInstallations = TermuxInstallTracker(container.termuxBridge)
+    internal val termuxInstallation = termuxInstallations.installation
     private val remoteImageFetches = mutableSetOf<String>()
     private val streamStatuses = mutableMapOf<String, String>()
     private var messagesCollectJob: Job? = null
-    private var desktopSessionsJob: Job? = null
+    private var desktopQuestionJob: Job? = null
+    private var questionSubscription: Pair<String, String>? = null
+    private var questionRevision = 0L
+    private var hasRemoteQuestionState = false
+    private var observedQuestionId: String? = null
+    private val answeredQuestionRequests = mutableSetOf<Pair<String, String>>()
+    private val questionWrites = Mutex()
+    private var handoffTargetJob: Job? = null
+    private val catalogJobs = mutableMapOf<String, Job>()
+    private val catalogErrors = mutableMapOf<String, String>()
+    private val partialCatalogs = mutableSetOf<String>()
+    private val catalogWarning get() = Str.desktopSessionPartialLoadWarning.takeIf { partialCatalogs.isNotEmpty() }
     private var desktopHistoryJob: Job? = null
     private val inputPredictionJobs = mutableMapOf<String, Job>()
     private val inputPredictionsBySession = mutableMapOf<String, List<String>>()
@@ -468,64 +619,138 @@ class AppViewModel(
     private val desktopSessionModelJobs = mutableMapOf<String, Deferred<Pair<String, RemoteSessionModelCatalog>?>>()
     private val drafts = mutableMapOf<String, String>()
     private val composerDrafts = mutableMapOf<String, org.agent567.android.domain.session.SessionDraft>()
+    private var entryDraftSessionId: String? = null
+    // Project and assistant menus allocate a session before the first message.
+    // A draft may be cleared again, so retain the previous destination until a turn is saved.
+    private data class NewPhoneDraft(val id: String, val previousSessionId: String?)
+    private var newPhoneDraft: NewPhoneDraft? = null
     private val draftPersistence = Mutex()
     private var draftReadJob: Job? = null
 
     private fun composerOwner(): String? = container.preferences.authUserId.takeIf { it > 0 }?.toString()
-        ?: if (container.tokenStore.accessToken == null) container.preferences.remotePairingId?.let { "paired:$it" } ?: "local" else null
+        ?: if (container.tokenStore.accessToken == null) container.preferences.pairedDraftOwnerId?.let { "paired:$it" } ?: "local" else null
+
+    private var cachedDraftOwner = composerOwner()
+    private var cachedDraftRevision = authRevision
+
+    private fun syncDraftOwner() {
+        val owner = composerOwner()
+        if (owner == cachedDraftOwner) return
+        // An existing login can resolve its account ID after the composer is already usable.
+        // Explicit login and logout both advance authRevision and must never adopt that input.
+        val verifyingExistingLogin = cachedDraftOwner == null && cachedDraftRevision == authRevision &&
+            container.preferences.authUserId > 0
+        val entry = composerDrafts[SessionStore.NEW_CHAT_DRAFT]?.takeIf { verifyingExistingLogin }
+        draftReadJob?.cancel()
+        draftWriter.flush()
+        drafts.clear()
+        composerDrafts.clear()
+        entryDraftSessionId = null
+        newPhoneDraft = null
+        cachedDraftOwner = owner
+        cachedDraftRevision = authRevision
+        if (entry != null) saveComposerDraft(SessionStore.NEW_CHAT_DRAFT, entry)
+    }
 
     private val draftWriter = ComposerDraftWriter(viewModelScope,
         write = { sid, owner, snapshot -> draftPersistence.withLock { container.sessionStore.saveDraft(sid, owner, snapshot) } },
         report = { sid, owner, snapshot, saved ->
             if (owner == composerOwner() && composerDrafts[sid] === snapshot) {
-                if (_state.value.currentSessionId == sid) {
+                if (_state.value.draftKey == sid) {
                     if (!saved) _state.update { it.copy(chatError = UiError(Str.draftSaveFailed, Str.draftSaveFailedHint, UiErrorAction.None)) }
                     else if (_state.value.chatError?.title in listOf(Str.draftSaveFailed, Str.draftAccountPending)) _state.update { it.copy(chatError = null) }
-                } else if (saved) composerDrafts.remove(sid)
+                } else if (saved && sid != SessionStore.NEW_CHAT_DRAFT) composerDrafts.remove(sid)
             }
         },
     )
 
     fun flushComposerDrafts() { draftWriter.flush() }
 
-    private fun persistCurrentDraft(immediate: Boolean = true) {
-        val state = _state.value
-        val sid = state.currentSessionId ?: return
-        saveComposerDraft(sid, org.agent567.android.domain.session.SessionDraft(state.draft, state.pendingImages, state.pendingFiles), immediate)
+    private fun currentComposerDraft() = _state.value.run {
+        val hasContent = draft.isNotEmpty() || pendingImages.isNotEmpty() || pendingFiles.isNotEmpty()
+        org.agent567.android.domain.session.SessionDraft(
+            draft, pendingImages, pendingFiles, queuedInputs,
+            workspaceProjectId = workspaceProjectId.takeIf { hasContent && draftKey == SessionStore.NEW_CHAT_DRAFT },
+        )
     }
 
-    private fun saveComposerDraft(sid: String, draft: org.agent567.android.domain.session.SessionDraft, immediate: Boolean = true) {
+    private fun persistCurrentDraft(immediate: Boolean = true) {
+        val state = _state.value
+        val sid = state.draftKey ?: return
+        saveComposerDraft(sid, currentComposerDraft(), immediate)
+    }
+
+    private fun saveComposerDraft(sid: String, input: org.agent567.android.domain.session.SessionDraft, immediate: Boolean = true) {
+        if (sid == SessionStore.NEW_CHAT_DRAFT) entryDraftSessionId = null
+        val draft = when {
+            _state.value.currentSessionId == sid -> input.copy(queue = _state.value.queuedInputs)
+            input.queue.isEmpty() && sid in composerDrafts -> input.copy(queue = composerDrafts[sid]?.queue.orEmpty())
+            else -> input
+        }
         composerDrafts[sid] = draft
         drafts[sid] = draft.text
+        if (sid == newPhoneDraft?.id && draft.hasContent() && container.preferences.lastSessionId != sid) {
+            container.preferences.lastSessionId = sid
+        }
         val owner = composerOwner() ?: run {
             _state.update { it.copy(chatError = UiError(Str.draftAccountPending, Str.draftAccountPendingHint, UiErrorAction.None)) }
             return
         }
         draftWriter.submit(sid, owner, draft, immediate)
     }
+
+    private fun rememberOrdinaryChat(sessionId: String) {
+        newPhoneDraft = null
+        container.preferences.lastSessionId = sessionId
+    }
     private var pendingLoginAction: PendingLoginAction? = null
     private var pendingNewChatDraft = ""
 
     init {
         viewModelScope.launch {
+            _state.map { it.mainAccessGranted }.distinctUntilChanged().collectLatest { signedIn ->
+                if (signedIn) termuxInstallations.monitor(container.localWorkspace, container.termuxBridge)
+            }
+        }
+        viewModelScope.launch {
+            container.localWorkspace.externalRootUri.collect { uri ->
+                _state.update { it.withWorkspaceRoot(uri) }
+            }
+        }
+        viewModelScope.launch {
+            _state.map { if (it.mainAccessGranted) it.workspaceLocation() else null }.distinctUntilChanged().collect { location ->
+                cancelTermuxPolling()
+                if (location == null) return@collect
+                _state.update { it.copy(termuxEnvironment = TermuxEnvironment(false, false, "正在检查项目目录…")) }
+                inspectTermux()
+            }
+        }
+        viewModelScope.launch {
             _state.map { it.user?.id }.distinctUntilChanged().collect { id ->
                 if (id != null && id > 0) {
-                    val sid = _state.value.currentSessionId
-                    if (sid != null) {
+                    syncDraftOwner()
+                    val sid = _state.value.draftKey
+                    if (sid == SessionStore.NEW_CHAT_DRAFT) {
+                        if (sid !in composerDrafts) readComposerDraft(sid)
+                    } else if (sid != null) {
                         if (composerDrafts.containsKey(sid)) persistCurrentDraft()
-                        else attachSession(sid, clearPendingImages = false)
+                        else attachSession(sid)
                     }
                 }
             }
         }
         viewModelScope.launch {
             var wasUnavailable = false
-            container.networkAvailability.collect { availability ->
+            container.networkAvailability.collectLatest { availability ->
                 if (availability == NetworkAvailability.Available && wasUnavailable) {
-                    if (!container.remoteConversationGateway.retryConnection()) restorePairedDesktopConnection()
+                    recoverConnections()
                 }
                 wasUnavailable = availability == NetworkAvailability.Unavailable
                 if (availability == NetworkAvailability.Unavailable) {
+                    // Android can lose the previous default network before publishing its replacement.
+                    // Let the transport finish or report an actual error during that handoff.
+                    delay(4_000)
+                    if (container.networkAvailability.value != NetworkAvailability.Unavailable) return@collectLatest
                     val phoneSessions = container.sessionStore.sessions.value
                         .filter { it.origin == ConversationOrigin.Cloud }.map { it.id }.toSet()
                     streamJobs.filterKeys { it in phoneSessions }.values.toList()
@@ -539,18 +764,18 @@ class AppViewModel(
             combine(
                 container.preferences.themeMode,
                 container.preferences.serverUrl,
-                container.preferences.autoResumeLastSession,
+                container.preferences.startupPage,
                 container.preferences.motionEnabled,
                 container.preferences.confirmBeforeDelete,
-            ) { theme, server, autoResume, motion, confirmDelete ->
-                PreferenceSnapshot(theme, server, autoResume, motion, confirmDelete)
+            ) { theme, server, startupPage, motion, confirmDelete ->
+                PreferenceSnapshot(theme, server, startupPage, motion, confirmDelete)
             }
                 .collect { preferences ->
                     _state.update {
                         it.copy(
                             themeMode = preferences.theme,
                             serverUrl = preferences.server,
-                            autoResumeLastSession = preferences.autoResume,
+                            startupPage = preferences.startupPage,
                             motionEnabled = preferences.motion,
                             confirmBeforeDelete = preferences.confirmDelete,
                         )
@@ -568,6 +793,36 @@ class AppViewModel(
             }
         }
         viewModelScope.launch {
+            container.preferences.workspaceAiWriteEnabled.collect { enabled ->
+                _state.update { it.copy(workspaceAiWriteEnabled = enabled) }
+            }
+        }
+        viewModelScope.launch {
+            container.preferences.workspaceAiExecuteEnabled.collect { enabled ->
+                _state.update { it.copy(workspaceAiExecuteEnabled = enabled) }
+            }
+        }
+        viewModelScope.launch {
+            container.preferences.termuxInstallSource.collect { source ->
+                _state.update { it.copy(termuxInstallSource = source) }
+            }
+        }
+        viewModelScope.launch {
+            container.preferences.workspaceWebSearchEnabled.collect { enabled ->
+                _state.update { it.copy(workspaceWebSearchEnabled = enabled) }
+            }
+        }
+        viewModelScope.launch {
+            container.preferences.workspaceProjectId.collect { projectId ->
+                _state.update { state ->
+                    if (state.browsingWorkspace() && state.workspaceProjectId == null) {
+                        state.copy(workspaceProjectId = projectId)
+                    }
+                    else state
+                }
+            }
+        }
+        viewModelScope.launch {
             container.preferences.autoRequestDesktopScreen.collect { enabled ->
                 _state.update { it.copy(autoRequestDesktopScreen = enabled) }
             }
@@ -579,23 +834,22 @@ class AppViewModel(
         }
         viewModelScope.launch {
             container.unauthorizedEpoch.collect { epoch ->
-                if (epoch > 0) {
+                if (epoch > 0 && _state.value.mainAccessGranted && container.tokenStore.accessToken.isNullOrBlank()) {
                     forceLogout(keepLocalSessions = true, message = "登录已失效，请重新登录")
                 }
             }
         }
         viewModelScope.launch {
-            var hadOnlineDevice = container.remoteConversationGateway.devices.value.any {
-                it.status == org.agent567.android.domain.device.DeviceStatus.Online
-            }
             var onlineDeviceIds = container.remoteConversationGateway.devices.value
                 .filter { it.status == org.agent567.android.domain.device.DeviceStatus.Online }
                 .mapTo(mutableSetOf()) { it.id }
             container.remoteConversationGateway.devices.collect { devices ->
+                if (!_state.value.mainAccessGranted) return@collect
                 val tracked = mutableSetOf<String>()
                 val onlineDevices = devices.filter { it.status == org.agent567.android.domain.device.DeviceStatus.Online }
                 val currentOnlineDeviceIds = onlineDevices.mapTo(mutableSetOf()) { it.id }
                 val newlyOnlineDeviceIds = currentOnlineDeviceIds - onlineDeviceIds
+                val gone = onlineDeviceIds - currentOnlineDeviceIds
                 onlineDevices.forEach { device ->
                     device.activeConversation?.let { active ->
                         val local = container.sessionStore.sessions.value.firstOrNull { it.remoteDeviceId == device.id && it.remoteSessionId == active.id }
@@ -606,28 +860,33 @@ class AppViewModel(
                     }
                 }
                 remoteTaskNotifications.retain(tracked)
-                _state.update { it.copy(devices = devices) }
-                val hasOnlineDevice = devices.any { it.status == org.agent567.android.domain.device.DeviceStatus.Online }
-                if (hasOnlineDevice) {
-                    _state.update { it.copy(desktopSessionsError = null) }
+                publishDesktopList(devices)
+                val route = _state.value.route
+                if (route is AppRoute.DeviceCapabilities && route.deviceId in newlyOnlineDeviceIds) {
+                    refreshToolbox(route.deviceId)
                 }
-                if (!hadOnlineDevice && hasOnlineDevice && _state.value.sessionFilterIndex == 1) {
-                    loadDesktopSessions()
+                val catalogVisible = route == AppRoute.Sessions || route == AppRoute.TaskCenter
+                val returningToCatalog = _state.value.backStack.any { it == AppRoute.Sessions || it == AppRoute.TaskCenter }
+                if (newlyOnlineDeviceIds.isNotEmpty() && (catalogVisible || returningToCatalog)) {
+                    loadDesktopSessions(newlyOnlineDeviceIds)
+                    if (route == AppRoute.TaskCenter) resultInboxCoordinator.refresh()
+                }
+                val handoff = _state.value.draftHandoff
+                if (handoff.previewOpen && (handoff.targetDeviceId in gone || handoff.targetDeviceId in newlyOnlineDeviceIds ||
+                        handoff.targetDeviceId == null && newlyOnlineDeviceIds.isNotEmpty())) {
+                    refreshDraftHandoffTarget()
                 }
                 val visibleSessionId = _state.value.currentSessionId
-                if (visibleSessionId != null && newlyOnlineDeviceIds.isNotEmpty() && !isSessionBusy(visibleSessionId)) {
-                    val visibleSession = container.sessionStore.sessions.value.firstOrNull { it.id == visibleSessionId }
-                    val pending = visibleSession?.pendingRemoteTurn
-                    if (
-                        pending != null &&
-                        pending.deviceId in newlyOnlineDeviceIds &&
-                        (_state.value.route as? AppRoute.Chat)?.sessionId == visibleSessionId
-                    ) {
-                        resumePendingRemoteTurn(visibleSessionId)
+                if (visibleSessionId != null && gone.isNotEmpty()) {
+                    val visible = container.sessionStore.sessions.value.firstOrNull { it.id == visibleSessionId }
+                    if (visible?.remoteDeviceId in gone) {
+                        stopQuestionObservation()
+                        hasRemoteQuestionState = true
+                        updateVisibleSession(visibleSessionId) { it.copy(pendingQuestion = null) }
                     }
                 }
+                if (newlyOnlineDeviceIds.isNotEmpty()) resumeDesktopQuestions(newlyOnlineDeviceIds)
                 onlineDeviceIds = currentOnlineDeviceIds
-                hadOnlineDevice = hasOnlineDevice
             }
         }
         bootstrap()
@@ -635,7 +894,20 @@ class AppViewModel(
 
     private fun bootstrap() {
         viewModelScope.launch {
-            val savedGroup = container.preferences.active567Group
+            val preferences = container.preferences
+            // PAT logins used to duplicate the token in the plain account field.
+            if (preferences.authLoginType == "token" && preferences.authAccount != null) preferences.authAccount = null
+            val token = container.tokenStore.accessToken ?: preferences.authToken
+            if (token.isNullOrBlank()) {
+                _state.update { it.copy(bootstrapped = true, route = AppRoute.Login) }
+                return@launch
+            }
+            val refreshToken = container.tokenStore.refreshToken ?: preferences.authRefreshToken ?: token
+            val savedGroup = container.preferences.active567Group?.takeUnless(::isImageOnlyGroup)
+            if (savedGroup == null && container.preferences.active567Group != null) {
+                container.preferences.active567Group = null
+                container.preferences.lastModelId = null
+            }
             val savedImageGroup = container.preferences.activeImageGroup
             val savedImageModel = container.preferences.activeImageModel
             val savedImageEnabled = container.preferences.imageGenEnabled
@@ -651,13 +923,13 @@ class AppViewModel(
                     avatar = "",
                     isActive = true,
                     createdAt = null,
-                    quota = (container.preferences.authQuotaUsd * 500000.0 + 0.5).toLong(),
-                    quotaUsd = container.preferences.authQuotaUsd,
+                    quota = container.preferences.authQuota,
                 )
             } else {
                 null
             }
 
+            container.preferences.restoreCachedModelCatalog()
             val initialCachedModels = cachedModels(savedGroup)
             val initialImages = cachedImageModels(savedImageGroup)
             val initialSelected = resolveModelId(container.preferences.lastModelId, initialCachedModels)
@@ -679,23 +951,8 @@ class AppViewModel(
                     selectedModelId = initialSelected,
                 )
             }
-            val token = container.tokenStore.accessToken ?: container.preferences.authToken
-            val refreshToken = container.tokenStore.refreshToken ?: container.preferences.authRefreshToken ?: token
-            if (token.isNullOrBlank()) {
-                val visited = container.preferences.welcomed
-                _state.update {
-                    it.copy(
-                        bootstrapped = true,
-                        mainAccessGranted = visited,
-                        route = if (visited) AppRoute.Main(MainTab.Home) else AppRoute.Welcome,
-                    )
-                }
-                restorePendingQuestion()
-                restorePairedDesktopConnection()
-                return@launch
-            }
             if (container.tokenStore.accessToken.isNullOrBlank() || container.tokenStore.refreshToken.isNullOrBlank()) {
-                container.client.auth.installSession(token, refreshToken ?: token)
+                container.client.auth.installSession(token, refreshToken)
             }
             if (container.preferences.authToken.isNullOrBlank()) {
                 container.preferences.authToken = token
@@ -705,46 +962,87 @@ class AppViewModel(
             }
             // Reuse the persisted session. Authenticated API calls refresh tokens through
             // TokenRefresher, which only falls back to account login after refresh rejection.
-            loadWorkspace(openLastSession = container.preferences.autoResumeLastSession.value)
-            restorePairedDesktopConnection()
+            loadWorkspace(container.preferences.startupPage.value)
         }
     }
 
-    private suspend fun loadWorkspace(openLastSession: Boolean) {
-        container.preferences.welcomed = true
-        val lastSessionId = container.preferences.lastSessionId
-        val lastSession = if (openLastSession && lastSessionId != null) {
-            container.sessionStore.getSession(lastSessionId)
-        } else {
+    private suspend fun loadWorkspace(page: StartupPage, verifiedUser: User? = null) {
+        if (container.tokenStore.accessToken.isNullOrBlank()) return
+        val revision = authRevision
+        val owner = container.preferences.authUserId
+        val store = container.sessionStore
+        val session = try {
+            when (page) {
+                StartupPage.Assistant -> store.selectedAssistant(owner) ?: createPhoneSession(assistantOwnerId = owner)
+                StartupPage.LastSession -> {
+                    val last = container.preferences.lastSessionId?.let { store.getSession(it) }
+                    when {
+                        last == null || !last.isVisibleTo(owner) -> null
+                        last.assistantOwnerId != null -> null
+                        last.origin == ConversationOrigin.Desktop -> last.takeIf {
+                            container.remoteConversationGateway.devices.value.any { device ->
+                                device.id == last.remoteDeviceId && device.status == DeviceStatus.Online
+                            }
+                        }
+                        else -> last
+                    }
+                }
+                else -> null
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
             null
         }
-        val route = lastSession?.let { session ->
-            AppRoute.Chat(
+        if (revision != authRevision || owner != container.preferences.authUserId || container.tokenStore.accessToken.isNullOrBlank()) return
+        if (!container.preferences.welcomed) {
+            container.preferences.tourPending = true
+            container.preferences.welcomed = true
+        }
+        syncDraftOwner()
+        val route = when {
+            session != null -> AppRoute.Chat(
                 sessionId = session.id,
                 surface = if (session.origin == ConversationOrigin.Desktop) ChatSurface.Desktop else ChatSurface.Cloud,
                 title = session.title,
                 deviceId = session.remoteDeviceId,
+                isAssistant = session.assistantOwnerId != null,
+                isEntry = session.assistantOwnerId == null,
             )
-        } ?: AppRoute.Main(MainTab.Home)
-
+            page == StartupPage.Devices -> AppRoute.RemoteDevices
+            page == StartupPage.Sessions -> AppRoute.Sessions
+            page == StartupPage.Programming -> AppRoute.Programming
+            else -> AppRoute.NewChat
+        }
         _state.update {
             it.copy(
                 bootstrapped = true,
                 mainAccessGranted = true,
                 route = route,
-                currentSessionId = lastSession?.id,
+                backStack = emptyList(),
+                currentSessionId = session?.id,
+                phoneChatOpenFailed = page == StartupPage.Assistant && session == null,
+                localHistoryReady = false,
                 catalogLoading = true,
             )
         }
-        if (lastSession != null) attachSession(lastSession.id)
+        refreshWorkspace()
+        publishDesktopList()
+        restorePairedDesktopConnection()
+        if (session != null) attachSession(session.id)
+        if (route == AppRoute.NewChat) restoreNewChat()
+        if (route == AppRoute.Sessions) loadDesktopSessions()
         restorePendingQuestion()
 
         workspaceJob?.cancel()
         val client = container.client
-        val revision = authRevision
         workspaceJob = viewModelScope.launch(org.agent567.android.app.RequestClientContext(client)) {
             refreshGroupCatalog()
-            refreshWorkspaceSnapshot(client, revision)
+            if (verifiedUser != null) {
+                applyVerifiedProfile(client, revision, verifiedUser)
+            } else {
+                refreshWorkspaceSnapshot(client, revision)
+            }
         }
     }
 
@@ -752,39 +1050,38 @@ class AppViewModel(
         return authRevision == revision && container.client === client && container.tokenStore.accessToken != null
     }
 
+    private fun applyVerifiedProfile(client: org.agent567.android.core.Agent567Client, revision: Long, user: User) {
+        if (!isCurrentAccount(client, revision)) return
+        container.preferences.authUsername = user.nickname.ifBlank { user.username }
+        container.preferences.authQuota = user.quota
+        container.preferences.authUserId = user.id
+        val subscription = client.subscription.forUser(user)
+        _state.update { it.copy(
+            user = user,
+            subscription = subscription,
+            subscriptionLoadFailed = false,
+            accountVerifying = false,
+            accountVerificationMessage = null,
+        ) }
+    }
+
     private suspend fun refreshWorkspaceSnapshot(client: org.agent567.android.core.Agent567Client, revision: Long) {
+        if (!isCurrentAccount(client, revision)) return
+        _state.update { it.copy(accountVerifying = true, accountVerificationMessage = null) }
         try {
-            if (!isCurrentAccount(client, revision)) return
-            _state.update { it.copy(accountVerifying = true, accountVerificationMessage = null) }
-            val user = try {
-                client.auth.me()
-            } catch (error: CancellationException) { throw error }
-            catch (error: Exception) {
-                if (isCurrentAccount(client, revision)) _state.update { it.copy(
-                    accountVerifying = false,
-                    accountVerificationMessage = if (error is org.agent567.android.core.error.Agent567Exception.Unauthorized)
-                        "登录凭据暂时无法恢复，请在账号页重新验证登录" else Str.accountVerificationUnavailable,
-                    catalogLoading = false,
-                ) }
-                return
-            }
-            if (!isCurrentAccount(client, revision)) return
-            _state.update { it.copy(accountVerifying = false, accountVerificationMessage = null) }
-            container.preferences.authUsername = user.nickname.ifBlank { user.username }
-            container.preferences.authQuotaUsd = user.quotaUsd
-            container.preferences.authUserId = user.id
-            if (!isCurrentAccount(client, revision)) return
-            _state.update { it.copy(user = user) }
-            val sub = catalogOrNull { client.subscription.me() }
-            if (isCurrentAccount(client, revision)) _state.update { it.copy(subscription = sub, subscriptionLoadFailed = sub == null) }
-        } catch (error: CancellationException) { throw error }
-        catch (t: Throwable) {
-            if (!isCurrentAccount(client, revision)) return
-            _state.update {
-                it.copy(
-                    catalogLoading = false,
-                )
-            }
+            applyVerifiedProfile(client, revision, client.auth.me())
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            if (isCurrentAccount(client, revision)) _state.update { it.copy(
+                accountVerifying = false,
+                accountVerificationMessage = when {
+                    error is org.agent567.android.core.error.Agent567Exception.Unauthorized -> "登录凭据暂时无法恢复，请在账号页重新验证登录"
+                    error is org.agent567.android.core.error.Agent567Exception.Api && error.httpStatus == 429 -> error.message
+                    else -> Str.accountVerificationUnavailable
+                },
+                catalogLoading = false,
+            ) }
         }
     }
 
@@ -796,12 +1093,11 @@ class AppViewModel(
     private fun cachedModels(group: String?): List<LlmModel> {
         if (group == null) return emptyList()
         val repository = container.client.models
-        val cached = container.preferences.getCachedGroupModels(group).map { id -> org.agent567.android.core.model.groupCatalogModel(id, group) }
-        return repository.conversationModels(cached).map { repository.resolveContext(it, group) }
+        return repository.conversationModels(repository.cachedGroupModels(group))
     }
 
     private fun cachedImageModels(group: String?) = if (group == null) emptyList() else
-        container.client.models.imageModels(container.preferences.getCachedGroupModels(group))
+        container.client.models.run { drawingModels(cachedGroupModels(group)) }
 
     private fun chooseImage(previous: String?, ids: List<String>, allIds: List<String> = emptyList()) =
         previous?.takeIf { it in ids || it in allIds }
@@ -820,7 +1116,7 @@ class AppViewModel(
             val groups = catalogOrNull { client.models.getAvailableGroups() }
             if (!isCurrentAccount(client, revision)) return@launch
             val current = _state.value
-            val chat = current.active567Group?.takeIf { groups == null || it in groups }
+            val chat = current.active567Group?.takeUnless(::isImageOnlyGroup)?.takeIf { groups == null || it in groups }
             val image = current.activeImageGroup?.takeIf { groups == null || it in groups }
             val cachedChat = if (chat == null) emptyList() else if (chat == current.active567Group) current.models else cachedModels(chat)
             val cachedImages = if (image == current.activeImageGroup) current.availableImageModels else cachedImageModels(image)
@@ -869,7 +1165,7 @@ class AppViewModel(
             if (images != null) {
                 val allIds = images.map { it.id }
                 if (image != null && image != chat) container.preferences.setCachedGroupModels(image, allIds)
-                val ids = client.models.imageModels(allIds)
+                val ids = client.models.drawingModels(images)
                 val previous = _state.value.activeImageModel
                 val chosen = chooseImage(previous, ids, allIds)
                 container.preferences.activeImageModel = chosen
@@ -883,18 +1179,46 @@ class AppViewModel(
 
     fun retryGroupCatalog() = refreshGroupCatalog()
 
+    private var publicCatalogJob: Job? = null
+
+    fun syncModelCatalog(force: Boolean = true) {
+        refreshGroupCatalog()
+        val client = container.client
+        val revision = authRevision
+        if (!isCurrentAccount(client, revision) || publicCatalogJob?.isActive == true) return
+        publicCatalogJob = viewModelScope.launch {
+            _state.update { it.copy(modelSyncing = true, modelPickerNotice = null) }
+            try {
+                val refreshed = container.preferences.publicModels.refresh(force)
+                if (!isCurrentAccount(client, revision)) return@launch
+                if (!refreshed && force) {
+                    _state.update { it.copy(modelPickerNotice = "公开模型资料更新失败，已保留现有信息。") }
+                }
+                // A group fetch can finish with the previous snapshot. Rebuild from the latest IDs once it settles.
+                groupCatalogJob?.join()
+                if (!isCurrentAccount(client, revision)) return@launch
+                val state = _state.value
+                val group = state.active567Group ?: return@launch
+                val models = cachedModels(group)
+                if (models.isEmpty() && container.preferences.getCachedGroupModels(group).isEmpty()) return@launch
+                val selected = resolveModelId(state.selectedModelId, models)
+                val removed = state.selectedModelId?.takeIf { it != selected }?.let { "模型「$it」" }
+                if (removed != null) container.preferences.setCatalogChange(false, removed)
+                container.preferences.lastModelId = selected
+                val images = cachedImageModels(state.activeImageGroup)
+                _state.update {
+                    it.copy(models = models, selectedModelId = selected, chatSelectionRemoved = removed ?: it.chatSelectionRemoved,
+                        availableImageModels = images)
+                }
+            } finally {
+                _state.update { it.copy(modelSyncing = false) }
+            }
+        }
+    }
+
     fun acknowledgeCatalogChange(image: Boolean) {
         container.preferences.setCatalogChange(image, null)
         _state.update { if (image) it.copy(imageSelectionRemoved = null) else it.copy(chatSelectionRemoved = null) }
-    }
-
-    fun openWelcome() {
-        if (_state.value.loggingOut) return
-        if (_state.value.route == AppRoute.Login) {
-            pendingLoginAction = null
-            pendingNewChatDraft = ""
-        }
-        navigate(AppRoute.Welcome)
     }
 
     fun loginForGroupSelection() {
@@ -904,38 +1228,615 @@ class AppViewModel(
 
     fun openLogin() { if (!_state.value.loggingOut) navigate(AppRoute.Login) }
 
-    fun skipWelcome() {
-        if (_state.value.loggingOut) return
-        container.preferences.welcomed = true
-        _state.update {
-            it.copy(
-                bootstrapped = true,
-                mainAccessGranted = true,
-                route = AppRoute.Main(MainTab.Home),
-                mainTab = MainTab.Home,
-                authError = null,
-            )
-        }
-        restorePendingQuestion()
-        restorePairedDesktopConnection()
-    }
-
     /** 从本地消息恢复尚未回答的问题，让重启后仍能从主壳进入正确会话。 */
     private fun restorePendingQuestion() {
+        val revision = authRevision
+        val owner = container.preferences.authUserId
+        val initialQuestionRevision = questionRevision
         viewModelScope.launch {
-            var pending: PendingQuestion? = null
             for (session in container.sessionStore.sessions.value) {
-                if (session.origin != ConversationOrigin.Desktop) continue
-                pending = container.sessionStore.getMessages(session.id).asReversed().firstNotNullOfOrNull { it.pendingQuestion }
-                if (pending != null) break
+                if (session.origin != ConversationOrigin.Desktop || !session.isVisibleTo(owner)) continue
+                val messages = container.sessionStore.getMessages(session.id)
+                if (revision != authRevision || owner != container.preferences.authUserId ||
+                    initialQuestionRevision != questionRevision || _state.value.pendingQuestion != null) return@launch
+                val pending = messages.cachedQuestion(session.id) ?: continue
+                if (container.sessionStore.sessions.value.none { it.id == session.id && it.isVisibleTo(owner) }) continue
+                _state.update { state ->
+                    if (state.pendingQuestion != null || state.loggingOut ||
+                        (state.currentSessionId == session.id && hasRemoteQuestionState)) state
+                    else state.copy(pendingQuestion = pending)
+                }
+                return@launch
             }
-            if (pending != null) _state.update { it.copy(pendingQuestion = pending) }
         }
     }
+
+    private fun List<LocalMessage>.cachedQuestion(sid: String): PendingQuestion? =
+        asReversed().firstNotNullOfOrNull { message ->
+            message.pendingQuestion?.takeIf {
+                message.role == ChatRole.Assistant && !it.isSandboxApproval && it.sessionId == sid &&
+                    (sid to it.requestId) !in answeredQuestionRequests
+            }
+        }
 
     fun openPlan() = navigate(AppRoute.Plan)
 
     fun openSettings() = navigate(AppRoute.Settings)
+
+    fun openWorkspace() = navigate(AppRoute.Workspace)
+
+    private fun AppUiState.workspaceChat(): AppRoute.Chat? {
+        val source = if (route == AppRoute.Workspace) backStack.lastOrNull() else route
+        return (source as? AppRoute.Chat)?.takeIf { it.surface == ChatSurface.Cloud && it.sessionId == currentSessionId }
+    }
+
+    private fun AppUiState.browsingWorkspace() =
+        route == AppRoute.Programming || route == AppRoute.Workspace && workspaceChat() == null
+
+    private fun AppUiState.sameProjectOwner(source: AppUiState): Boolean {
+        if (workspaceExternalRootUri != source.workspaceExternalRootUri) return false
+        val chat = source.workspaceChat()
+        return if (chat == null) route == source.route && workspaceChat() == null else workspaceChat() == chat
+    }
+
+    fun openProjectWorkspace(projectId: String) {
+        val current = _state.value
+        if (current.route != AppRoute.Programming || current.workspaceProjects.none { it.id == projectId }) return
+        container.preferences.setWorkspaceProjectId(projectId)
+        _state.update { it.selectProject(projectId) }
+        openWorkspace()
+    }
+
+    fun newProjectChat(projectId: String) {
+        val current = _state.value
+        if (current.route != AppRoute.Programming || current.workspaceProjects.none { it.id == projectId }) return
+        openPhoneChat(assistant = false, projectId = projectId)
+    }
+
+    fun openExtensions() = navigate(AppRoute.Extensions)
+
+    internal val mobileAbilities get() = container.mobileAbilities
+
+    private suspend fun confirmAbility(sid: String, confirmation: AbilityConfirmation): Boolean {
+        val request = MobileAbilityRequest(sid, confirmation)
+        _state.update {
+            if (it.route is AppRoute.Chat && it.currentSessionId == sid && it.abilityRequest == null && it.termuxInstallRequest == null) {
+                it.copy(abilityRequest = request)
+            } else it
+        }
+        if (_state.value.abilityRequest !== request) return false
+        try {
+            return withTimeoutOrNull(120_000) { request.decision.await() } == true &&
+                _state.value.currentSessionId == sid && _state.value.route is AppRoute.Chat
+        } finally {
+            _state.update { if (it.abilityRequest === request) it.copy(abilityRequest = null) else it }
+        }
+    }
+
+    fun refreshWorkspace() {
+        if (!_state.value.mainAccessGranted || localWorkspaceJob?.isActive == true) return
+        localWorkspaceJob = viewModelScope.launch {
+            _state.update { it.copy(workspaceLoading = true, workspaceLoaded = false, workspaceError = null) }
+            try {
+                container.localWorkspace.refresh()
+                val projects = container.localWorkspace.projects.value
+                val defaultProjectId = container.preferences.workspaceProjectId.value
+                    ?.takeIf { id -> projects.any { it.id == id } }
+                    ?: projects.firstOrNull()?.id
+                container.preferences.setWorkspaceProjectId(defaultProjectId)
+                _state.update { state ->
+                    // A scan can finish after the user changes conversations or unbinds a project.
+                    val current = state.workspaceProjectId?.takeIf { id -> projects.any { it.id == id } }
+                    val selected = when {
+                        state.browsingWorkspace() -> current ?: defaultProjectId
+                        state.draftKey == SessionStore.NEW_CHAT_DRAFT -> current
+                        else -> state.workspaceProjectId
+                    }
+                    val selectionChanged = current == null || state.workspaceProjectId != selected
+                    state.copy(
+                        workspaceProjects = projects,
+                        workspaceProjectId = selected,
+                        workspaceLoading = false,
+                        workspaceLoaded = true,
+                        workspaceFiles = if (selected == null || selectionChanged) emptyList() else state.workspaceFiles,
+                        workspaceFilePath = if (selected == null || selectionChanged) null else state.workspaceFilePath,
+                        workspaceEditor = if (selected == null || selectionChanged) null else state.workspaceEditor,
+                        workspacePreviewOpen = selected != null && !selectionChanged && state.workspacePreviewOpen,
+                    )
+                }
+                val visible = _state.value
+                if (visible.route !is AppRoute.Chat) {
+                    visible.workspaceProjectId?.takeIf { id -> projects.any { it.id == id } }?.let { loadWorkspaceFiles(it) }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                _state.update { it.copy(workspaceLoading = false, workspaceLoaded = false, workspaceError = error.message ?: "无法读取本地项目") }
+            }
+        }
+    }
+
+    internal suspend fun ensureWorkspaceLoaded(): Boolean {
+        localWorkspaceJob?.takeIf { it.isActive }?.join()
+        if (!_state.value.workspaceLoaded) {
+            refreshWorkspace()
+            localWorkspaceJob?.join()
+        }
+        return _state.value.workspaceLoaded
+    }
+
+    fun createWorkspaceProject(name: String, template: WorkspaceTemplate) {
+        val source = _state.value
+        if (!source.mainAccessGranted || projectCreationJob?.isActive == true) return
+        projectCreationJob = viewModelScope.launch {
+            _state.update { it.copy(workspaceLoading = true, workspaceError = null) }
+            try {
+                val project = container.localWorkspace.createProject(name, template)
+                if (_state.value.workspaceExternalRootUri != source.workspaceExternalRootUri) return@launch
+                _state.update { it.copy(workspaceProjects = container.localWorkspace.projects.value) }
+                if (_state.value.workspaceProjectId == source.workspaceProjectId) applyProjectSelection(source, project.id)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                _state.update { if (it.sameProjectOwner(source)) it.copy(workspaceError = error.message ?: "无法创建项目") else it }
+            } finally {
+                _state.update { if (it.workspaceExternalRootUri == source.workspaceExternalRootUri) it.copy(workspaceLoading = false) else it }
+            }
+        }
+    }
+
+    private fun AppUiState.selectProject(projectId: String?): AppUiState =
+        if (workspaceProjectId == projectId) copy(workspaceError = null)
+        else copy(
+            workspaceProjectId = projectId, workspaceFiles = emptyList(), workspaceFilePath = null,
+            workspaceEditor = null, workspacePreviewOpen = false, workspaceError = null,
+        )
+
+    fun selectWorkspaceProject(projectId: String?) {
+        val current = _state.value
+        if (!current.mainAccessGranted) return
+        val chat = current.workspaceChat()
+        if (projectId == null && chat == null) return
+        if (projectId != null && current.workspaceProjects.none { it.id == projectId }) return
+        if (current.route is AppRoute.Chat && chat == null) return
+        viewModelScope.launch {
+            try {
+                applyProjectSelection(current, projectId)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                if (!_state.value.sameProjectOwner(current)) return@launch
+                if (_state.value.route is AppRoute.Chat) {
+                    _state.update { it.copy(chatError = UiError("项目切换失败", "请检查手机存储空间后重试。")) }
+                } else _state.update { it.copy(workspaceError = error.message ?: "无法绑定这个项目") }
+            }
+        }
+    }
+
+    private suspend fun applyProjectSelection(source: AppUiState, projectId: String?) {
+        // Keep rapid choices in order even when a previous write is still in flight.
+        projectSelection.withLock {
+            if (!_state.value.sameProjectOwner(source)) return
+            if (projectId != null && container.localWorkspace.projects.value.none { it.id == projectId }) return
+            val chat = source.workspaceChat()
+            if (chat == null) {
+                container.preferences.setWorkspaceProjectId(projectId)
+            } else if (chat.sessionId != null) {
+                val store = container.sessionStore
+                if (store.sessions.value.none { it.id == chat.sessionId && it.origin == ConversationOrigin.Cloud }) return
+                store.bindWorkspaceProject(chat.sessionId, projectId)
+                if (!_state.value.sameProjectOwner(source)) return
+            }
+            if (_state.value.workspaceProjectId != projectId) cancelTermuxPolling()
+            _state.update { it.selectProject(projectId) }
+            if (chat == AppRoute.NewChat) persistCurrentDraft()
+        }
+        if (projectId != null && _state.value.route !is AppRoute.Chat) loadWorkspaceFiles(projectId)
+    }
+
+    internal suspend fun listComposerFiles(projectId: String): List<String> {
+        val selected = _state.value
+        if ((selected.route as? AppRoute.Chat)?.surface != ChatSurface.Cloud || selected.workspaceProjectId != projectId) return emptyList()
+        val owner = selected.currentSessionId
+        val root = selected.workspaceExternalRootUri
+        fun stillBound(): Boolean {
+            val state = _state.value
+            if (state.route != selected.route || state.currentSessionId != owner || state.workspaceProjectId != projectId ||
+                state.workspaceExternalRootUri != root || container.localWorkspace.externalRootUri.value != root) return false
+            val session = owner?.let { id -> container.sessionStore.sessions.value.find { it.id == id } }
+            if (owner != null && session?.origin != ConversationOrigin.Cloud) return false
+            return owner == null || session?.workspaceProjectId == projectId
+        }
+        if (!stillBound()) return emptyList()
+        if (container.localWorkspace.projects.value.none { it.id == projectId }) container.localWorkspace.refresh()
+        if (!stillBound()) return emptyList()
+        val files = container.localWorkspace.listFiles(projectId)
+        return if (stillBound()) files.map { it.path } else emptyList()
+    }
+
+    private suspend fun loadWorkspaceFiles(projectId: String) {
+        val selected = _state.value
+        if (selected.workspaceProjectId != projectId) return
+        try {
+            val files = container.localWorkspace.listFiles(projectId).distinctBy { it.path }
+            val latest = _state.value
+            if (!latest.sameWorkspace(selected)) return
+            val path = latest.workspaceFilePath?.takeIf { name -> files.any { it.path == name } } ?: files.firstOrNull()?.path
+            _state.update {
+                it.copy(workspaceProjects = container.localWorkspace.projects.value, workspaceFiles = files, workspaceError = null)
+            }
+            if (path == null) {
+                _state.update { it.copy(workspaceFilePath = null, workspaceEditor = null, workspacePreviewOpen = false) }
+            } else if (latest.workspaceFilePath == selected.workspaceFilePath && latest.workspaceEditor === selected.workspaceEditor) {
+                readWorkspaceFile(projectId, path)
+            }
+        } catch (error: Throwable) {
+            if (error is CancellationException) throw error
+            if (_state.value.sameWorkspace(selected)) _state.update { it.copy(workspaceError = error.message ?: "无法读取项目文件") }
+        }
+    }
+
+    fun selectWorkspaceFile(path: String) {
+        val projectId = _state.value.workspaceProjectId ?: return
+        viewModelScope.launch { readWorkspaceFile(projectId, path) }
+    }
+
+    private var workspaceReadRevision = 0L
+
+    private suspend fun readWorkspaceFile(projectId: String, path: String) {
+        val selected = _state.value
+        if (selected.workspaceProjectId != projectId || selected.workspaceFiles.none { it.path == path }) return
+        val revision = ++workspaceReadRevision
+        fun isCurrent(state: AppUiState) = revision == workspaceReadRevision &&
+            state.sameWorkspace(selected) && state.workspaceFilePath == path
+        _state.update {
+            it.copy(workspaceFilePath = path, workspaceEditor = null, workspacePreviewOpen = false, workspaceError = null)
+        }
+        try {
+            val file = container.localWorkspace.readForEditor(projectId, path) ?: error("文件不存在或无法读取")
+            _state.update { if (isCurrent(it)) it.copy(workspaceEditor = file) else it }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            _state.update {
+                if (isCurrent(it)) it.copy(workspaceFilePath = null, workspaceError = error.message ?: "无法读取文件") else it
+            }
+        }
+    }
+
+    fun setWorkspaceFileContent(content: String, displayed: AppUiState = _state.value) {
+        _state.update { state ->
+            val file = state.workspaceEditor ?: return@update state
+            when {
+                !state.sameWorkspace(displayed) || state.workspaceFilePath != displayed.workspaceFilePath -> state
+                file.readOnlyReason != null -> state
+                content.exceedsEditorLimit() -> state.copy(workspaceError = "编辑上限为 65,536 个字符、2,048 行，已保留原内容。")
+                '\u0000' in content -> state.copy(workspaceError = "无法插入二进制内容。")
+                else -> state.copy(workspaceEditor = file.copy(text = content), workspaceError = null)
+            }
+        }
+    }
+
+    fun saveWorkspaceFile(displayed: AppUiState = _state.value) {
+        val selected = _state.value
+        val projectId = selected.workspaceProjectId ?: return
+        val path = selected.workspaceFilePath ?: return
+        val file = selected.workspaceEditor ?: return
+        if (!selected.sameWorkspace(displayed) || path != displayed.workspaceFilePath) return
+        if (selected.workspaceSaving || file.readOnlyReason != null || file.text.exceedsEditorLimit()) return
+        _state.update { it.copy(workspaceSaving = true, workspaceError = null) }
+        viewModelScope.launch {
+            try {
+                if (!_state.value.sameWorkspace(selected) || _state.value.workspaceFilePath != path) return@launch
+                container.localWorkspace.writeFile(projectId, path, file.text)
+                val files = container.localWorkspace.listFiles(projectId).distinctBy { it.path }
+                _state.update {
+                    if (!it.sameWorkspace(selected)) it
+                    else it.copy(workspaceProjects = container.localWorkspace.projects.value, workspaceFiles = files)
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                _state.update {
+                    if (!it.sameWorkspace(selected) || it.workspaceFilePath != path) it
+                    else it.copy(workspaceError = error.message ?: "文件保存失败")
+                }
+            } finally {
+                _state.update { it.copy(workspaceSaving = false) }
+            }
+        }
+    }
+
+    fun setWorkspacePreviewOpen(open: Boolean) {
+        _state.update { it.copy(workspacePreviewOpen = open) }
+    }
+
+    fun setWorkspaceAiWriteEnabled(enabled: Boolean) {
+        container.preferences.setWorkspaceAiWriteEnabled(enabled)
+    }
+
+    fun setWorkspaceAiExecuteEnabled(enabled: Boolean) {
+        container.preferences.setWorkspaceAiExecuteEnabled(enabled)
+    }
+
+    fun setTermuxInstallSource(source: TermuxInstallSource) {
+        container.preferences.setTermuxInstallSource(source)
+    }
+
+    fun setWorkspaceWebSearchEnabled(enabled: Boolean) {
+        container.preferences.setWorkspaceWebSearchEnabled(enabled)
+    }
+
+    private fun AppUiState.withWorkspaceRoot(uri: String?): AppUiState {
+        if (uri == workspaceExternalRootUri) return this
+        return copy(workspaceExternalRootUri = uri, workspaceLoaded = false, workspaceProjects = emptyList(),
+            workspaceFiles = emptyList(), workspaceFilePath = null, workspaceEditor = null, workspacePreviewOpen = false, workspaceError = null)
+    }
+
+    fun attachWorkspaceDirectory(uri: String) {
+        cancelTermuxPolling()
+        viewModelScope.launch {
+            try {
+                container.localWorkspace.attachExternalRoot(uri)
+                _state.update { it.withWorkspaceRoot(uri) }
+                localWorkspaceJob?.cancelAndJoin()
+                refreshWorkspace()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                _state.update { it.copy(workspaceError = error.message ?: "无法使用这个项目目录") }
+            }
+        }
+    }
+
+    fun clearWorkspaceDirectory() {
+        cancelTermuxPolling()
+        viewModelScope.launch {
+            try {
+                container.localWorkspace.clearExternalRoot()
+                _state.update { it.withWorkspaceRoot(null) }
+                localWorkspaceJob?.cancelAndJoin()
+                refreshWorkspace()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                _state.update { it.copy(workspaceError = error.message ?: "无法切换回应用内项目目录") }
+            }
+        }
+    }
+
+    fun setTermuxCommand(command: String, displayed: AppUiState = _state.value) {
+        val current = _state.value
+        val projectId = current.workspaceProjectId ?: return
+        if (!current.sameWorkspace(displayed)) return
+        if (current.termuxRunning || current.workspaceProjects.none { it.id == projectId }) return
+        if (command.length > 4_000) {
+            _state.update { it.copy(workspaceError = "运行命令超过 4,000 个字符，已保留修改前的命令。") }
+            return
+        }
+        val key = current.commandDraftKey(projectId)
+        _state.update {
+            it.copy(
+                workspaceCommandDrafts = it.workspaceCommandDrafts + (key to command), workspaceError = null,
+                termuxFallbackCommand = "", termuxRunId = null, termuxOutput = TermuxFeedback(),
+            )
+        }
+        saveWorkspaceCommands()
+    }
+
+    private fun saveWorkspaceCommands() {
+        commandSaveJob?.cancel()
+        commandSaveJob = viewModelScope.launch {
+            delay(250)
+            persistWorkspaceCommands()
+        }
+    }
+
+    fun flushWorkspaceCommands() {
+        if (commandSaveJob?.isActive != true) return
+        commandSaveJob?.cancel()
+        persistWorkspaceCommands()
+    }
+
+    private fun persistWorkspaceCommands() {
+        try {
+            container.preferences.workspaceCommandDrafts = _state.value.workspaceCommandDrafts
+        } catch (_: Exception) {
+            _state.update { it.copy(workspaceError = "运行命令暂时只能在本次打开应用期间保留。") }
+        }
+    }
+
+    private fun AppUiState.workspaceLocation() = Triple(
+        workspaceExternalRootUri,
+        workspaceProjectId,
+        workspaceProjectId?.let { id -> workspaceProjects.firstOrNull { it.id == id }?.directoryName },
+    )
+
+    private fun AppUiState.sameWorkspace(other: AppUiState) =
+        mainAccessGranted && other.mainAccessGranted && workspaceLocation() == other.workspaceLocation()
+
+    fun prepareTermuxFallback() {
+        val current = _state.value
+        if (!current.mainAccessGranted) return
+        val uri = current.workspaceExternalRootUri ?: return
+        val projectId = current.workspaceProjectId ?: return
+        if (current.termuxRunning) return
+        viewModelScope.launch {
+            try {
+                val plan = container.termuxBridge.prepareFallback(uri, projectId, current.termuxCommand)
+                _state.update {
+                    if (!it.sameWorkspace(current) || it.termuxCommand != current.termuxCommand || it.termuxRunning) it
+                    else it.copy(termuxRunId = plan.request.runId, termuxFallbackCommand = plan.command, termuxOutput = TermuxFeedback())
+                }
+            } catch (error: Throwable) {
+                if (error is CancellationException) throw error
+                if (_state.value.sameWorkspace(current)) _state.update { it.copy(termuxOutput = TermuxFeedback(error.message ?: "无法生成 Termux 命令")) }
+            }
+        }
+    }
+
+    fun inspectTermux() {
+        val current = _state.value
+        if (!current.mainAccessGranted) return
+        viewModelScope.launch {
+            val environment = try {
+                container.termuxBridge.inspect(current.workspaceExternalRootUri, current.workspaceProjectId)
+            } catch (error: Throwable) {
+                if (error is CancellationException) throw error
+                TermuxEnvironment(false, false, "无法检查 Termux 环境，可尝试手动运行。")
+            }
+            _state.update { if (it.sameWorkspace(current)) it.copy(termuxEnvironment = environment) else it }
+        }
+    }
+
+    suspend fun checkTermuxCommand(): TermuxFeedback {
+        val current = _state.value
+        if (!current.mainAccessGranted) return TermuxFeedback("请先登录。")
+        val uri = current.workspaceExternalRootUri ?: return TermuxFeedback("请先选择共享目录。")
+        val projectId = current.workspaceProjectId ?: return TermuxFeedback("请先选择项目。")
+        return try {
+            container.termuxBridge.checkCommand(uri, projectId, current.termuxCommand)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            TermuxFeedback(error.message ?: "无法检测 Termux 环境。")
+        }
+    }
+
+    private suspend fun confirmTermuxInstall(sessionId: String, packageName: String, source: TermuxInstallSource): Boolean {
+        val request = TermuxInstallRequest(sessionId, packageName, source)
+        _state.update {
+            if (it.route is AppRoute.Chat && it.currentSessionId == sessionId && it.termuxInstallRequest == null) {
+                it.copy(termuxInstallRequest = request)
+            } else it
+        }
+        if (_state.value.termuxInstallRequest !== request) return false
+        try {
+            return withTimeoutOrNull(90_000) { request.decision.await() } == true &&
+                _state.value.currentSessionId == sessionId && _state.value.route is AppRoute.Chat
+        } finally {
+            _state.update { if (it.termuxInstallRequest === request) it.copy(termuxInstallRequest = null) else it }
+        }
+    }
+
+    fun refreshTermuxInstall() {
+        viewModelScope.launch { termuxInstallations.refresh(container.localWorkspace, container.termuxBridge) }
+    }
+
+    fun dismissTermuxInstall(runId: String) {
+        viewModelScope.launch { termuxInstallations.dismiss(runId) }
+    }
+
+    fun runTermuxCommand(confirmed: AppUiState = _state.value) {
+        if (!_state.value.mainAccessGranted) return
+        val current = _state.value
+        val uri = current.workspaceExternalRootUri ?: return
+        val projectId = current.workspaceProjectId ?: return
+        if (current.termuxRunning || !current.sameWorkspace(confirmed) || current.termuxCommand != confirmed.termuxCommand) return
+        _state.update { it.copy(termuxRunning = true, termuxFallbackCommand = "", termuxRunId = null, termuxOutput = TermuxFeedback()) }
+        termuxPollingJob = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                val command = validateTermuxCommand(current.termuxCommand)
+                val environment = container.termuxBridge.inspect(uri, projectId)
+                if (!_state.value.sameWorkspace(current) || _state.value.termuxCommand != current.termuxCommand) return@launch
+                _state.update { it.copy(termuxEnvironment = environment) }
+                require(environment.usable) { environment.message }
+                val request = container.termuxBridge.execute(uri, projectId, command)
+                if (!_state.value.sameWorkspace(current)) return@launch
+                _state.update { it.copy(termuxRunId = request.runId, termuxOutput = TermuxFeedback("已发送到 Termux，等待输出…")) }
+                var started = false
+                repeat(600) { poll ->
+                    delay(1_000)
+                    when (readTermuxOutput(projectId, request.runId)) {
+                        TermuxProgress.Finished -> return@launch
+                        TermuxProgress.Running -> started = true
+                        TermuxProgress.Waiting -> if (!started && poll >= 14) {
+                            _state.update { it.copy(termuxOutput = TermuxFeedback("尚未收到日志或回执。请先检查 Termux 通知和存储授权，再读取运行结果，避免重复执行。")) }
+                            return@launch
+                        }
+                    }
+                }
+                _state.update { it.copy(termuxOutput = TermuxFeedback(it.termuxOutput.text + "\n等待输出超时，请先在 Termux 确认执行状态。")) }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                if (_state.value.sameWorkspace(current)) _state.update { it.copy(termuxOutput = TermuxFeedback(error.message ?: "Termux 执行失败")) }
+            } finally {
+                if (termuxPollingJob === currentCoroutineContext()[Job]) _state.update { it.copy(termuxRunning = false) }
+            }
+        }
+        termuxPollingJob?.start()
+    }
+
+    fun readTermuxResult() {
+        val current = _state.value
+        val projectId = current.workspaceProjectId ?: return
+        val runId = current.termuxRunId ?: return
+        if (current.termuxRunning) return
+        viewModelScope.launch {
+            if (readTermuxOutput(projectId, runId) == TermuxProgress.Waiting && current.termuxFallbackCommand.isNotEmpty()) {
+                _state.update { if (it.termuxRunId != runId) it else it.copy(termuxOutput = TermuxFeedback("尚未收到结果，请在 Termux 执行复制的命令后再读取。")) }
+            }
+        }
+    }
+
+    private enum class TermuxProgress { Waiting, Running, Finished }
+
+    private suspend fun readTermuxOutput(projectId: String, runId: String): TermuxProgress {
+        val raw = try {
+            container.localWorkspace.readExecutionLog(projectId, runId)
+        } catch (error: Throwable) {
+            if (error is CancellationException) throw error
+            if (_state.value.termuxRunId == runId) _state.update { it.copy(termuxOutput = TermuxFeedback(error.message ?: "无法读取 Termux 输出")) }
+            return TermuxProgress.Finished
+        }
+        if (_state.value.termuxRunId != runId || _state.value.workspaceProjectId != projectId) return TermuxProgress.Finished
+        if (raw == null) {
+            val receipt = container.termuxBridge.resultWithoutLog(projectId, runId) ?: return TermuxProgress.Waiting
+            _state.update { it.copy(termuxOutput = TermuxFeedback(receipt)) }
+            return TermuxProgress.Finished
+        }
+        val (output, finished) = formatTermuxOutput(raw)
+        _state.update { it.copy(termuxOutput = if (output.text.isBlank()) TermuxFeedback("等待命令输出…") else output) }
+        return if (finished) TermuxProgress.Finished else TermuxProgress.Running
+    }
+
+    private fun cancelTermuxPolling() {
+        termuxPollingJob?.cancel()
+        termuxPollingJob = null
+        _state.update { it.copy(termuxRunning = false, termuxRunId = null, termuxFallbackCommand = "", termuxOutput = TermuxFeedback()) }
+    }
+
+    fun deleteWorkspaceProject(projectId: String) {
+        if (!_state.value.mainAccessGranted) return
+        val draftKey = _state.value.commandDraftKey(projectId)
+        cancelTermuxPolling()
+        viewModelScope.launch {
+            try {
+                val previousDefaultProjectId = container.preferences.workspaceProjectId.value
+                container.localWorkspace.deleteProject(projectId)
+                _state.update { it.copy(workspaceCommandDrafts = it.workspaceCommandDrafts - draftKey) }
+                saveWorkspaceCommands()
+                val remaining = container.localWorkspace.projects.value
+                container.sessionStore.sessions.value
+                    .filter { session ->
+                        session.origin == ConversationOrigin.Cloud && session.workspaceProjectId == projectId
+                    }
+                    .forEach { session -> container.sessionStore.bindWorkspaceProject(session.id, null) }
+                val nextDefaultProjectId = if (previousDefaultProjectId == projectId) remaining.firstOrNull()?.id else previousDefaultProjectId
+                container.preferences.setWorkspaceProjectId(nextDefaultProjectId)
+                val visibleProjectId = when {
+                    _state.value.workspaceProjectId == projectId -> nextDefaultProjectId.takeIf { _state.value.browsingWorkspace() }
+                    else -> _state.value.workspaceProjectId
+                }
+                _state.update { it.copy(workspaceProjects = remaining, workspaceProjectId = visibleProjectId, workspaceFiles = emptyList(), workspaceFilePath = null, workspaceEditor = null, workspacePreviewOpen = false, workspaceError = null) }
+                visibleProjectId?.let { loadWorkspaceFiles(it) }
+            } catch (error: Throwable) {
+                if (error is CancellationException) throw error
+                _state.update { it.copy(workspaceError = error.message ?: "无法删除项目") }
+            }
+        }
+    }
 
     fun openDataSettings() = navigate(AppRoute.SettingsData)
 
@@ -1024,81 +1925,228 @@ class AppViewModel(
     }
 
     fun selectMainTab(tab: MainTab) {
-        if (tab == MainTab.Me) refreshGroupCatalog()
-        _state.update {
-            it.copy(
-                mainTab = tab,
-                route = AppRoute.Main(tab),
-                authError = null,
-            )
+        val state = _state.value
+        if (!state.mainAccessGranted) return
+        if (state.route == AppRoute.Sessions && tab == MainTab.Sessions && state.backStack.isEmpty()) return
+        if (tab == MainTab.Assistant && currentAssistantOwner() != null) return
+        when (tab) {
+            MainTab.Devices -> {
+                clearRemoteError()
+                navigate(AppRoute.RemoteDevices, parents = emptyList())
+            }
+            MainTab.Sessions -> {
+                _state.update { it.copy(sessionFilterIndex = 0, sessionQuery = "") }
+                navigate(AppRoute.Sessions, parents = emptyList())
+                loadDesktopSessions()
+            }
+            MainTab.Programming -> {
+                navigate(AppRoute.Programming, parents = emptyList())
+                _state.update { it.selectProject(container.preferences.workspaceProjectId.value) }
+            }
+            MainTab.Assistant -> openPhoneChat(assistant = true)
         }
+    }
+
+    private suspend fun createPhoneSession(
+        assistantOwnerId: Long? = null,
+        newAssistantTitle: String? = null,
+        projectId: String? = null,
+    ): org.agent567.android.domain.session.ChatSession {
+        val model = currentModel()
+        return container.sessionStore.createSession(
+            title = newAssistantTitle ?: if (assistantOwnerId == null) SessionStore.DEFAULT_TITLE else Str.tabAssistant,
+            modelId = model?.id,
+            modelName = model?.name,
+            workspaceProjectId = projectId,
+            assistantOwnerId = assistantOwnerId,
+            createAdditionalAssistant = newAssistantTitle != null,
+        )
+    }
+
+    private var creatingAssistant: Job? = null
+
+    private fun openPhoneChat(
+        assistant: Boolean,
+        newAssistantTitle: String? = null,
+        projectId: String? = null,
+    ) {
+        if (!_state.value.mainAccessGranted) return
+        val source = _state.value.route
+        val owner = container.preferences.authUserId
+        val revision = authRevision
+        if (assistant && newAssistantTitle == null) {
+            container.sessionStore.selectedAssistant(owner)?.let {
+                openChat(it.id)
+                return
+            }
+        }
+        fun sameAccount() = revision == authRevision && owner == container.preferences.authUserId
+        fun stillCurrent() = _state.value.route === source && sameAccount()
+        val job = viewModelScope.launch {
+            if (!sameAccount()) return@launch
+            val session = try {
+                createPhoneSession(if (assistant) owner else null, newAssistantTitle, projectId)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                if (stillCurrent()) _state.update { it.copy(phoneChatOpenFailed = true) }
+                return@launch
+            }
+            if (!stillCurrent()) {
+                if (!assistant) deleteEmptyDraftSessionOnExit(session.id)
+                return@launch
+            }
+            if (!assistant) newPhoneDraft = NewPhoneDraft(session.id, container.preferences.lastSessionId)
+            openChat(session.id, title = session.title)
+            if (source is AppRoute.Chat) source.sessionId?.let(::deleteEmptyDraftSessionOnExit)
+        }
+        if (newAssistantTitle != null) creatingAssistant = job
+    }
+
+    private fun currentAssistantOwner(targetId: String? = null): Long? {
+        val state = _state.value
+        val route = state.route as? AppRoute.Chat ?: return null
+        if (!route.isAssistant || state.loggingOut) return null
+        val owner = container.preferences.authUserId
+        val sessions = container.sessionStore.sessions.value
+        fun owns(id: String?) = sessions.any { it.id == id && it.assistantOwnerId == owner }
+        return owner.takeIf { owns(route.sessionId) && (targetId == null || owns(targetId)) }
+    }
+
+    fun createAssistant(title: String) {
+        if (currentAssistantOwner() == null || title.isBlank() || creatingAssistant?.isActive == true) return
+        openPhoneChat(assistant = true, newAssistantTitle = title.trim())
+    }
+
+    fun switchAssistant(sessionId: String) {
+        if (sessionId == _state.value.currentSessionId || currentAssistantOwner(sessionId) == null) return
+        openChat(sessionId)
+    }
+
+    fun renameAssistant(sessionId: String, title: String) {
+        val owner = currentAssistantOwner(sessionId) ?: return
+        val name = title.trim()
+        if (name.isEmpty()) return
+        val revision = authRevision
+        viewModelScope.launch {
+            if (revision != authRevision || owner != container.preferences.authUserId) return@launch
+            try {
+                container.sessionStore.renameAssistant(owner, sessionId, name)
+                if (revision != authRevision || owner != container.preferences.authUserId) return@launch
+                _state.update { state ->
+                    fun renamed(route: AppRoute) =
+                        if (route is AppRoute.Chat && route.isAssistant && route.sessionId == sessionId) route.copy(title = name) else route
+                    state.copy(route = renamed(state.route), backStack = state.backStack.map(::renamed))
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                if (revision == authRevision && currentAssistantOwner() == owner) {
+                    _state.update { it.copy(chatError = UiError("重命名失败", "请检查手机存储空间后重试。", UiErrorAction.None)) }
+                }
+            }
+        }
+    }
+
+    fun dismissPhoneChatError() = _state.update { it.copy(phoneChatOpenFailed = false) }
+
+    fun startNewPhoneChat() {
+        val chat = _state.value.route as? AppRoute.Chat ?: return
+        if (chat.surface != ChatSurface.Cloud || chat.sessionId == null) return
+        openPhoneChat(assistant = false)
+    }
+
+    fun openProfile() {
+        refreshGroupCatalog()
+        navigate(AppRoute.Me)
+    }
+
+    fun openSessionHistory() = selectMainTab(MainTab.Sessions)
+
+    fun openNewPhoneDraft() {
+        if (_state.value.route != AppRoute.NewChat || cachedDraftOwner != composerOwner()) openChat(null, isEntry = true)
+    }
+
+    fun startFromSessionList() {
+        if (_state.value.sessionFilterIndex == 1) openNewConversation(channelIndex = 0)
+        else openNewPhoneDraft()
+    }
+
+    fun openSessionItem(item: SessionListItem) {
+        if (item.remoteSessionId != null && container.sessionStore.sessions.value.none { it.id == item.id }) {
+            openDesktopSession(item.remoteSessionId, item.title, item.remoteDeviceId)
+        } else {
+            openChat(item.id, if (item.isCloud) ChatSurface.Cloud else ChatSurface.Desktop, item.title, item.remoteDeviceId)
+        }
+    }
+
+    fun openRemoteDevices() {
+        if (_state.value.route != AppRoute.RemoteDevices) clearRemoteError()
+        navigate(AppRoute.RemoteDevices)
     }
 
     fun setToolboxQuery(query: String) {
         _state.update { it.copy(toolboxQuery = query) }
     }
 
-    fun refreshToolbox(deviceId: String? = null) {
-        val devices = container.remoteConversationGateway.devices.value
-        val device = devices.firstOrNull { it.id == deviceId && it.status == DeviceStatus.Online }
-            ?: if (deviceId == null) devices.firstOrNull { it.status == DeviceStatus.Online } else null
-        if (device == null) {
-            _state.update { it.copy(toolboxAbilities = emptyList(), toolboxLoading = false, toolboxError = "请先连接一台电脑") }
-            return
-        }
-        if (_state.value.toolboxLoading) return
-        _state.update { it.copy(toolboxLoading = true, toolboxError = null) }
-        viewModelScope.launch {
-            try {
-                val abilities = container.remoteConversationGateway.readDesktopToolbox(device.id)
-                    ?: throw RemoteConversationException("电脑连接已断开，请重新连接后刷新")
-                _state.update { it.copy(toolboxAbilities = abilities, toolboxLoading = false, toolboxError = null) }
-            } catch (error: Throwable) {
-                if (error is CancellationException) throw error
-                _state.update { it.copy(toolboxLoading = false, toolboxError = ErrorMapper.from(error).message) }
-            }
-        }
+    fun refreshToolbox(deviceId: String) = loadToolbox(deviceId, install = null)
+
+    fun installToolboxAbility(deviceId: String, ability: RemoteToolboxAbility) {
+        if (!ability.installable || ability.installed || ability.type !in setOf("skill", "plugin")) return
+        val current = _state.value
+        if (current.toolboxDeviceId != deviceId || ability !in current.toolboxAbilities) return
+        loadToolbox(deviceId, install = ability)
     }
 
-    fun installToolboxAbility(ability: RemoteToolboxAbility) {
-        if (!ability.installable || ability.installed || ability.type !in setOf("skill", "plugin")) return
-        val targetDeviceId = (_state.value.route as? AppRoute.DeviceCapabilities)?.deviceId
-        val devices = container.remoteConversationGateway.devices.value
-        val device = devices.firstOrNull { it.id == targetDeviceId && it.status == DeviceStatus.Online }
-            ?: (if (targetDeviceId == null) devices.firstOrNull { it.status == DeviceStatus.Online } else null)
-            ?: run {
-                _state.update { it.copy(toolboxError = "请先连接一台电脑") }
-                return
-            }
-        viewModelScope.launch {
-            _state.update { it.copy(toolboxLoading = true, toolboxError = null) }
+    private var toolboxJob: Job? = null
+
+    private fun loadToolbox(deviceId: String, install: RemoteToolboxAbility?) {
+        val current = _state.value
+        if (current.route != AppRoute.DeviceCapabilities(deviceId)) return
+        val sameDevice = current.toolboxDeviceId == deviceId
+        if (sameDevice && current.toolboxLoading && toolboxJob?.isActive == true) return
+        val gateway = container.remoteConversationGateway
+        val online = gateway.devices.value.any { it.id == deviceId && it.status == DeviceStatus.Online }
+        _state.update { it.copy(
+            toolboxDeviceId = deviceId,
+            toolboxAbilities = if (sameDevice && online) it.toolboxAbilities else emptyList(),
+            toolboxQuery = if (sameDevice) it.toolboxQuery else "",
+            toolboxLoading = online,
+            toolboxError = null,
+        ) }
+        toolboxJob?.cancel()
+        if (!online) return
+        toolboxJob = viewModelScope.launch {
             try {
-                container.remoteConversationGateway.installDesktopToolboxAbility(device.id, ability.type, ability.slug)
-                    ?: throw RemoteConversationException("电脑连接已断开，请重新连接后重试")
-                val abilities = container.remoteConversationGateway.readDesktopToolbox(device.id).orEmpty()
-                _state.update { it.copy(toolboxAbilities = abilities, toolboxLoading = false, toolboxError = null) }
+                if (install != null && gateway.installDesktopToolboxAbility(deviceId, install.type, install.slug) != true) {
+                    throw RemoteConversationException("未收到安装确认，请刷新目录核对安装结果")
+                }
+                currentCoroutineContext().ensureActive()
+                val abilities = gateway.readDesktopToolbox(deviceId)
+                    ?: throw RemoteConversationException("暂时无法读取能力目录，请刷新重试")
+                currentCoroutineContext().ensureActive()
+                _state.update { it.copy(toolboxAbilities = abilities, toolboxLoading = false) }
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
+                currentCoroutineContext().ensureActive()
                 _state.update { it.copy(toolboxLoading = false, toolboxError = ErrorMapper.from(error).message) }
             }
         }
     }
 
     fun openDeviceDetail(deviceId: String) {
-        val capabilities = _state.value.route as? AppRoute.DeviceCapabilities
-        navigate(AppRoute.DeviceDetail(deviceId, capabilities?.takeIf { it.deviceId == deviceId }?.fromChat))
+        navigate(AppRoute.DeviceDetail(deviceId))
     }
 
     fun viewChatComputer() {
         val chat = _state.value.route as? AppRoute.Chat ?: return
         if (chat.surface != ChatSurface.Desktop) return
         val deviceId = chat.deviceId ?: container.sessionStore.sessions.value.firstOrNull { it.id == chat.sessionId }?.remoteDeviceId ?: return
-        navigate(AppRoute.DeviceDetail(deviceId, fromChat = chat))
+        navigate(AppRoute.DeviceDetail(deviceId))
     }
 
     fun openDeviceCapabilities(deviceId: String) {
-        val detail = _state.value.route as? AppRoute.DeviceDetail
-        navigate(AppRoute.DeviceCapabilities(deviceId, detail?.takeIf { it.deviceId == deviceId }?.fromChat))
+        navigate(AppRoute.DeviceCapabilities(deviceId))
     }
 
     fun openNewConversation(channelIndex: Int = 1) {
@@ -1115,35 +2163,41 @@ class AppViewModel(
     }
 
     fun handlePairingInvite(target: String) {
+        if (!_state.value.mainAccessGranted) return
         val invite = parsePairingInvite(target)
         if (invite == null) {
+            openRemoteDevices()
             _state.update {
-                it.copy(route = AppRoute.Welcome, remoteError = UiError(Str.invalidPairingInvite, Str.invalidPairingInviteHint))
+                it.copy(remoteIssue = RemoteConnectionIssue(UiError(Str.invalidPairingInvite, Str.invalidPairingInviteHint)))
             }
             return
         }
+        if (_state.value.route == AppRoute.NewChat) openRemoteDevices()
         connectDesktop(target, invite)
     }
 
     fun connectDesktop(target: String) {
+        if (!_state.value.mainAccessGranted) return
         val value = target.trim()
         if (value.startsWith("agent567://") || value.startsWith("vetta://")) handlePairingInvite(value)
         else connectDesktop(value, invite = null)
     }
 
     private fun connectDesktop(target: String, invite: PairingInvite?) {
-        val previousRestore = pairingRestoreJob
-        if (_state.value.remoteConnecting && previousRestore == null) return
-        pairingRestoreJob = null
+        if (pairingConnectJob != null || invite != null && !checkPairingRecords()) return
+        val previousRestore = invite?.let { restoringDesktops.remove(it.pairingId) }
         previousRestore?.cancel()
+        val gateway = container.remoteConversationGateway
+        val initialIds = gateway.devices.value.map { it.id }.toSet()
         val routeBeforeConnect = _state.value.route
-        _state.update { it.copy(remoteConnecting = true, remoteError = null) }
+        _state.update { it.copy(remoteConnecting = true, remoteIssue = null) }
         val connect = viewModelScope.launch(start = CoroutineStart.LAZY) {
             try {
                 previousRestore?.join()
-                val connected = if (invite == null) container.remoteConversationGateway.connect(target) else {
-                    val saved = container.preferences.pairedDesktop?.takeIf { it.invite.pairingId == invite.pairingId }
-                    val pending = container.preferences.pendingDesktopPairing?.takeIf { it.invite.pairingId == invite.pairingId }
+                var pairedId: String? = null
+                val connected = if (invite == null) gateway.connect(target) else {
+                    val saved = savedDesktops.firstOrNull { it.invite.pairingId == invite.pairingId }
+                    val pending = container.preferences.pendingDesktopPairings.firstOrNull { it.invite.pairingId == invite.pairingId }
                     val existing = saved ?: pending
                     val updated = existing?.refreshAddresses(invite)
                     if (existing != null && updated == null) throw RemotePairingIdentityChanged()
@@ -1153,27 +2207,23 @@ class AppViewModel(
                     }
                     val credentials = updated ?: PairedDesktopCredentials.enroll(invite).also {
                         // The relay can bind this secret before the first hello acknowledgement arrives.
-                        container.preferences.pendingDesktopPairing = it
+                        container.preferences.addPendingPairing(it)
                     }
+                    pairedId = credentials.mobileDeviceId
                     connectPairedDesktop(credentials, resumeFirst = updated != null)
                 }
                 if (!connected) {
-                    showRemoteConnectError(Str.remoteConnectFailedHint)
+                    showPairingFailure(invite)
                     return@launch
                 }
-                container.preferences.welcomed = true
-                _state.update { it.copy(mainAccessGranted = true) }
-                val device = container.remoteConversationGateway.devices.value.firstOrNull()
-                when {
-                    routeBeforeConnect is AppRoute.Chat -> Unit
-                    (routeBeforeConnect is AppRoute.Welcome ||
-                        routeBeforeConnect is AppRoute.Main && routeBeforeConnect.tab == MainTab.Discover) && device != null ->
-                        openDeviceDetail(device.id)
-                    routeBeforeConnect is AppRoute.Welcome -> navigate(AppRoute.Main(MainTab.Discover))
-                }
+                if (_state.value.route != routeBeforeConnect) return@launch
+                val deviceId = pairedId?.let(gateway::deviceIdForPairing)
+                val device = if (deviceId != null) gateway.devices.value.firstOrNull { it.id == deviceId }
+                    else gateway.devices.value.singleOrNull { it.id !in initialIds } ?: gateway.devices.value.singleOrNull()
+                if (routeBeforeConnect == AppRoute.RemoteDevices && device != null) openDeviceDetail(device.id)
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
-                showRemoteConnectError(if (error is RemotePairingIdentityChanged) Str.remotePairingChangedHint else Str.remoteConnectFailedHint)
+                if (error is RemotePairingIdentityChanged) showPairingIdentityWarning() else showPairingFailure(invite)
                 org.agent567.android.domain.remote.connection.PlatformRemoteLogger.warn(
                     "remote pairing connection failed",
                     mapOf("errorType" to error::class.simpleName, "error" to safeRemoteConnectionError(error)),
@@ -1181,108 +2231,215 @@ class AppViewModel(
             } finally {
                 if (pairingConnectJob === currentCoroutineContext()[Job]) {
                     pairingConnectJob = null
-                    _state.update { it.copy(remoteConnecting = false) }
+                    connectingPairingId = null
+                    publishDesktopList()
                 }
             }
         }
+        connectingPairingId = invite?.pairingId
         pairingConnectJob = connect
         connect.start()
     }
 
-    private fun showRemoteConnectError(message: String) {
-        _state.update { it.copy(remoteError = UiError(Str.remoteConnectFailed, message)) }
+    private fun showPairingFailure(invite: PairingInvite?) {
+        val saved = invite?.let { target -> savedDesktops.firstOrNull { it.invite.pairingId == target.pairingId } }
+        val message = saved?.deviceName?.let { "$it · ${Str.remoteConnectFailedHint}" } ?: Str.remoteConnectFailedHint
+        showRemoteConnectError(message, saved?.deviceId, invite?.pairingId)
     }
 
-    private suspend fun connectPairedDesktop(credentials: PairedDesktopCredentials, resumeFirst: Boolean): Boolean {
+    private fun showPairingIdentityWarning() {
+        val warning = UiError(Str.remoteIdentityReview, Str.remotePairingChangedHint)
+        _state.update { it.copy(remoteIssue = RemoteConnectionIssue(warning)) }
+    }
+
+    private fun showRemoteConnectError(message: String, deviceId: String? = null, pairingId: String? = null) {
+        val issue = RemoteConnectionIssue(UiError(Str.remoteConnectFailed, message), deviceId, pairingId)
+        _state.update { state ->
+            if (deviceId != null && state.devices.any { it.id == deviceId && it.status == DeviceStatus.Online }) state
+            else state.copy(remoteIssue = issue)
+        }
+    }
+
+    private fun publishDesktopList(live: List<DesktopDevice> = container.remoteConversationGateway.devices.value) {
+        if (!_state.value.mainAccessGranted) return
+        val knownIds = live.mapTo(mutableSetOf()) { it.id }
+        val remembered = savedDesktops.mapNotNull { record ->
+            val id = record.deviceId ?: return@mapNotNull null
+            if (!knownIds.add(id)) return@mapNotNull null
+            val restoring = record.invite.pairingId in restoringDesktops
+            DesktopDevice(
+                id = id, name = record.deviceName ?: id, osLabel = record.osLabel ?: Str.desktopDevice,
+                host = "", status = if (restoring) DeviceStatus.Connecting else DeviceStatus.Offline,
+                channel = org.agent567.android.domain.device.ConnectChannel.Remote,
+            )
+        }
+        val connecting = pairingConnectJob != null || restoringDesktops.isNotEmpty()
+        val devices = live + remembered
+        val online = devices.filter { it.status == DeviceStatus.Online }.mapTo(mutableSetOf()) { it.id }
+        val waiting = connecting || devices.any { it.status == DeviceStatus.Connecting }
+        // Publish the device and its catalog together, including explicit disconnects.
+        (catalogJobs.keys - online).forEach { catalogJobs.remove(it)?.cancel() }
+        catalogErrors.keys.retainAll(online)
+        partialCatalogs.retainAll(online)
+        val toolboxOffline = _state.value.toolboxDeviceId?.let { it !in online } == true
+        if (toolboxOffline) toolboxJob?.cancel()
+        _state.update { state ->
+            val showCatalog = state.route == AppRoute.Sessions || state.route == AppRoute.TaskCenter
+            val awaitingCatalog = online.isEmpty() && (showCatalog || state.desktopSessionsLoading)
+            val issue = state.remoteIssue
+            val recovered = issue?.deviceId in online || issue?.pairingId != null && savedDesktops.any {
+                it.invite.pairingId == issue.pairingId && it.deviceId in online
+            }
+            state.copy(
+                devices = devices,
+                remoteConnecting = connecting,
+                remoteIssue = issue.takeUnless { recovered },
+                desktopIdentityWarnings = state.desktopIdentityWarnings.intersect(knownIds) - online,
+                toolboxAbilities = if (toolboxOffline) emptyList() else state.toolboxAbilities,
+                toolboxLoading = !toolboxOffline && state.toolboxLoading,
+                toolboxError = if (toolboxOffline) null else state.toolboxError,
+                remoteDesktopSessions = state.remoteDesktopSessions.filter { it.deviceId in online },
+                desktopSessionsLoading = if (awaitingCatalog) waiting else catalogJobs.isNotEmpty(),
+                desktopSessionsError = when {
+                    awaitingCatalog -> Str.desktopSessionConnectFirst.takeUnless { waiting || state.route == AppRoute.TaskCenter }
+                    state.desktopSessionsError == Str.resultInboxFailed -> state.desktopSessionsError
+                    else -> catalogErrors.values.firstOrNull()
+                },
+                desktopSessionsWarning = catalogWarning,
+            )
+        }
+    }
+
+    private suspend fun connectPairedDesktop(
+        credentials: PairedDesktopCredentials,
+        resumeFirst: Boolean,
+        resumeOnly: Boolean = false,
+    ): Boolean {
         var authenticated = credentials
-        return container.remoteConversationGateway.connectPaired(credentials.targets(), credentials.mobileDeviceId, resumeFirst) { route ->
+        val gateway = container.remoteConversationGateway
+        val targets = if (resumeOnly) credentials.targets().map { it.copy(bootstrap = null) } else credentials.targets()
+        return gateway.connectPaired(targets, credentials.mobileDeviceId, resumeFirst) { route ->
             withContext(Dispatchers.Main.immediate) {
                 val preferences = container.preferences
-                val pairing = preferences.pairedDesktop
-                val pending = preferences.pendingDesktopPairing
-                val isPending = pending?.mobileDeviceId == credentials.mobileDeviceId
-                if (!isPending && pairing?.mobileDeviceId != credentials.mobileDeviceId) return@withContext
-                authenticated = authenticated.authenticated(route)
-                preferences.pairedDesktop = authenticated
-                if (isPending) preferences.pendingDesktopPairing = null
+                val pending = preferences.pendingDesktopPairings.any { it.mobileDeviceId == credentials.mobileDeviceId }
+                if (!pending && savedDesktops.none { it.mobileDeviceId == credentials.mobileDeviceId }) return@withContext
+                val id = gateway.deviceIdForPairing(credentials.mobileDeviceId)
+                authenticated = authenticated.authenticated(route, gateway.devices.value.firstOrNull { it.id == id })
+                preferences.rememberDesktop(authenticated)
+                savedDesktops = preferences.pairedDesktops
+                if (pending) preferences.clearPendingPairing(credentials.mobileDeviceId)
+                publishDesktopList()
             }
         }
     }
 
+    private fun checkPairingRecords(): Boolean {
+        if (container.preferences.pairingRecordsReadable()) return true
+        val issue = UiError("无法读取配对记录", "本机配对记录已保留，请解锁手机后重试。")
+        _state.update { it.copy(remoteIssue = RemoteConnectionIssue(issue)) }
+        return false
+    }
+
     fun disconnectDesktop(deviceId: String) {
-        val restoring = pairingRestoreJob
-        val connecting = pairingConnectJob
-        pairingRestoreJob = null
-        pairingConnectJob = null
+        if (!checkPairingRecords()) return
+        val record = savedDesktops.firstOrNull { it.deviceId == deviceId }
+        val restoring = record?.let { restoringDesktops.remove(it.invite.pairingId) }
         restoring?.cancel()
-        connecting?.cancel()
-        container.preferences.pendingDesktopPairing = null
-        container.preferences.pairedDesktop = null
-        _state.update { it.copy(remoteConnecting = false) }
+        container.preferences.forgetDesktop(deviceId)
+        savedDesktops = container.preferences.pairedDesktops
         viewModelScope.launch {
             restoring?.join()
-            connecting?.join()
-            runCatching { container.remoteConversationGateway.disconnect(deviceId) }
+            container.remoteConversationGateway.disconnect(deviceId)
+            publishDesktopList()
             resultInboxCoordinator.removeDevice(deviceId)
-            navigateBackFromSecondary()
+            if (_state.value.route == AppRoute.DeviceDetail(deviceId)) navigateBackFromSecondary()
+        }
+    }
+
+    fun reconnectDesktop(deviceId: String) {
+        if (!_state.value.mainAccessGranted) return
+        val record = savedDesktops.firstOrNull { it.deviceId == deviceId } ?: return
+        restoreDesktop(record)
+        if (_state.value.route == AppRoute.DeviceDetail(deviceId)) navigateBackFromSecondary()
+    }
+
+    internal fun recoverConnections() {
+        val state = _state.value
+        if (!state.mainAccessGranted || container.networkAvailability.value == NetworkAvailability.Unavailable) return
+        val gateway = container.remoteConversationGateway
+        if (!gateway.retryConnection()) restorePairedDesktopConnection()
+        val route = state.route as? AppRoute.Chat ?: return
+        val sid = route.sessionId ?: return
+        if (route.surface != ChatSurface.Desktop || state.currentSessionId != sid || isSessionBusy(sid)) return
+        val pending = container.sessionStore.sessions.value.firstOrNull { it.id == sid }?.pendingRemoteTurn ?: return
+        if (gateway.devices.value.any { it.id == pending.deviceId && it.status == DeviceStatus.Online }) {
+            resumePendingRemoteTurn(sid)
         }
     }
 
     private fun restorePairedDesktopConnection() {
-        if (_state.value.remoteConnecting || container.remoteConversationGateway.devices.value.any {
-                it.status == org.agent567.android.domain.device.DeviceStatus.Online
-            }
-        ) return
-        val credentials = container.preferences.pairedDesktop ?: container.preferences.pendingDesktopPairing ?: return
-        _state.update { it.copy(remoteConnecting = true, remoteError = null) }
+        if (!checkPairingRecords()) return
+        val live = container.remoteConversationGateway.devices.value
+        // A lost first acknowledgement can leave another computer pending. Resume only on
+        // startup, keeping any new enrollment request for an explicit scan.
+        val records = (savedDesktops + container.preferences.pendingDesktopPairings).distinctBy { it.invite.pairingId }
+        for (record in records) {
+            if (live.any { it.id == record.deviceId && it.status != DeviceStatus.Offline }) continue
+            if (record.deviceId == null && live.isNotEmpty() && container.remoteConversationGateway.deviceIdForPairing(record.mobileDeviceId) != null) continue
+            restoreDesktop(record, automatic = true)
+        }
+    }
+
+    private fun restoreDesktop(credentials: PairedDesktopCredentials, automatic: Boolean = false) {
+        val pairingId = credentials.invite.pairingId
+        if (pairingId == connectingPairingId || pairingId in restoringDesktops) return
+        if (!automatic) clearRemoteError()
+        val pending = savedDesktops.none { it.mobileDeviceId == credentials.mobileDeviceId }
         val restore = viewModelScope.launch(start = CoroutineStart.LAZY) {
             try {
-                var connected = false
-                for (attempt in 0..2) {
+                for (attempt in 0..(if (pending) 0 else 2)) {
                     if (attempt > 0) delay(attempt * 2_000L)
-                    connected = try {
-                        connectPairedDesktop(credentials, resumeFirst = true)
+                    val connected = try {
+                        connectPairedDesktop(credentials, resumeFirst = true, resumeOnly = pending)
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (_: RemotePairingIdentityChanged) {
-                        _state.update { it.copy(remoteError = UiError(Str.remoteConnectFailed, Str.remotePairingChangedHint, UiErrorAction.None)) }
-                        break
-                    } catch (_: Throwable) {
+                        // A background resume may belong to a different computer or an unfinished enrollment.
+                        // Keep its warning on the saved device. Explicit scans still verify trust immediately.
+                        val id = credentials.deviceId
+                        if (id != null) {
+                            _state.update { state ->
+                                if (state.devices.any { it.id == id && it.status == DeviceStatus.Online }) state
+                                else state.copy(desktopIdentityWarnings = state.desktopIdentityWarnings + id)
+                            }
+                        } else if (!automatic) showPairingIdentityWarning()
+                        return@launch
+                    } catch (_: Exception) {
                         false
                     }
-                    if (connected) break
-                }
-                if (!connected && _state.value.remoteError == null) {
-                    _state.update { it.copy(remoteError = UiError(Str.remoteConnectFailed, Str.remoteConnectFailedHint, UiErrorAction.None)) }
-                }
-                if (connected) {
-                    _state.update { state ->
-                        val route = when (state.route) {
-                            AppRoute.Boot, AppRoute.Welcome -> AppRoute.Main(MainTab.Home)
-                            else -> state.route
-                        }
-                        state.copy(
-                            mainAccessGranted = true,
-                            route = route,
-                            mainTab = (route as? AppRoute.Main)?.tab ?: state.mainTab,
-                        )
-                    }
-                    val restoredRoute = _state.value.route as? AppRoute.Chat
-                    if (restoredRoute?.surface == ChatSurface.Desktop && restoredRoute.sessionId != null) {
-                        val session = container.sessionStore.getSession(restoredRoute.sessionId)
+                    if (!connected) continue
+                    if (!_state.value.mainAccessGranted) return@launch
+                    val chat = _state.value.route as? AppRoute.Chat
+                    val owner = container.remoteConversationGateway.deviceIdForPairing(credentials.mobileDeviceId)
+                    if (chat?.surface == ChatSurface.Desktop && chat.sessionId != null && chat.deviceId == owner) {
+                        val session = container.sessionStore.getSession(chat.sessionId)
                         if (session?.remoteSessionId != null && session.pendingRemoteTurn == null && !isSessionBusy(session.id)) {
                             loadDesktopSessionDetail(session.id, session.remoteSessionId)
                         }
                     }
+                    return@launch
                 }
+                if (pending || automatic) return@launch
+                showRemoteConnectError(credentials.deviceName?.let { "$it · ${Str.remoteConnectFailedHint}" } ?: Str.remoteConnectFailedHint, credentials.deviceId)
             } finally {
-                if (pairingRestoreJob === currentCoroutineContext()[Job]) {
-                    pairingRestoreJob = null
-                    _state.update { it.copy(remoteConnecting = false) }
+                if (restoringDesktops[pairingId] === currentCoroutineContext()[Job]) {
+                    restoringDesktops.remove(pairingId)
+                    publishDesktopList()
                 }
             }
         }
-        pairingRestoreJob = restore
+        restoringDesktops[pairingId] = restore
+        publishDesktopList()
         restore.start()
     }
 
@@ -1296,8 +2453,8 @@ class AppViewModel(
     }
 
     fun openDesktopSessions() {
-        _state.update { it.copy(mainTab = MainTab.Sessions, sessionFilterIndex = 1) }
-        navigate(AppRoute.Main(MainTab.Sessions))
+        _state.update { it.copy(sessionFilterIndex = 1) }
+        navigate(AppRoute.Sessions)
         loadDesktopSessions()
     }
 
@@ -1335,31 +2492,54 @@ class AppViewModel(
             return
         }
         val device = resolveDraftHandoffDevice(current.devices, handoff.targetDeviceId)
-        _state.update { it.copy(draftHandoff = handoff.copy(previewOpen = true, targetDeviceId = device?.id, error = null)) }
+        _state.update { it.copy(draftHandoff = handoff.copy(previewOpen = true, targetDeviceId = handoff.targetDeviceId ?: device?.id, error = null)) }
         refreshDraftHandoffTarget()
     }
 
-    private fun resolveDraftHandoffDevice(devices: List<DesktopDevice>, preferred: String?): DesktopDevice? =
-        devices.filter { it.status == DeviceStatus.Online }.firstOrNull { it.id == preferred }
-            ?: devices.firstOrNull { it.status == DeviceStatus.Online }
+    fun setDraftHandoffDevice(deviceId: String) {
+        val state = _state.value
+        val current = state.draftHandoff
+        if (current.sending || !current.previewOpen || deviceId == current.targetDeviceId) return
+        if (state.devices.none { it.id == deviceId && it.status == DeviceStatus.Online }) return
+        _state.update { it.copy(draftHandoff = current.copy(
+            targetDeviceId = deviceId, targetSessionId = null, desktopSupported = null,
+            availableSessions = emptyList(), pendingIdempotencyKey = null, pendingSignature = null, error = null,
+        )) }
+        refreshDraftHandoffTarget()
+    }
 
     fun refreshDraftHandoffTarget() {
-        val device = resolveDraftHandoffDevice(_state.value.devices, _state.value.draftHandoff.targetDeviceId)
-        if (device == null) {
-            _state.update { it.copy(draftHandoff = it.draftHandoff.copy(desktopSupported = false, error = Str.draftHandoffDesktopOffline)) }
+        val handoff = _state.value.draftHandoff
+        if (!handoff.previewOpen || handoff.sending) return
+        handoffTargetJob?.cancel()
+        val device = resolveDraftHandoffDevice(_state.value.devices, handoff.targetDeviceId)
+        if (device?.status != DeviceStatus.Online) {
+            _state.update { it.copy(draftHandoff = handoff.copy(desktopSupported = false,
+                sessionsLoading = false, availableSessions = emptyList(), error = Str.draftHandoffDesktopOffline)) }
             return
         }
-        val handoff = _state.value.draftHandoff
         _state.update { it.copy(draftHandoff = handoff.copy(targetDeviceId = device.id, sessionsLoading = true, error = null)) }
-        viewModelScope.launch {
+        handoffTargetJob = viewModelScope.launch {
             try {
                 val supported = container.remoteConversationGateway.supportsDesktopDraftAppend(device.id)
                 val sessions = if (handoff.targetType == RemoteDraftTargetType.Existing && supported == true)
                     container.remoteConversationGateway.readDesktopSessionCatalog(device.id)?.sessions.orEmpty() else emptyList()
-                _state.update { state -> state.copy(draftHandoff = state.draftHandoff.copy(desktopSupported = supported, availableSessions = sessions, sessionsLoading = false)) }
+                currentCoroutineContext().ensureActive()
+                _state.update { state ->
+                    val target = state.draftHandoff
+                    if (target.targetDeviceId != device.id || target.sessionId != handoff.sessionId) state
+                    else state.copy(draftHandoff = target.copy(desktopSupported = supported,
+                        availableSessions = sessions, sessionsLoading = false,
+                        targetSessionId = target.targetSessionId?.takeIf { id -> sessions.any { it.id == id } }))
+                }
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
-                _state.update { state -> state.copy(draftHandoff = state.draftHandoff.copy(sessionsLoading = false, error = error.message ?: Str.draftHandoffSendFailed)) }
+                currentCoroutineContext().ensureActive()
+                _state.update { state ->
+                    if (state.draftHandoff.targetDeviceId != device.id) state
+                    else state.copy(draftHandoff = state.draftHandoff.copy(desktopSupported = false,
+                        sessionsLoading = false, error = error.message ?: Str.draftHandoffSendFailed))
+                }
             }
         }
     }
@@ -1372,7 +2552,9 @@ class AppViewModel(
     fun setDraftHandoffTargetSession(sessionId: String) = _state.update { it.copy(draftHandoff = it.draftHandoff.copy(targetSessionId = sessionId, error = null, pendingSignature = null, pendingIdempotencyKey = null)) }
 
     fun reconnectForDraftHandoff() {
-        if (!container.remoteConversationGateway.retryConnection()) restorePairedDesktopConnection()
+        val preferred = _state.value.draftHandoff.targetDeviceId
+        if (preferred == null) restorePairedDesktopConnection()
+        else savedDesktops.firstOrNull { it.deviceId == preferred }?.let(::restoreDesktop)
         refreshDraftHandoffTarget()
     }
 
@@ -1380,22 +2562,32 @@ class AppViewModel(
         val snapshot = _state.value
         val handoff = snapshot.draftHandoff
         val device = resolveDraftHandoffDevice(snapshot.devices, handoff.targetDeviceId)
-        if (device == null || handoff.desktopSupported != true) return
+        if (handoff.sending || handoff.sessionsLoading || handoff.desktopSupported != true || !handoff.previewOpen) return
+        if (device?.status != DeviceStatus.Online || device.id != handoff.targetDeviceId) return
+        if (handoff.targetType == RemoteDraftTargetType.Existing && handoff.availableSessions.none { it.id == handoff.targetSessionId }) return
         val text = formatDraftHandoffText(snapshot.messages, handoff.selectedMessageIds)
         val validation = validateDraftHandoffText(text)
         if (validation != null) { _state.update { it.copy(draftHandoff = handoff.copy(error = validation)) }; return }
-        val key = handoff.pendingIdempotencyKey ?: newDraftHandoffIdempotencyKey()
-        val signature = handoff.pendingSignature ?: DraftHandoffSignature(authRevision, container.preferences.authUserId.toString(), snapshot.currentSessionId.orEmpty(), device.id, handoff.targetType, handoff.targetSessionId, text)
+        if (snapshot.currentSessionId != handoff.sessionId) return
+        val signature = DraftHandoffSignature(authRevision, container.preferences.authUserId.toString(),
+            snapshot.currentSessionId.orEmpty(), device.id, handoff.targetType, handoff.targetSessionId, text)
+        val key = handoff.pendingIdempotencyKey?.takeIf { handoff.pendingSignature == signature } ?: newDraftHandoffIdempotencyKey()
         _state.update { it.copy(draftHandoff = handoff.copy(sending = true, pendingIdempotencyKey = key, pendingSignature = signature, error = null)) }
         viewModelScope.launch {
             try {
                 val result = container.remoteConversationGateway.appendDesktopDraft(device.id, key, handoff.targetType, handoff.targetSessionId, text)
                     ?: throw RemoteConversationException(Str.draftHandoffSendFailed)
                 if (!result.saved) throw RemoteConversationException(Str.draftHandoffUnconfirmed)
-                _state.update { it.copy(draftHandoff = DraftHandoffState(notice = Str.draftHandoffSent, noticeNonce = nowEpochMs())) }
+                _state.update {
+                    if (it.draftHandoff.pendingIdempotencyKey != key) it
+                    else it.copy(draftHandoff = DraftHandoffState(notice = Str.draftHandoffSent, noticeNonce = nowEpochMs()))
+                }
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
-                _state.update { it.copy(draftHandoff = it.draftHandoff.copy(sending = false, error = error.message ?: Str.draftHandoffSendFailed)) }
+                _state.update {
+                    if (it.draftHandoff.pendingIdempotencyKey != key) it
+                    else it.copy(draftHandoff = it.draftHandoff.copy(sending = false, error = error.message ?: Str.draftHandoffSendFailed))
+                }
             }
         }
     }
@@ -1408,12 +2600,12 @@ class AppViewModel(
     }
 
     fun openPhoneSessions() {
-        _state.update { it.copy(mainTab = MainTab.Sessions, sessionFilterIndex = 2) }
-        navigate(AppRoute.Main(MainTab.Sessions))
+        _state.update { it.copy(sessionFilterIndex = 2) }
+        navigate(AppRoute.Sessions)
     }
 
     fun openTaskCenter() {
-        _state.update { it.copy(route = AppRoute.TaskCenter) }
+        navigate(AppRoute.TaskCenter)
         refreshTaskCenter()
     }
 
@@ -1430,119 +2622,138 @@ class AppViewModel(
         }
     }
 
-    private fun loadDesktopSessions() {
-        if (desktopSessionsJob?.isActive == true) return
-        desktopSessionsJob = viewModelScope.launch {
-            val devices = container.remoteConversationGateway.devices.value
-            val device = devices.firstOrNull {
-                it.status == org.agent567.android.domain.device.DeviceStatus.Online
+    private fun loadDesktopSessions(onlyDeviceIds: Set<String>? = null) {
+        if (!_state.value.mainAccessGranted) return
+        val online = container.remoteConversationGateway.devices.value.filter { it.status == DeviceStatus.Online }
+        if (online.isEmpty()) {
+            _state.update { state ->
+                val connecting = state.remoteConnecting || state.devices.any { it.status == DeviceStatus.Connecting }
+                state.copy(
+                    desktopSessionsLoading = connecting,
+                    desktopSessionsError = Str.desktopSessionConnectFirst.takeUnless { connecting || state.route == AppRoute.TaskCenter },
+                    desktopSessionsWarning = null,
+                )
             }
-            if (device == null) {
-                _state.update {
-                    it.copy(
-                        // Pair restoration can complete after this screen first renders. Do not
-                        // report "connect first" during that window or leave a stale red error.
-                        desktopSessionsLoading = devices.any { item -> item.status == org.agent567.android.domain.device.DeviceStatus.Connecting } ||
-                            (devices.isEmpty() && container.preferences.remotePairingId != null),
-                        desktopSessionsError = if (devices.isEmpty() && container.preferences.remotePairingId == null) {
-                            Str.desktopSessionConnectFirst
-                        } else null,
-                        desktopSessionsWarning = null,
-                    )
-                }
-                return@launch
-            }
-            _state.update { it.copy(desktopSessionsLoading = true, desktopSessionsError = null, desktopSessionsWarning = null) }
-            try {
-                val catalog = container.remoteConversationGateway.readDesktopSessionCatalog(device.id)
-                    ?: throw RemoteConversationException("电脑暂时无法读取会话列表，请确认设备在线")
-                val summaries = catalog.sessions
-                val summaryIds = summaries.mapTo(mutableSetOf()) { it.id }
-                val emptyRemoteDrafts = container.sessionStore.sessions.value.filter { session ->
-                    session.origin == ConversationOrigin.Desktop &&
-                        session.remoteSessionCreatedOnMobile &&
-                        session.remoteDeviceId == device.id &&
-                        session.remoteSessionId != null &&
-                        session.remoteSessionId in summaryIds &&
-                        drafts[session.id].isNullOrBlank() &&
-                        !isSessionBusy(session.id) &&
-                        (_state.value.currentSessionId != session.id || (_state.value.pendingImages.isEmpty() && _state.value.pendingFiles.isEmpty())) &&
-                        (_state.value.route as? AppRoute.Chat)?.sessionId != session.id
-                }
-                val removedDrafts = emptyRemoteDrafts.chunked(4).flatMap { batch ->
-                    coroutineScope {
-                        batch.map { draft ->
-                            async {
-                                val remoteId = draft.remoteSessionId ?: return@async null
-                                if (container.sessionStore.getMessages(draft.id).isNotEmpty()) return@async null
-                                if (!isEmptyRemoteDraftStillDisposable(draft.id)) return@async null
-                                val deleted = try {
-                                    container.remoteConversationGateway.deleteEmptyDesktopSession(device.id, remoteId)
-                                } catch (error: CancellationException) {
-                                    throw error
-                                } catch (_: Throwable) {
-                                    false
-                                }
-                                if (deleted == true) draft to remoteId else null
-                            }
-                        }.awaitAll().filterNotNull()
+            return
+        }
+        for (device in online) {
+            if (onlyDeviceIds != null && device.id !in onlyDeviceIds) continue
+            if (device.id in catalogJobs) continue
+            catalogErrors.remove(device.id)
+            partialCatalogs.remove(device.id)
+            val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+                try {
+                    refreshDeviceCatalog(device)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Throwable) {
+                    if (isCurrentCatalogRequest(device.id)) {
+                        catalogErrors[device.id] = error.message ?: Str.desktopSessionLoadError
+                        _state.update { it.copy(desktopSessionsError = catalogErrors.values.first()) }
+                    }
+                } finally {
+                    if (catalogJobs[device.id] === currentCoroutineContext()[Job]) {
+                        catalogJobs.remove(device.id)
+                        _state.update { it.copy(desktopSessionsLoading = catalogJobs.isNotEmpty()) }
                     }
                 }
-                val removedRemoteDraftIds = removedDrafts.mapTo(mutableSetOf()) { it.second }
-                removedDrafts.forEach { (draft, _) ->
-                    if (isEmptyRemoteDraftStillDisposable(draft.id) && container.sessionStore.getMessages(draft.id).isEmpty()) {
-                        cancelInputPredictionsForSession(draft.id)
-                        draftWriter.forget(draft.id)
-                        container.sessionStore.deleteSession(draft.id)
-                        drafts.remove(draft.id)
-                        composerDrafts.remove(draft.id)
-                        if (container.preferences.lastSessionId == draft.id) {
-                            container.preferences.lastSessionId = null
+            }
+            catalogJobs[device.id] = job
+            _state.update { it.copy(
+                desktopSessionsLoading = true,
+                desktopSessionsError = catalogErrors.values.firstOrNull(),
+                desktopSessionsWarning = catalogWarning,
+            ) }
+            job.start()
+        }
+    }
+
+    private suspend fun isCurrentCatalogRequest(deviceId: String): Boolean {
+        val context = currentCoroutineContext()
+        context.ensureActive()
+        return catalogJobs[deviceId] === context[Job] &&
+            container.remoteConversationGateway.devices.value.any { it.id == deviceId && it.status == DeviceStatus.Online }
+    }
+
+    private suspend fun refreshDeviceCatalog(device: DesktopDevice) {
+        val catalog = container.remoteConversationGateway.readDesktopSessionCatalog(device.id)
+            ?: throw RemoteConversationException("电脑暂时无法读取会话列表，请确认设备在线")
+        if (!isCurrentCatalogRequest(device.id)) return
+        val summaries = catalog.sessions.sortedByDescending { it.updatedAtEpochMs }.distinctBy { it.id }
+        val summaryIds = summaries.mapTo(mutableSetOf()) { it.id }
+        val emptyRemoteDrafts = container.sessionStore.sessions.value.filter { session ->
+            session.origin == ConversationOrigin.Desktop &&
+                session.remoteSessionCreatedOnMobile &&
+                session.remoteDeviceId == device.id &&
+                session.remoteSessionId != null &&
+                session.remoteSessionId in summaryIds &&
+                drafts[session.id].isNullOrBlank() &&
+                !isSessionBusy(session.id) &&
+                (_state.value.currentSessionId != session.id || (_state.value.pendingImages.isEmpty() && _state.value.pendingFiles.isEmpty())) &&
+                (_state.value.route as? AppRoute.Chat)?.sessionId != session.id
+        }
+        val removedDrafts = emptyRemoteDrafts.chunked(4).flatMap { batch ->
+            coroutineScope {
+                batch.map { draft ->
+                    async {
+                        val remoteId = draft.remoteSessionId ?: return@async null
+                        if (container.sessionStore.getMessages(draft.id).isNotEmpty()) return@async null
+                        if (!isEmptyRemoteDraftStillDisposable(draft.id)) return@async null
+                        val deleted = try {
+                            container.remoteConversationGateway.deleteEmptyDesktopSession(device.id, remoteId)
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (_: Throwable) {
+                            false
                         }
-                    } else {
-                        // The remote draft was removed while the user reopened it.
-                        // Keep the local mirror and let the next send create a fresh remote session.
-                        container.sessionStore.getSession(draft.id)?.let { latest ->
-                            container.sessionStore.updateSession(latest.copy(remoteSessionId = null))
-                        }
+                        if (deleted == true) draft to remoteId else null
                     }
+                }.awaitAll().filterNotNull()
+            }
+        }
+        if (!isCurrentCatalogRequest(device.id)) return
+        val removedRemoteDraftIds = removedDrafts.mapTo(mutableSetOf()) { it.second }
+        removedDrafts.forEach { (draft, _) ->
+            if (isEmptyRemoteDraftStillDisposable(draft.id) && container.sessionStore.getMessages(draft.id).isEmpty()) {
+                cancelInputPredictionsForSession(draft.id)
+                draftWriter.forget(draft.id)
+                container.sessionStore.deleteSession(draft.id)
+                drafts.remove(draft.id)
+                composerDrafts.remove(draft.id)
+                if (container.preferences.lastSessionId == draft.id) {
+                    container.preferences.lastSessionId = null
                 }
-                val visibleSummaries = summaries.filterNot { it.id in removedRemoteDraftIds }
-                // Keep cached mirrors when the Desktop no longer lists a session.
-                // The list can be stale during reconnects or partial history reads;
-                // silently deleting the local copy would make that loss permanent.
-                visibleSummaries.forEach { summary ->
-                    val mirror = container.sessionStore.sessions.value.firstOrNull {
-                        it.origin == ConversationOrigin.Desktop &&
-                            it.remoteDeviceId == device.id &&
-                            it.remoteSessionId == summary.id
-                    }
-                    if (mirror != null && !mirror.titleManuallyEdited && mirror.title != summary.title) {
-                        container.sessionStore.updateSession(mirror.copy(title = summary.title))
-                    }
-                }
-                _state.update {
-                    it.copy(
-                        remoteDesktopSessions = visibleSummaries,
-                        desktopSessionsLoading = false,
-                        desktopSessionsError = null,
-                        desktopSessionsWarning = if (catalog.failedDirectoryCount > 0) {
-                            Str.desktopSessionPartialLoadWarning
-                        } else null,
-                    )
-                }
-            } catch (error: Throwable) {
-                val stillOnline = container.remoteConversationGateway.devices.value.any {
-                    it.id == device.id && it.status == org.agent567.android.domain.device.DeviceStatus.Online
-                }
-                _state.update {
-                    it.copy(
-                        desktopSessionsLoading = false,
-                        desktopSessionsWarning = null,
-                        desktopSessionsError = if (stillOnline) error.message ?: Str.desktopSessionLoadError else null,
-                    )
+            } else {
+                // The remote draft was removed while the user reopened it.
+                // Keep the local mirror and let the next send create a fresh remote session.
+                container.sessionStore.getSession(draft.id)?.let { latest ->
+                    container.sessionStore.updateSession(latest.copy(remoteSessionId = null))
                 }
             }
+        }
+        val visibleSummaries = summaries.filterNot { it.id in removedRemoteDraftIds }
+        // Keep cached mirrors when the Desktop no longer lists a session.
+        // The list can be stale during reconnects or partial history reads;
+        // silently deleting the local copy would make that loss permanent.
+        visibleSummaries.forEach { summary ->
+            val mirror = container.sessionStore.sessions.value.firstOrNull {
+                it.origin == ConversationOrigin.Desktop &&
+                    it.remoteDeviceId == device.id &&
+                    it.remoteSessionId == summary.id
+            }
+            if (mirror != null && !mirror.titleManuallyEdited && mirror.title != summary.title) {
+                if (!isCurrentCatalogRequest(device.id)) return
+                container.sessionStore.updateSession(mirror.copy(title = summary.title))
+            }
+        }
+        if (!isCurrentCatalogRequest(device.id)) return
+        val entries = visibleSummaries.map { DeviceSession(device.id, it) }
+        if (catalog.failedDirectoryCount > 0) partialCatalogs.add(device.id)
+        _state.update { state ->
+            state.copy(
+                remoteDesktopSessions = state.remoteDesktopSessions.filterNot { it.deviceId == device.id } + entries,
+                desktopSessionsWarning = catalogWarning,
+            )
         }
     }
 
@@ -1552,12 +2763,13 @@ class AppViewModel(
         openDesktopSession(remoteSessionId, active.title, deviceId)
     }
 
-    fun openDesktopSession(remoteSessionId: String, title: String, deviceId: String? = null) {
+    fun openDesktopSession(remoteSessionId: String, title: String, deviceId: String?) {
+        if (!_state.value.mainAccessGranted) return
         viewModelScope.launch {
             val device = container.remoteConversationGateway.devices.value.firstOrNull {
-                it.status == org.agent567.android.domain.device.DeviceStatus.Online && (deviceId == null || it.id == deviceId)
+                it.status == DeviceStatus.Online && it.id == deviceId
             } ?: run {
-                _state.update { it.copy(remoteError = ErrorMapper.from(RemoteConversationException("请先连接电脑"))) }
+                _state.update { it.copy(remoteIssue = RemoteConnectionIssue(UiError(Str.desktopUnavailable, Str.selectedDesktopUnavailable), deviceId)) }
                 return@launch
             }
             val existing = container.sessionStore.sessions.value.firstOrNull {
@@ -1580,7 +2792,22 @@ class AppViewModel(
         surface: ChatSurface = ChatSurface.Cloud,
         title: String = "",
         deviceId: String? = null,
+        isEntry: Boolean = false,
     ) {
+        if (!_state.value.mainAccessGranted) return
+        val destination = container.sessionStore.sessions.value.firstOrNull { it.id == sessionId }
+        val owner = container.preferences.authUserId
+        if (destination?.isVisibleTo(owner) == false) return
+        syncDraftOwner()
+        val isAssistant = destination?.assistantOwnerId != null
+        if (destination != null && isAssistant) {
+            try {
+                container.sessionStore.selectAssistant(owner, destination.id)
+            } catch (_: Exception) {
+                _state.update { it.copy(phoneChatOpenFailed = true) }
+                return
+            }
+        }
         contextReadJob?.cancel()
         workbenchReadJob?.cancel()
         projectCollaborationJob?.cancel()
@@ -1603,7 +2830,11 @@ class AppViewModel(
             )
         }
         val previousSessionId = _state.value.currentSessionId
-        if (previousSessionId != sessionId) persistCurrentDraft()
+        if (previousSessionId != sessionId) activeQueueIds.clear()
+        if (previousSessionId != sessionId && previousSessionId != null && composerDrafts.containsKey(previousSessionId)) {
+            val previous = container.sessionStore.sessions.value.firstOrNull { it.id == previousSessionId }
+            if (previous?.isVisibleTo(owner) == true) persistCurrentDraft()
+        }
         if (surface != ChatSurface.Desktop || sessionId == null) {
             desktopHistoryJob?.cancel()
             _state.update { it.copy(desktopHistoryLoading = false) }
@@ -1614,8 +2845,10 @@ class AppViewModel(
             AppRoute.Chat(
                 sessionId = sessionId,
                 surface = surface,
-                title = title,
+                title = if (destination?.assistantOwnerId != null) destination.title.ifBlank { Str.tabAssistant } else title,
                 deviceId = deviceId,
+                isAssistant = isAssistant,
+                isEntry = isEntry,
             ),
         )
         if (sessionId != null) {
@@ -1628,11 +2861,15 @@ class AppViewModel(
                     refreshDesktopSessionModels(sessionId)
                 }
             }
+        } else if (isEntry) {
+            restoreNewChat()
         } else {
             detachSessionMessages()
             _state.update {
                 it.copy(
                     currentSessionId = null,
+                    queuedInputs = emptyList(),
+                    workspaceProjectId = if (surface == ChatSurface.Cloud) null else it.workspaceProjectId,
                     messages = emptyList(),
                     chatError = null,
                     draft = "",
@@ -1827,10 +3064,10 @@ class AppViewModel(
             inferenceApiOverride = modelAtRead?.let { container.preferences.getModelInferenceApi(stateAtRead.active567Group, it.id)?.wireValue },
             automaticInferenceApi = org.agent567.android.core.chat.InferenceApi.DefaultChat.wireValue,
             modelName = modelAtRead?.name, automaticContextWindow = automaticAtRead?.contextWindow,
-            referenceModel = reference?.modelId, referenceUrl = reference?.sourceUrl, referenceCheckedAt = reference?.checkedAt,
+            referenceModel = reference?.modelId ?: modelAtRead?.modelId, referenceUrl = reference?.sourceUrl, referenceCheckedAt = reference?.checkedAt,
             referenceIsAlias = reference?.alias == true,
-            referenceContextWindow = reference?.capacity, referenceMaxOutput = reference?.maxOutputTokens,
-            referenceMaxInput = reference?.maxInputTokens, referenceCapabilities = reference?.capabilities,
+            referenceContextWindow = automaticAtRead?.contextWindow, referenceMaxOutput = modelAtRead?.maxTokens,
+            referenceMaxInput = modelAtRead?.maxInputTokens, referenceCapabilities = modelAtRead?.capabilityReference(reference?.capabilities),
         )
         if (sid == null) {
             if ((stateAtRead.route as? AppRoute.Chat)?.surface != ChatSurface.Desktop && modelAtRead != null) _state.update {
@@ -1899,7 +3136,9 @@ class AppViewModel(
             return
         }
         container.preferences.setModelContextOverride(current.active567Group, model.id, capacity)
-        _state.update { it.copy(contextNotice = Str.contextCapacitySaved, contextError = null) }
+        val updated = container.client.models.resolveContext(model, current.active567Group)
+        _state.update { state -> state.copy(contextNotice = Str.contextCapacitySaved, contextError = null,
+            models = state.models.map { if (it.id == updated.id) updated else it }) }
         refreshChatContext()
     }
 
@@ -2000,7 +3239,7 @@ class AppViewModel(
         desktopHistoryJob = viewModelScope.launch {
             val pending = container.sessionStore.getSession(localSessionId)?.pendingRemoteTurn
             if (pending?.turnId != receiptTurnId || (recoveredMessageId == null && isSessionBusy(localSessionId))) return@launch
-            _state.update { it.copy(desktopHistoryLoading = true) }
+            updateVisibleSession(localSessionId) { it.copy(desktopHistoryLoading = true) }
             try {
                 val history = container.remoteConversationGateway.readDesktopSessionHistory(localSessionId, remoteSessionId)
                     ?: throw RemoteConversationException("电脑暂时无法读取这段会话，请确认设备在线")
@@ -2122,7 +3361,7 @@ class AppViewModel(
                     setSessionError(localSessionId, error, desktopOnly = true)
                 }
             } finally {
-                _state.update { it.copy(desktopHistoryLoading = false) }
+                updateVisibleSession(localSessionId) { it.copy(desktopHistoryLoading = false) }
             }
         }
     }
@@ -2160,22 +3399,27 @@ class AppViewModel(
     }
 
     fun navigateBackFromSecondary() {
-        val returnChat = (_state.value.route as? AppRoute.DeviceDetail)?.fromChat
-        if (returnChat != null && returnChat.sessionId == _state.value.currentSessionId) {
-            navigate(returnChat)
-            return
+        val state = _state.value
+        if (!state.canNavigateBack || !state.mainAccessGranted) return
+        if (state.route == AppRoute.Login) {
+            pendingLoginAction = null
+            pendingNewChatDraft = ""
         }
-        val exitingSessionId = (_state.value.route as? AppRoute.Chat)?.sessionId
-        // QR pairing is an independent entry path; a connected Desktop is enough to use the main shell.
-        if (_state.value.mainAccessGranted || _state.value.user != null || _state.value.devices.isNotEmpty()) {
-            navigate(AppRoute.Main(_state.value.mainTab))
+        val exitingSessionId = (state.route as? AppRoute.Chat)?.sessionId
+        val destination = state.backStack.lastOrNull() ?: AppRoute.NewChat
+        if (destination is AppRoute.Chat && (destination.sessionId != state.currentSessionId ||
+                destination == AppRoute.NewChat && state.route is AppRoute.Chat)) {
+            openChat(destination.sessionId, destination.surface, destination.title, destination.deviceId, destination.isEntry)
         } else {
-            navigate(AppRoute.Welcome)
+            navigate(destination, parents = state.backStack.dropLast(1))
+            if (destination is AppRoute.Chat && destination.surface == ChatSurface.Desktop &&
+                desktopQuestionJob?.isActive != true) resumeDesktopQuestions()
         }
         if (exitingSessionId != null) deleteEmptyDraftSessionOnExit(exitingSessionId)
     }
 
     private fun deleteEmptyDraftSessionOnExit(sessionId: String) {
+        if (container.sessionStore.sessions.value.any { it.id == sessionId && it.assistantOwnerId != null }) return
         if (streamJobs[sessionId]?.isActive == true ||
             (_state.value.currentSessionId == sessionId &&
                 (_state.value.draft.isNotBlank() || _state.value.pendingImages.isNotEmpty() || _state.value.pendingFiles.isNotEmpty()))
@@ -2223,15 +3467,24 @@ class AppViewModel(
             drafts.remove(sessionId)
             composerDrafts.remove(sessionId)
             cancelInputPredictionsForSession(sessionId)
-            if (container.preferences.lastSessionId == sessionId) container.preferences.lastSessionId = null
+            val discarded = newPhoneDraft?.takeIf { it.id == sessionId }
+            if (discarded != null) newPhoneDraft = null
+            if (container.preferences.lastSessionId == sessionId) {
+                container.preferences.lastSessionId = discarded?.previousSessionId?.takeIf { previous ->
+                    container.sessionStore.sessions.value.any { it.id == previous && it.assistantOwnerId == null }
+                }
+            }
         }
     }
 
     private suspend fun isEmptyRemoteDraftStillDisposable(sessionId: String): Boolean {
+        // A write can finish and evict the in-memory copy while storage checks suspend.
+        if (composerDrafts[sessionId]?.hasContent() == true) return false
+        if (container.sessionStore.getSession(sessionId)?.pendingRemoteTurn != null) return false
         if (runCatching { container.sessionStore.hasDraft(sessionId) }.getOrDefault(true)) return false
         val current = _state.value
         return !isSessionBusy(sessionId) &&
-            container.sessionStore.getSession(sessionId)?.pendingRemoteTurn == null &&
+            composerDrafts[sessionId]?.hasContent() != true &&
             drafts[sessionId].isNullOrBlank() &&
             (current.currentSessionId != sessionId || (current.pendingImages.isEmpty() && current.pendingFiles.isEmpty())) &&
             (current.route as? AppRoute.Chat)?.sessionId != sessionId
@@ -2244,63 +3497,55 @@ class AppViewModel(
     }
 
     fun handleSystemBack() {
-        if (_state.value.groupWizardOpen) { setGroupWizardOpen(false); return }
-        if (_state.value.imagePickerOpen) {
-            setImagePickerOpen(false)
-            return
-        }
-        if (_state.value.groupPickerOpen) {
-            setGroupPickerOpen(false)
-            return
-        }
-        if (_state.value.modelPickerOpen) {
-            setModelPicker(false)
-            return
-        }
-        when (_state.value.route) {
-            AppRoute.Login -> openWelcome()
-            is AppRoute.DeviceCapabilities -> {
-                val deviceId = (_state.value.route as AppRoute.DeviceCapabilities).deviceId
-                openDeviceDetail(deviceId)
-            }
-            AppRoute.Boot,
-            AppRoute.Welcome,
-            is AppRoute.Main,
-            -> Unit
+        val state = _state.value
+        when {
+            state.imagePickerOpen -> setImagePickerOpen(false)
+            state.groupPickerOpen -> setGroupPickerOpen(false)
+            state.modelPickerOpen -> setModelPicker(false)
+            state.workbenchOpen -> setWorkbenchOpen(false)
+            state.contextPanelOpen -> setContextPanelOpen(false)
+            state.draftHandoff.selectionMode && state.route is AppRoute.Chat -> exitDraftHandoff()
+            state.workspacePreviewOpen && state.route == AppRoute.Workspace -> setWorkspacePreviewOpen(false)
             else -> navigateBackFromSecondary()
         }
     }
 
-    private fun navigate(route: AppRoute) {
+    private fun navigate(route: AppRoute, parents: List<AppRoute>? = null) {
+        if (!_state.value.mainAccessGranted) return
         if (route is AppRoute.NewConversation || route is AppRoute.Chat && route.surface == ChatSurface.Cloud ||
             route == AppRoute.Plan || route == AppRoute.Settings || route == AppRoute.Account) refreshGroupCatalog()
         if (_state.value.route is AppRoute.Chat && _state.value.route != route) flushComposerDrafts()
         _state.update {
             it.copy(
                 route = route,
+                backStack = parents ?: it.backStack.pushPage(it.route, route),
                 authError = null,
+                modelPickerOpen = false,
                 groupPickerOpen = false,
                 imagePickerOpen = false,
             )
         }
+        if (route == AppRoute.Workspace) refreshWorkspace()
     }
 
     fun setModelPicker(open: Boolean) {
-        _state.update { it.copy(modelPickerOpen = open) }
-        if (open) {
-            if ((_state.value.route as? AppRoute.Chat)?.surface == ChatSurface.Desktop) refreshDesktopSessionModels() else refreshGroupCatalog()
-        }
+        _state.update { it.copy(modelPickerOpen = open, modelPickerNotice = null) }
+        if (!open) return
+        if ((_state.value.route as? AppRoute.Chat)?.surface == ChatSurface.Desktop) refreshDesktopSessionModels()
+        else syncModelCatalog(force = false)
     }
 
     fun refreshDesktopSessionModels(sessionId: String? = _state.value.currentSessionId) {
         val localSessionId = sessionId ?: return
         viewModelScope.launch {
-            _state.update { it.copy(desktopCatalogLoading = true) }
+            updateVisibleSession(localSessionId) { it.copy(desktopCatalogLoading = true) }
             try {
                 ensureDesktopSessionModels(localSessionId)
             } catch (error: Throwable) {
                 setSessionError(localSessionId, error, desktopOnly = true)
-            } finally { if (_state.value.currentSessionId == localSessionId) _state.update { it.copy(desktopCatalogLoading = false) } }
+            } finally {
+                updateVisibleSession(localSessionId) { it.copy(desktopCatalogLoading = false) }
+            }
         }
     }
 
@@ -2323,7 +3568,11 @@ class AppViewModel(
                 container.remoteConversationGateway.createDesktopSession(localSessionId, deviceId)
                     ?: return@async null
             }
-            val (remoteSessionId, catalog) = result
+            val (remoteSessionId, rawCatalog) = result
+            if (session.remoteSessionId == null && _state.value.currentSessionId == localSessionId) {
+                watchDesktopQuestions(localSessionId, remoteSessionId)
+            }
+            val catalog = rawCatalog.forConversation()
             val current = catalog.models.firstOrNull { it.id == catalog.currentModelId }
             val latestSession = container.sessionStore.getSession(localSessionId) ?: return@async null
             if (latestSession.remoteSessionId != session.remoteSessionId) return@async null
@@ -2334,10 +3583,13 @@ class AppViewModel(
                     modelName = current?.name ?: latestSession.modelName,
                 ),
             )
-            _state.update {
-                it.copy(desktopModels = catalog.models, desktopSelectedModelId = catalog.currentModelId, desktopServiceRoute = catalog.serviceRoute, desktopServiceRouteSessionId = localSessionId)
+            updateVisibleSession(localSessionId) {
+                it.copy(desktopModels = catalog.models, desktopSelectedModelId = catalog.currentModelId,
+                    desktopModelUnavailable = catalog.currentModelUnavailable,
+                    desktopReasoningSupported = catalog.supportsReasoningSelection,
+                    desktopServiceRoute = catalog.serviceRoute, desktopServiceRouteSessionId = localSessionId)
             }
-            result
+            remoteSessionId to catalog
         }.also { created ->
             desktopSessionModelJobs[localSessionId] = created
             created.invokeOnCompletion {
@@ -2347,20 +3599,47 @@ class AppViewModel(
         return job.await()
     }
 
+    private data class SessionListContext(
+        val devices: List<DesktopDevice>,
+        val remoteDesktopSessions: List<DeviceSession>,
+        val projects: List<LocalWorkspaceProject>,
+        val owner: String?,
+    )
+
+    // Typing, search input and streaming tokens do not change the list's data sources.
+    private val sessionListContext = _state.map {
+        SessionListContext(it.devices, it.remoteDesktopSessions, it.workspaceProjects, if (it.loggingOut) null else composerOwner())
+    }.distinctUntilChanged()
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val draftPreviews = sessionListContext.map { it.owner }.distinctUntilChanged().flatMapLatest { owner ->
+        val previews = owner?.let(container.sessionStore::observeDraftPreviews) ?: flowOf(emptyMap())
+        previews.onStart { emit(emptyMap()) }.map { owner to it }
+    }
+
     val sessionListItems: StateFlow<List<SessionListItem>> =
-        combine(container.sessionStore.sessions, _state) { sessionList, s ->
-            val remoteUpdatedAt = s.remoteDesktopSessions.associate { it.id to it.updatedAtEpochMs }
+        combine(container.sessionStore.sessions, sessionListContext, draftPreviews) { sessionList, s, (owner, previews) ->
+            val projects = s.projects.associate { it.id to it.name }
+            val onlineById = s.devices.withDistinctDeviceNames().filter { it.status == DeviceStatus.Online }.associateBy { it.id }
+            val remoteUpdatedAt = s.remoteDesktopSessions.associate { (it.deviceId to it.summary.id) to it.summary.updatedAtEpochMs }
             val now = nowEpochMs()
-            val localItems = sessionList.map { session ->
-                val remoteDevice = session.remoteDeviceId?.let { id -> s.devices.firstOrNull { it.id == id } }
-                val updated = maxOf(session.updatedAtEpochMs, remoteUpdatedAt[session.remoteSessionId] ?: 0L)
+            val knownRemoteIds = mutableSetOf<Pair<String, String>>()
+            val localItems = sessionList.mapNotNull { session ->
+                if (session.assistantOwnerId != null) return@mapNotNull null
+                val remoteDevice = onlineById[session.remoteDeviceId]
+                if (session.origin == ConversationOrigin.Desktop) {
+                    if (remoteDevice == null) return@mapNotNull null
+                    val remoteId = session.remoteSessionId
+                    if (remoteId != null && !knownRemoteIds.add(remoteDevice.id to remoteId)) return@mapNotNull null
+                }
+                val updated = maxOf(session.updatedAtEpochMs, remoteUpdatedAt[session.remoteDeviceId to session.remoteSessionId] ?: 0L)
                 SessionListItem(
                     updatedAtEpochMs = updated,
                     id = session.id,
                     title = session.title,
                     subtitle =
                         if (session.origin == ConversationOrigin.Desktop) {
-                            remoteDevice?.host.orEmpty()
+                            remoteDevice?.osLabel.orEmpty()
                         } else {
                             session.modelName.orEmpty()
                         },
@@ -2374,21 +3653,29 @@ class AppViewModel(
                     isCloud = session.origin == ConversationOrigin.Cloud,
                     remoteSessionId = session.remoteSessionId,
                     remoteDeviceId = session.remoteDeviceId,
+                    workspaceProjectId = session.workspaceProjectId,
+                    workspaceProjectName = projects[session.workspaceProjectId],
+                    draftPreview = if (owner == s.owner && session.origin == ConversationOrigin.Cloud) {
+                        previews[session.id]?.previewLabel()
+                    } else null,
+                    titleManuallyEdited = session.titleManuallyEdited,
                 )
             }
-            val knownRemoteIds = sessionList.mapNotNull { it.remoteSessionId }.toSet()
             val remoteItems = s.remoteDesktopSessions
-                .filterNot { it.id in knownRemoteIds }
-                .map { summary ->
+                .mapNotNull { entry ->
+                    val device = onlineById[entry.deviceId] ?: return@mapNotNull null
+                    val summary = entry.summary
+                    if ((device.id to summary.id) in knownRemoteIds) return@mapNotNull null
                     SessionListItem(
-                        id = "remote:${summary.id}",
+                        id = entry.listId,
                         title = summary.title,
-                        subtitle = Str.desktopDevice,
-                        sourceLabel = Str.desktopDevice,
+                        subtitle = device.osLabel,
+                        sourceLabel = device.name,
                         updatedAtEpochMs = summary.updatedAtEpochMs,
                         timeLabel = org.agent567.android.ui.formatting.formatRelativeTime(summary.updatedAtEpochMs, now),
                         isCloud = false,
                         remoteSessionId = summary.id,
+                        remoteDeviceId = entry.deviceId,
                     )
                 }
             (localItems + remoteItems).sortedByDescending { it.updatedAtEpochMs }
@@ -2398,7 +3685,7 @@ class AppViewModel(
 
 
     fun setLoginModeEmail(email: Boolean) {
-        _state.update { it.copy(loginModeEmail = email) }
+        _state.update { it.copy(loginModeEmail = email, passwordVisible = false) }
     }
 
     fun setPasswordVisible(visible: Boolean) {
@@ -2419,7 +3706,7 @@ class AppViewModel(
     }
 
     fun clearRemoteError() {
-        _state.update { it.copy(remoteError = null) }
+        _state.update { it.copy(remoteIssue = null) }
     }
 
     fun clearChatError() {
@@ -2519,25 +3806,26 @@ class AppViewModel(
         if (open) refreshGroupCatalog()
     }
 
-    fun setGroupWizardOpen(open: Boolean) {
-        _state.update { it.copy(groupWizardOpen = open) }
-        if (open && container.tokenStore.accessToken != null) refreshGroupCatalog()
+    fun openModelGroups() {
+        navigate(AppRoute.ModelGroups)
+        if (container.tokenStore.accessToken != null) refreshGroupCatalog()
     }
 
     fun applyGroupWizard(chatGroup: String?, imageGroup: String?, enableImageGen: Boolean) {
         val current = _state.value
         if (container.tokenStore.accessToken == null || current.loggingOut) return
-        val chatSelection = chatGroup?.takeIf { it != current.active567Group && it in current.available567Groups }
+        val chatSelection = chatGroup?.takeUnless(::isImageOnlyGroup)?.takeIf { it != current.active567Group && it in current.available567Groups }
         val imageSelection = imageGroup?.takeIf { it != current.activeImageGroup && it in current.available567Groups }
         if (chatSelection != null) updateChatGroupSelection(chatSelection)
         if (imageSelection != null) updateImageGroupSelection(imageSelection)
         setImageGenEnabled(enableImageGen)
-        setGroupWizardOpen(false)
+        if (current.route == AppRoute.ModelGroups) navigateBackFromSecondary()
         val selected = setOfNotNull(chatSelection, imageSelection)
         if (selected.isNotEmpty()) refreshGroupCatalog(restart = true, explicitGroups = selected)
     }
 
     fun setActive567Group(group: String?) {
+        if (isImageOnlyGroup(group)) return
         updateChatGroupSelection(group)
         refreshGroupCatalog(restart = true, explicitGroups = setOfNotNull(group))
     }
@@ -2601,7 +3889,62 @@ class AppViewModel(
         }
     }
 
+    private fun RemoteSessionModelCatalog.forConversation(): RemoteSessionModelCatalog {
+        val allowed = container.client.models.conversationModels(models).map { model ->
+            val level = currentReasoningLevel?.takeIf { currentModelId == model.id && it in model.reasoningLevels }
+            model.copy(selectedReasoningLevel = level)
+        }
+        val selected = currentModelId?.takeIf { key -> allowed.any { it.id == key } }
+        return copy(models = allowed, currentModelId = selected,
+            currentModelUnavailable = currentModelUnavailable || (currentModelId != null && selected == null))
+    }
+
+    fun selectReasoningLevel(model: LlmModel, level: String?) {
+        val state = _state.value
+        val route = state.route as? AppRoute.Chat ?: return
+        if (state.isStreaming || state.contextBusy || state.reasoningSaving || state.loggingOut) return
+        val desktop = route.surface == ChatSurface.Desktop
+        val selected = if (desktop) state.desktopModels.firstOrNull { it.id == state.desktopSelectedModelId } else state.selectedConversationModel()
+        if (selected == null || selected.id != model.id || selected.groupName != model.groupName || !selected.reasoning ||
+            selected.reasoningLevels.isEmpty() || (level != null && level !in selected.reasoningLevels)) return
+        if (!desktop) {
+            val group = state.active567Group ?: return
+            if (selected.groupName != null && selected.groupName != group) return
+            container.preferences.setReasoningLevel(group, selected.id, level)
+            _state.update { current ->
+                current.copy(models = current.models.map { if (it.id == selected.id) it.copy(selectedReasoningLevel = level) else it })
+            }
+            return
+        }
+        val sid = state.currentSessionId ?: return
+        if (!state.desktopReasoningSupported || state.desktopModelUnavailable || state.desktopCatalogLoading) return
+        updateVisibleSession(sid) { it.copy(reasoningSaving = true, modelPickerNotice = null) }
+        viewModelScope.launch {
+            try {
+                val session = container.sessionStore.getSession(sid) ?: return@launch
+                val remoteId = session.remoteSessionId ?: return@launch
+                val catalog = container.remoteConversationGateway.selectDesktopReasoning(sid, remoteId, selected.id, level)
+                    ?.forConversation() ?: throw RemoteConversationException("电脑未确认思考强度，请刷新后重试。")
+                if (catalog.currentModelId != selected.id || !catalog.supportsReasoningSelection || catalog.currentModelUnavailable ||
+                    (level != null && catalog.currentReasoningLevel != level)) {
+                    throw RemoteConversationException("电脑上的模型设置已改变，请刷新后重试。")
+                }
+                if (container.sessionStore.getSession(sid)?.remoteSessionId != remoteId) return@launch
+                updateVisibleSession(sid) { current ->
+                    if (current.desktopSelectedModelId != selected.id) current else current.copy(desktopModels = catalog.models)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                updateVisibleSession(sid) { it.copy(modelPickerNotice = "电脑未确认思考强度，请刷新后重试。") }
+            } finally {
+                updateVisibleSession(sid) { it.copy(reasoningSaving = false) }
+            }
+        }
+    }
+
     fun selectModel(model: LlmModel) {
+        if (_state.value.reasoningSaving || model.outputKind() == GroupModelKind.ImageOnly) return
         val sid = _state.value.currentSessionId
         if (sid != null) {
             viewModelScope.launch {
@@ -2610,20 +3953,24 @@ class AppViewModel(
                     try {
                         val ready = ensureDesktopSessionModels(sid)
                             ?: throw RemoteConversationException("电脑会话尚未准备好，请稍后重试")
+                        if (ready.second.models.none { it.id == model.id }) throw RemoteConversationException("该模型已不可用，请刷新电脑端模型列表")
                         val catalog = container.remoteConversationGateway.selectDesktopSessionModel(
                             sid,
                             ready.first,
                             model.id,
-                        ) ?: throw RemoteConversationException("无法切换电脑端模型，请确认电脑仍在线")
-                        val selected = catalog.models.firstOrNull { it.id == catalog.currentModelId } ?: model
+                        )?.forConversation() ?: throw RemoteConversationException("无法切换电脑端模型，请确认电脑仍在线")
+                        val selected = catalog.models.firstOrNull { it.id == catalog.currentModelId && it.id == model.id }
+                            ?: throw RemoteConversationException("电脑端未确认所选模型，请刷新后重试")
                         // ensureDesktopSessionModels may have just persisted the remote session id.
                         // Re-read before updating model metadata so this copy does not overwrite it.
                         val latestSession = container.sessionStore.getSession(sid) ?: session
                         container.sessionStore.updateSession(latestSession.copy(modelId = selected.id, modelName = selected.name))
-                        _state.update {
+                        updateVisibleSession(sid) {
                             it.copy(
                                 desktopModels = catalog.models,
-                                desktopSelectedModelId = catalog.currentModelId ?: selected.id,
+                                desktopSelectedModelId = selected.id,
+                                desktopModelUnavailable = false,
+                                desktopReasoningSupported = catalog.supportsReasoningSelection,
                                 desktopServiceRoute = catalog.serviceRoute,
                                 desktopServiceRouteSessionId = sid,
                                 modelPickerOpen = false,
@@ -2634,6 +3981,7 @@ class AppViewModel(
                     }
                     return@launch
                 }
+                if (_state.value.currentSessionId != sid || _state.value.models.none { it.id == model.id }) return@launch
                 container.preferences.lastModelId = model.id
                 container.preferences.setCatalogChange(false, null)
                 _state.update { it.copy(selectedModelId = model.id, modelPickerOpen = false, chatSelectionRemoved = null) }
@@ -2641,6 +3989,7 @@ class AppViewModel(
             }
             return
         }
+        if (_state.value.models.none { it.id == model.id }) return
         container.preferences.lastModelId = model.id
         container.preferences.setCatalogChange(false, null)
         _state.update { it.copy(selectedModelId = model.id, modelPickerOpen = false, chatSelectionRemoved = null) }
@@ -2650,12 +3999,17 @@ class AppViewModel(
         container.preferences.setThemeMode(mode)
     }
 
-    fun setAutoResumeLastSession(enabled: Boolean) {
-        container.preferences.setAutoResumeLastSession(enabled)
+    fun setStartupPage(page: StartupPage) {
+        container.preferences.setStartupPage(page)
     }
 
     fun setMotionEnabled(enabled: Boolean) {
         container.preferences.setMotionEnabled(enabled)
+    }
+
+    fun setToolRoundLimit(rounds: Int?) {
+        container.preferences.setToolRoundLimit(rounds)
+        _state.update { it.copy(toolRoundLimit = rounds, suggestedToolRounds = container.preferences.suggestedToolRounds) }
     }
 
     fun setInputPredictionEnabled(enabled: Boolean) {
@@ -2700,17 +4054,22 @@ class AppViewModel(
             cancelAllStreams()
             messagesCollectJob?.cancel()
             messagesCollectJob = null
+            draftWriter.forget(SessionStore.NEW_CHAT_DRAFT)
+            container.sessionStore.deleteSession(SessionStore.NEW_CHAT_DRAFT)
             container.sessionStore.sessions.value.map { it.id }.forEach { id ->
                 draftWriter.forget(id)
                 container.sessionStore.deleteSession(id)
             }
             drafts.clear()
             composerDrafts.clear()
+            newPhoneDraft = null
             draftReadJob?.cancel()
             container.preferences.lastSessionId = null
             _state.update {
                 it.copy(
                     currentSessionId = null,
+                    queuedInputs = emptyList(),
+                    backStack = it.backStack.filterNot { page -> page is AppRoute.Chat },
                     messages = emptyList(),
                     draft = "",
                     pendingImages = emptyList(),
@@ -2758,13 +4117,14 @@ class AppViewModel(
     }
 
     fun sendSessionMigrationToDesktop(
+        deviceId: String,
         passphrase: String,
         onProgress: (String) -> Unit = {},
         onComplete: (Boolean, String?) -> Unit,
     ) {
         viewModelScope.launch {
             val device = container.remoteConversationGateway.devices.value.firstOrNull {
-                it.status == DeviceStatus.Online
+                it.id == deviceId && it.status == DeviceStatus.Online
             }
             if (device == null) {
                 onComplete(false, Str.migrationSendNoDevice)
@@ -2837,6 +4197,7 @@ class AppViewModel(
         if (_state.value.authLoading) return
         _state.update { it.copy(authLoading = true, authError = null) }
         val revision = ++authRevision
+        publicCatalogJob?.cancel()
         groupCatalogJob?.cancel()
         workspaceJob?.cancel()
         authJob = viewModelScope.launch {
@@ -2852,12 +4213,12 @@ class AppViewModel(
                 withContext(Dispatchers.IO) { authPersistence.withLock {
                 if (revision != authRevision) return@withLock
                 container.preferences.authLoginType = if (password.isBlank()) "token" else "account"
-                container.preferences.authAccount = accountOrEmail.trim()
+                container.preferences.authAccount = accountOrEmail.trim().takeIf { password.isNotBlank() }
                 container.preferences.authPassword = if (password.isBlank()) null else password
                 container.preferences.authToken = session.accessToken
                 container.preferences.authRefreshToken = session.refreshToken
                 container.preferences.authUsername = session.user.nickname.ifBlank { session.user.username }
-                container.preferences.authQuotaUsd = session.user.quotaUsd
+                container.preferences.authQuota = session.user.quota
                 container.preferences.authUserId = session.user.id
                 } }
                 if (revision != authRevision) return@launch
@@ -2865,10 +4226,13 @@ class AppViewModel(
 
                 val pendingAction = pendingLoginAction
                 pendingLoginAction = null
-                loadWorkspace(openLastSession = true)
+                loadWorkspace(
+                    if (pendingAction == null) container.preferences.startupPage.value else StartupPage.NewChat,
+                    verifiedUser = session.user.takeIf { it.id > 0 },
+                )
                 when (pendingAction) {
                     PendingLoginAction.CloudConversation -> newChat()
-                    PendingLoginAction.GroupSelection -> setGroupWizardOpen(true)
+                    PendingLoginAction.GroupSelection -> openModelGroups()
                     null -> Unit
                 }
             } catch (error: CancellationException) { throw error }
@@ -2909,6 +4273,7 @@ class AppViewModel(
         if (_state.value.authLoading) return
         _state.update { it.copy(authLoading = true, authError = null) }
         val revision = ++authRevision
+        publicCatalogJob?.cancel()
         groupCatalogJob?.cancel()
         workspaceJob?.cancel()
         authJob = viewModelScope.launch {
@@ -2923,7 +4288,7 @@ class AppViewModel(
                 container.preferences.authToken = session.accessToken
                 container.preferences.authRefreshToken = session.refreshToken
                 container.preferences.authUsername = session.user.nickname.ifBlank { session.user.username }
-                container.preferences.authQuotaUsd = session.user.quotaUsd
+                container.preferences.authQuota = session.user.quota
                 container.preferences.authUserId = session.user.id
                 } }
                 if (revision != authRevision) return@launch
@@ -2931,10 +4296,13 @@ class AppViewModel(
                 _state.update { it.copy(user = session.user, authLoading = false) }
                 val pendingAction = pendingLoginAction
                 pendingLoginAction = null
-                loadWorkspace(openLastSession = true)
+                loadWorkspace(
+                    if (pendingAction == null) container.preferences.startupPage.value else StartupPage.NewChat,
+                    verifiedUser = session.user.takeIf { it.id > 0 },
+                )
                 when (pendingAction) {
                     PendingLoginAction.CloudConversation -> newChat()
-                    PendingLoginAction.GroupSelection -> setGroupWizardOpen(true)
+                    PendingLoginAction.GroupSelection -> openModelGroups()
                     null -> Unit
                 }
                 onResult(true, null)
@@ -2975,24 +4343,33 @@ class AppViewModel(
     fun createPayOrder(
         amount: Int,
         method: String,
-        onUrlReady: (org.agent567.android.core.PayOrderResult, Double) -> Unit,
+        onUrlReady: (org.agent567.android.core.PayOrderResult, Long) -> Unit,
         onError: (String) -> Unit,
     ) {
+        val client = container.client
+        val revision = authRevision
         viewModelScope.launch {
             _state.update { it.copy(topupLoading = true, topupMessage = null) }
             try {
-                val freshUser = container.client.auth.me()
+                val freshUser = client.auth.me()
+                if (!isCurrentAccount(client, revision)) return@launch
+                check(freshUser.id == _state.value.user?.id) { Str.topupCreateFailed }
                 container.preferences.authUsername = freshUser.nickname.ifBlank { freshUser.username }
-                container.preferences.authQuotaUsd = freshUser.quotaUsd
+                container.preferences.authQuota = freshUser.quota
                 container.preferences.authUserId = freshUser.id
                 _state.update { it.copy(user = freshUser) }
-                val payResult = container.client.subscription.createPayOrder(amount, method)
-                _state.update { it.copy(topupLoading = false) }
-                onUrlReady(payResult, freshUser.quotaUsd)
-            } catch (t: Throwable) {
-                val err = t.message ?: Str.topupCreateFailed
-                _state.update { it.copy(topupLoading = false, topupMessage = err) }
+                val payResult = client.subscription.createPayOrder(amount, method)
+                if (!isCurrentAccount(client, revision)) return@launch
+                onUrlReady(payResult, freshUser.quota)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (!isCurrentAccount(client, revision)) return@launch
+                val err = error.message ?: Str.topupCreateFailed
+                _state.update { it.copy(topupMessage = err) }
                 onError(err)
+            } finally {
+                if (authRevision == revision) _state.update { it.copy(topupLoading = false) }
             }
         }
     }
@@ -3005,20 +4382,46 @@ class AppViewModel(
 
     private suspend fun forceLogout(keepLocalSessions: Boolean, message: String? = null) {
         val revision = ++authRevision
+        publicCatalogJob?.cancel()
+        stopQuestionObservation()
+        answeredQuestionRequests.clear()
         groupCatalogJob?.cancel()
         container.invalidateSharedContent()
         failedSessionDeletion = null
+        pendingLoginAction = null
+        pendingNewChatDraft = ""
+        val connections = listOfNotNull(pairingConnectJob) + restoringDesktops.values.toList()
+        connections.forEach(Job::cancel)
+        catalogJobs.values.toList().forEach(Job::cancel)
+        desktopHistoryJob?.cancel()
+        messagesCollectJob?.cancel()
+        toolboxJob?.cancel()
         sharedContentQueue.clear()
         _state.update { it.copy(sessionDeletionError = null) }
         authJob?.cancel()
         workspaceJob?.cancel()
+        localWorkspaceJob?.cancel()
+        projectCreationJob?.cancel()
+        cancelTermuxPolling()
         cancelAllStreams()
         _state.update {
             it.copy(
                 mainAccessGranted = false,
+                workspaceProjects = emptyList(),
+                workspaceProjectId = null,
+                workspaceFiles = emptyList(),
+                workspaceFilePath = null,
+                workspaceEditor = null,
+                workspacePreviewOpen = false,
+                workspaceLoaded = false,
+                workspaceLoading = false,
+                workspaceError = null,
+                devices = emptyList(),
+                remoteDesktopSessions = emptyList(),
+                remoteIssue = null,
+                remoteConnecting = false,
                 authLoading = true,
                 loggingOut = true,
-                groupWizardOpen = false,
                 retryFileSelection = null,
                 sharedContentToPlace = null,
                 sharedContentBusy = false,
@@ -3038,6 +4441,7 @@ class AppViewModel(
                 models = emptyList(),
                 selectedModelId = null,
                 currentSessionId = null,
+                queuedInputs = emptyList(),
                 draftHandoff = DraftHandoffState(),
                 messages = emptyList(),
                 draft = "",
@@ -3047,7 +4451,9 @@ class AppViewModel(
                 streamingStatus = null,
                 pendingQuestion = null,
                 route = AppRoute.Login,
-                mainTab = MainTab.Home,
+                loginModeEmail = false,
+                passwordVisible = false,
+                backStack = emptyList(),
                 modelPickerOpen = false,
                 authError =
                     message?.let {
@@ -3065,13 +4471,26 @@ class AppViewModel(
                 container.client.auth.clearLocalSession()
                 container.preferences.clearAuthSnapshot()
                 if (!keepLocalSessions) {
+                    container.sessionStore.deleteSession(SessionStore.NEW_CHAT_DRAFT)
                     container.sessionStore.sessions.value.map { it.id }.forEach { container.sessionStore.deleteSession(it) }
                 }
                 container.preferences.lastSessionId = null
             } }
             drafts.clear()
             composerDrafts.clear()
+            newPhoneDraft = null
             draftReadJob?.cancel()
+            connections.forEach { it.join() }
+            val gateway = container.remoteConversationGateway
+            for (device in gateway.devices.value) {
+                try {
+                    gateway.disconnect(device.id)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    org.agent567.android.domain.remote.connection.PlatformRemoteLogger.warn("desktop disconnect failed during logout", emptyMap())
+                }
+            }
         } finally {
             if (authRevision == revision) _state.update { it.copy(authLoading = false, loggingOut = false) }
         }
@@ -3088,24 +4507,14 @@ class AppViewModel(
     }
 
     fun refreshQuota() {
-        if (_state.value.quotaRefreshing || _state.value.user == null) return
+        if (_state.value.quotaRefreshing || _state.value.accountVerifying || _state.value.user == null) return
         val client = container.client
         val revision = authRevision
         _state.update { it.copy(quotaRefreshing = true) }
         viewModelScope.launch(org.agent567.android.app.RequestClientContext(client)) {
-            _state.update { it.copy(quotaRefreshing = true) }
             try {
-                val user = withContext(Dispatchers.IO) { client.auth.me() }
-                if (!isCurrentAccount(client, revision)) return@launch
-                container.preferences.authUsername = user.nickname.ifBlank { user.username }
-                container.preferences.authQuotaUsd = user.quotaUsd
-                container.preferences.authUserId = user.id
-                _state.update { it.copy(user = user, accountVerificationMessage = null) }
-                refreshGroupCatalog()
                 refreshWorkspaceSnapshot(client, revision)
-            } catch (error: Throwable) {
-                if (error is CancellationException) throw error
-                if (isCurrentAccount(client, revision)) _state.update { it.copy(accountVerificationMessage = Str.accountVerificationUnavailable) }
+                if (isCurrentAccount(client, revision) && _state.value.accountVerificationMessage == null) refreshGroupCatalog()
             } finally {
                 if (authRevision == revision) _state.update { it.copy(quotaRefreshing = false) }
             }
@@ -3113,49 +4522,38 @@ class AppViewModel(
     }
 
     fun newChat(initialDraft: String = pendingNewChatDraft.also { pendingNewChatDraft = "" }) {
-        if (container.tokenStore.accessToken == null) {
+        if (!_state.value.mainAccessGranted || container.tokenStore.accessToken.isNullOrBlank()) {
             openLogin()
             return
         }
         viewModelScope.launch {
-            val model = currentModel() ?: _state.value.models.firstOrNull()
-            val session =
-                container.sessionStore.createSession(
-                    title = SessionStore.DEFAULT_TITLE,
-                    modelId = model?.id,
-                    modelName = model?.name,
-                )
-            if (_state.value.selectedModelId == null && model != null) {
-                _state.update { it.copy(selectedModelId = model.id) }
+            val session = createPhoneSession()
+            if (_state.value.selectedModelId == null && session.modelId != null) {
+                _state.update { it.copy(selectedModelId = session.modelId) }
             }
-            container.preferences.lastSessionId = session.id
-            saveComposerDraft(session.id, org.agent567.android.domain.session.SessionDraft(initialDraft))
+            if (initialDraft.isEmpty()) newPhoneDraft = NewPhoneDraft(session.id, container.preferences.lastSessionId)
+            saveComposerDraft(session.id, SessionDraft(initialDraft))
             openChat(
                 sessionId = session.id,
                 surface = ChatSurface.Cloud,
                 title = session.title,
             )
-            if (_state.value.active567Group == null) setGroupWizardOpen(true)
+            if (_state.value.active567Group == null) openModelGroups()
         }
     }
 
     fun startDesktopConversation(deviceId: String) {
+        if (!_state.value.mainAccessGranted) return
         viewModelScope.launch {
-            val device = _state.value.devices.firstOrNull { it.id == deviceId }
+            val device = _state.value.devices.firstOrNull { it.id == deviceId && it.status == DeviceStatus.Online }
             if (device == null) {
                 _state.update {
                     it.copy(
-                        remoteError =
-                            UiError(
-                                title = Str.desktopUnavailable,
-                                message = Str.desktopUnavailableHint,
-                                action = UiErrorAction.None,
-                            ),
+                        remoteIssue = RemoteConnectionIssue(UiError(Str.desktopUnavailable, Str.desktopUnavailableHint), deviceId),
                     )
                 }
                 return@launch
             }
-            _state.update { it.copy(mainAccessGranted = true) }
             val session =
                 container.sessionStore.createSession(
                     title = Str.conversationWith.replace("%s", device.name),
@@ -3177,12 +4575,14 @@ class AppViewModel(
         _state.update { it.copy(sessionDeletionError = null) }
         viewModelScope.launch {
             val session = container.sessionStore.sessions.value.firstOrNull { it.id == sessionId }
-            val remoteSessionId = session?.remoteSessionId
-                ?: sessionId.removePrefix("remote:").takeIf { sessionId.startsWith("remote:") }
+            val entry = _state.value.remoteDesktopSessions.firstOrNull { it.listId == sessionId }
+            if (session == null && entry == null) {
+                _state.update { it.copy(sessionDeletionError = ErrorMapper.from(RemoteConversationException(Str.deleteRemoteUnavailable))) }
+                return@launch
+            }
+            val remoteSessionId = session?.remoteSessionId ?: entry?.summary?.id
             if (remoteSessionId != null) {
-                val deviceId = session?.remoteDeviceId ?: container.remoteConversationGateway.devices.value
-                    .firstOrNull { it.status == org.agent567.android.domain.device.DeviceStatus.Online }
-                    ?.id
+                val deviceId = session?.remoteDeviceId ?: entry?.deviceId
                 if (deviceId == null) {
                     _state.update { it.copy(sessionDeletionError = ErrorMapper.from(RemoteConversationException(Str.deleteRemoteConnectFirst))) }
                     return@launch
@@ -3198,9 +4598,6 @@ class AppViewModel(
                 }
                 session?.let {
                     cancelStream(it.id)
-                    if (_state.value.currentSessionId == it.id) {
-                        navigateBackFromSecondary()
-                    }
                     draftWriter.forget(it.id)
                     container.sessionStore.deleteSession(it.id)
                     drafts.remove(it.id)
@@ -3209,12 +4606,16 @@ class AppViewModel(
                         container.preferences.lastSessionId = null
                     }
                 }
+                if (_state.value.currentSessionId == sessionId) {
+                    if ((_state.value.route as? AppRoute.Chat)?.sessionId == sessionId) navigateBackFromSecondary()
+                    clearDeletedCurrentSession(sessionId, session?.origin)
+                }
                 // Remove the local inbox entry after the session deletion succeeds. This
                 // preserves the retryable deletion behavior if inbox cleanup is busy.
                 resultInboxCoordinator.removeSession(deviceId, remoteSessionId)
                 _state.update { state ->
                     state.copy(
-                        remoteDesktopSessions = state.remoteDesktopSessions.filterNot { it.id == remoteSessionId },
+                        remoteDesktopSessions = state.remoteDesktopSessions.filterNot { it.deviceId == deviceId && it.summary.id == remoteSessionId },
                         sessionDeletionError = null,
                         pendingQuestion = state.pendingQuestion?.takeIf { it.sessionId != sessionId },
                     )
@@ -3222,24 +4623,54 @@ class AppViewModel(
                 return@launch
             }
             cancelStream(sessionId)
+            try {
+                container.sessionStore.deleteSession(sessionId)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (failedSessionDeletion == sessionId) _state.update { it.copy(sessionDeletionError = ErrorMapper.from(error)) }
+                return@launch
+            }
             draftWriter.forget(sessionId)
-            container.sessionStore.deleteSession(sessionId)
             resultInboxCoordinator.removeSession(null, sessionId)
             drafts.remove(sessionId)
             composerDrafts.remove(sessionId)
             if (container.preferences.lastSessionId == sessionId) {
                 container.preferences.lastSessionId = null
             }
-            if (_state.value.currentSessionId == sessionId) {
-                navigateBackFromSecondary()
-            }
+            if ((_state.value.route as? AppRoute.Chat)?.sessionId == sessionId) navigateBackFromSecondary()
+            clearDeletedCurrentSession(sessionId, session?.origin)
             _state.update { state ->
                 state.copy(pendingQuestion = state.pendingQuestion?.takeIf { it.sessionId != sessionId })
             }
         }
     }
 
+    private fun clearDeletedCurrentSession(sessionId: String, origin: ConversationOrigin?) {
+        _state.update { state ->
+            if (state.currentSessionId != sessionId) return@update state
+            state.copy(
+                currentSessionId = null,
+                queuedInputs = emptyList(),
+                backStack = state.backStack.filterNot { it is AppRoute.Chat && it.sessionId == sessionId },
+                workspaceProjectId = if (origin == ConversationOrigin.Cloud) container.preferences.workspaceProjectId.value else state.workspaceProjectId,
+                workspaceFiles = emptyList(),
+                workspaceFilePath = null,
+                workspaceEditor = null, workspacePreviewOpen = false,
+                messages = emptyList(),
+                draft = "",
+                pendingImages = emptyList(),
+                pendingFiles = emptyList(),
+                pendingQuestion = null,
+            )
+        }
+    }
+
     fun renameSession(sessionId: String, title: String) {
+        if (container.sessionStore.sessions.value.any { it.id == sessionId && it.assistantOwnerId != null }) {
+            renameAssistant(sessionId, title)
+            return
+        }
         viewModelScope.launch {
             val session = container.sessionStore.getSession(sessionId) ?: return@launch
             val cleaned = title.trim().ifBlank { SessionStore.DEFAULT_TITLE }
@@ -3331,18 +4762,295 @@ class AppViewModel(
 
     fun sendMessage() = sendMessage(retryPreviousTurn = false)
 
-    private fun sendMessage(retryPreviousTurn: Boolean) {
+    internal fun canQueueMessage(): Boolean {
+        val state = _state.value
+        val sid = state.currentSessionId ?: return false
+        return state.route is AppRoute.Chat && state.isStreaming && !state.contextBusy && streamJobs[sid]?.isActive == true
+    }
+
+    fun queueMessage(insert: Boolean) {
+        val state = _state.value
+        val sid = state.currentSessionId ?: return
+        if (!canQueueMessage() || state.draft.isBlank() || state.pendingImages.isNotEmpty() || state.pendingFiles.isNotEmpty()) return
+        val phone = (state.route as? AppRoute.Chat)?.surface == ChatSurface.Cloud
+        if (phone && parseMobileSlashRequest(state.draft)?.command != null) return
+        if (insert && (!phone || state.streamingStatus == "tool:generate_image")) return
+        val item = QueuedInput(newMessageId(), state.draft, insert)
+        activeQueueIds.add(item.id)
+        // Explicitly queued messages go before paused drafts from a previous run.
+        val (active, paused) = state.queuedInputs.partition { it.id in activeQueueIds }
+        val queue = (active + item).sortedByDescending { it.insert } + paused
+        updateVisibleSession(sid) { it.copy(queuedInputs = queue, draft = "") }
+        persistCurrentDraft()
+    }
+
+    fun removeQueuedInput(id: String) {
+        val sid = _state.value.currentSessionId ?: return
+        if (sid in pendingSendReservations) return
+        consumeQueuedInputs(sid, setOf(id))
+    }
+
+    private fun consumeQueuedInputs(sid: String, ids: Set<String>) {
+        activeQueueIds.removeAll(ids)
+        if (_state.value.currentSessionId == sid) {
+            updateVisibleSession(sid) { it.copy(queuedInputs = it.queuedInputs.filterNot { item -> item.id in ids }) }
+            persistCurrentDraft()
+        } else {
+            val draft = composerDrafts[sid] ?: return
+            val updated = draft.copy(queue = draft.queue.filterNot { it.id in ids })
+            composerDrafts[sid] = updated
+            saveComposerDraft(sid, updated)
+        }
+    }
+
+    fun resumeQueuedInputs() {
+        val sid = _state.value.currentSessionId ?: return
+        if (isSessionBusy(sid) || sid in pendingSendReservations) return
+        _state.value.queuedInputs.mapTo(activeQueueIds) { it.id }
+        advanceQueue(sid, true)
+    }
+
+    private fun advanceQueue(sid: String, completed: Boolean) {
+        val state = _state.value
+        if (state.currentSessionId != sid) return
+        val next = state.queuedInputs.firstOrNull()
+        if (!completed || state.route !is AppRoute.Chat || next == null || next.id !in activeQueueIds ||
+            state.pendingQuestion != null || state.contextBusy || state.desktopHistoryLoading) {
+            activeQueueIds.clear()
+            return
+        }
+        // Disarm before preflight. A failed login, route check or connection must not let a
+        // later, unrelated turn restart the queue.
+        val following = activeQueueIds - next.id
+        activeQueueIds.clear()
+        sendMessage(retryPreviousTurn = false, queued = next, following = following)
+    }
+
+    /**
+     * Executes the mobile drawing command locally through the selected image route.
+     * It deliberately bypasses the conversation model, while using the same durable
+     * message and image-file boundaries as a normal mobile turn.
+     */
+    private fun sendDirectImage(request: MobileSlashRequest, stateAtSend: AppUiState) {
+        val route = stateAtSend.route as? AppRoute.Chat ?: return
+        if (route.surface != ChatSurface.Cloud) return
+        if (stateAtSend.imageSelectionRemoved != null) {
+            setImagePickerOpen(true)
+            return
+        }
+        val prompt = request.prompt.trim()
+        if (prompt.isBlank()) {
+            _state.update { current ->
+                if (current.route == route) current.copy(chatError = UiError(Str.toolImageFailed, "请在 /image 后输入绘图描述。", UiErrorAction.None)) else current
+            }
+            return
+        }
+        val imageGroup = stateAtSend.activeImageGroup
+        val imageModel = stateAtSend.activeImageModel
+        if (imageGroup == null || imageModel.isNullOrBlank()) {
+            _state.update { current ->
+                if (current.route == route) current.copy(chatError = UiError(Str.toolImageFailed, "请先在绘图设置中选择画图分组和模型。", UiErrorAction.None)) else current
+            }
+            return
+        }
+        if (container.tokenStore.accessToken.isNullOrBlank()) {
+            openLogin()
+            return
+        }
+        if (container.networkAvailability.value == NetworkAvailability.Unavailable) {
+            _state.update { current ->
+                if (current.route == route) current.copy(chatError = UiError(Str.toolImageFailed, "网络已断开，绘图请求尚未发送。", UiErrorAction.None)) else current
+            }
+            return
+        }
+        val activeSessionId = stateAtSend.currentSessionId
+        if (activeSessionId?.let(::isSessionBusy) == true) return
+        val reservation = activeSessionId ?: NEW_SESSION_SEND_RESERVATION
+        if (NEW_SESSION_SEND_RESERVATION in pendingSendReservations || !pendingSendReservations.add(reservation)) return
+        val requestClient = container.client
+        val pendingImages = stateAtSend.pendingImages
+        val revision = authRevision
+        viewModelScope.launch(org.agent567.android.app.RequestClientContext(requestClient)) {
+            var sessionId: String? = activeSessionId
+            var assistantId: String? = null
+            var preparing = true
+            var completed = false
+            try {
+                if (_state.value.route != route || _state.value.currentSessionId != activeSessionId) return@launch
+                if (sessionId == null) {
+                    val session = saveBeforeSending(null, route, revision) {
+                        container.sessionStore.createSession(
+                            title = prompt.take(80),
+                            modelId = imageModel,
+                            modelName = imageModel,
+                            origin = ConversationOrigin.Cloud,
+                            workspaceProjectId = stateAtSend.workspaceProjectId,
+                        )
+                    } ?: return@launch
+                    sessionId = session.id
+                    if (!attachFirstTurn(stateAtSend, session.id, revision)) return@launch
+                }
+                val sid = requireNotNull(sessionId)
+                val userMessage = LocalMessage(
+                    id = newMessageId(),
+                    sessionId = sid,
+                    role = ChatRole.User,
+                    content = prompt,
+                    status = MessageStatus.Complete,
+                    createdAtEpochMs = nowEpochMs(),
+                    images = pendingImages,
+                )
+                val turnId = newMessageId()
+                val assistantMessage = LocalMessage(
+                    id = turnId,
+                    sessionId = sid,
+                    role = ChatRole.Assistant,
+                    content = Str.toolImageGenerating,
+                    status = MessageStatus.Streaming,
+                    createdAtEpochMs = nowEpochMs() + 1,
+                    toolEvents = listOf(
+                        ToolTrace(
+                            phase = "call",
+                            toolCallId = turnId,
+                            toolName = "generate_image",
+                            arguments = prompt,
+                            phaseLabel = Str.toolImageGenerating,
+                        ),
+                    ),
+                )
+                val savedUser = saveBeforeSending(sid, route, revision) {
+                    container.sessionStore.appendTurn(userMessage, assistantMessage)
+                } ?: return@launch
+                assistantId = turnId
+                clearSentEntryDraft(sid)
+                val consumeDraft = matchesSentDraft(sid, stateAtSend)
+                if (consumeDraft) saveComposerDraft(sid, SessionDraft())
+                streamJobs[sid] = requireNotNull(currentCoroutineContext()[Job])
+                pendingSendReservations.remove(reservation)
+                preparing = false
+                updateRunningSessions()
+                updateVisibleSession(sid) {
+                    it.copy(
+                        draft = if (consumeDraft) "" else it.draft,
+                        pendingImages = if (consumeDraft) emptyList() else it.pendingImages,
+                        pendingFiles = if (consumeDraft) emptyList() else it.pendingFiles,
+                        isStreaming = true,
+                        streamingStatus = "tool:generate_image",
+                        chatError = null,
+                    )
+                }
+                taskNotifications.started(sid, turnId)
+                val references = loadImageBase64WithinBudget(savedUser.images)
+                val result = requestClient.models.generateImage(
+                    prompt = prompt,
+                    model = imageModel,
+                    groupName = imageGroup,
+                    referenceImages = references,
+                )
+                val image = org.agent567.android.core.api.resolveGeneratedImage(result) { url ->
+                    requestClient.models.downloadImageBytesDirect(url)
+                } ?: throw org.agent567.android.core.error.ImagePayloadException(
+                    if (result.url.isNullOrBlank() && result.b64Json.isNullOrBlank()) org.agent567.android.core.error.ImagePayloadProblem.Missing
+                    else org.agent567.android.core.error.ImagePayloadProblem.Invalid,
+                    Str.toolImageMissing,
+                )
+                val generated = MessageImage(
+                    id = "gen-${newMessageId()}",
+                    mimeType = image.mimeType,
+                    fileName = "generated.${image.extension}",
+                    base64Data = image.base64,
+                )
+                val persistedGenerated = container.sessionStore.persistMessageImages(listOf(generated))
+                val completion = if (references.isEmpty()) Str.toolImageComplete else Str.toolImageEditComplete
+                val description = result.textContent?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                val assistantComplete = assistantMessage.copy(
+                    content = completion + (description?.let { "\n\n$it" } ?: ""),
+                    status = MessageStatus.Complete,
+                    images = persistedGenerated,
+                    processingDurationMs = elapsedSince(assistantMessage.createdAtEpochMs),
+                    toolEvents = listOf(
+                        ToolTrace(
+                            phase = "completed",
+                            toolCallId = turnId,
+                            toolName = "generate_image",
+                            arguments = prompt,
+                            result = completion,
+                            phaseLabel = completion,
+                        ),
+                    ),
+                )
+                container.sessionStore.finishStreamingMessage(assistantComplete)
+                completed = true
+                taskNotifications.finished(sid, imageGenerated = true)
+            } catch (error: Throwable) {
+                if (error is CancellationException && !error.isChatNetworkLoss()) throw error
+                val sid = sessionId
+                if (sid != null && assistantId != null) withContext(NonCancellable) {
+                    val existing = container.sessionStore.getMessages(sid).lastOrNull { it.id == assistantId }
+                    if (existing != null) {
+                        container.sessionStore.finishStreamingMessage(
+                            existing.copy(status = MessageStatus.Error, errorMessage = error.message ?: Str.toolImageFailed, processingDurationMs = elapsedSince(existing.createdAtEpochMs)),
+                        )
+                    }
+                    taskNotifications.interrupted(sid)
+                    updateVisibleSession(sid) { current ->
+                        current.copy(chatError = UiError(Str.toolImageFailed, error.message ?: Str.toolImageFailed, UiErrorAction.None))
+                    }
+                } else {
+                    _state.update { current ->
+                        if (current.route == route) current.copy(chatError = UiError(Str.toolImageFailed, error.message ?: Str.toolImageFailed, UiErrorAction.None)) else current
+                    }
+                }
+            } finally {
+                if (preparing) pendingSendReservations.remove(reservation)
+                sessionId?.let { sid ->
+                    if (streamJobs[sid] === currentCoroutineContext()[Job]) {
+                        streamJobs.remove(sid)
+                        updateRunningSessions()
+                        taskNotifications.stopped(sid)
+                        updateVisibleSession(sid) { it.copy(isStreaming = false, streamingStatus = null) }
+                        advanceQueue(sid, completed)
+                    }
+                }
+            }
+        }
+    }
+
+    fun continueLastResponse(assistantId: String) {
+        sendMessage(retryPreviousTurn = false, continuationId = assistantId)
+    }
+
+    private fun sendMessage(
+        retryPreviousTurn: Boolean,
+        continuationId: String? = null,
+        queued: QueuedInput? = null,
+        following: Set<String> = emptySet(),
+    ) {
         val stateAtSend = _state.value
+        if (!stateAtSend.mainAccessGranted || stateAtSend.reasoningSaving) return
+        if (stateAtSend.pendingQuestion?.sessionId == stateAtSend.currentSessionId && stateAtSend.pendingQuestion != null) return
+        val continuing = continuationId != null
+        if (queued != null && stateAtSend.queuedInputs.firstOrNull() != queued) return
+        if (continuing && (stateAtSend.currentSessionId == null || (stateAtSend.route as? AppRoute.Chat)?.surface != ChatSurface.Cloud)) return
+        if (queued == null && !continuing && !retryPreviousTurn && (stateAtSend.route as? AppRoute.Chat)?.surface == ChatSurface.Cloud) {
+            val slash = parseMobileSlashRequest(stateAtSend.draft)
+            if (slash?.command?.id == "image") {
+                sendDirectImage(slash, stateAtSend)
+                return
+            }
+        }
         if ((stateAtSend.route as? AppRoute.Chat)?.surface == ChatSurface.Cloud) {
-            if (stateAtSend.active567Group == null) { setGroupWizardOpen(true); return }
+            if (stateAtSend.active567Group == null || isImageOnlyGroup(stateAtSend.active567Group)) { openModelGroups(); return }
             if (stateAtSend.chatSelectionRemoved != null) { setModelPicker(true); return }
             if (stateAtSend.imageGenEnabled && stateAtSend.imageSelectionRemoved != null) { setImagePickerOpen(true); return }
         }
         val requestClient = container.client
         val requestRouter = container.conversationRouterFor(requestClient)
-        val documents = stateAtSend.pendingFiles
-        val text = stateAtSend.draft
-        val images = stateAtSend.pendingImages
+        val abilityOwner = mobileAbilities.accountKey()
+        val abilityRevision = authRevision
+        val documents = if (continuing || queued != null) emptyList() else stateAtSend.pendingFiles
+        val text = queued?.text ?: if (continuing) CONTINUE_PROMPT else stateAtSend.draft
+        val images = if (continuing || queued != null) emptyList() else stateAtSend.pendingImages
         val activeSessionId = stateAtSend.currentSessionId
         if ((text.isEmpty() && images.isEmpty() && documents.isEmpty()) || activeSessionId?.let {
                 isSessionBusy(it) || it in retryPreparingSessions || it in contextOperations
@@ -3357,6 +5065,16 @@ class AppViewModel(
             if (_state.value.route != route || _state.value.currentSessionId != activeSessionId) return@launch
             val isDesktop = route.surface == ChatSurface.Desktop ||
                 activeSessionId?.let { container.sessionStore.getSession(it)?.origin == ConversationOrigin.Desktop } == true
+            val sessionBeforeSend = activeSessionId?.let { container.sessionStore.getSession(it) }
+            if (continuing && (isDesktop || sessionBeforeSend == null || sessionBeforeSend.pendingRemoteTurn != null)) return@launch
+            val needsWorkspaceLoad = route.surface == ChatSurface.Cloud && (
+                activeSessionId == null ||
+                    sessionBeforeSend == null ||
+                    !sessionBeforeSend.workspaceBindingInitialized ||
+                    sessionBeforeSend.workspaceProjectId != null
+                )
+            val workspaceReady = if (!isDesktop && needsWorkspaceLoad) ensureWorkspaceLoaded() else _state.value.workspaceLoaded
+            if (_state.value.route != route || _state.value.currentSessionId != activeSessionId) return@launch
             if (documents.isNotEmpty() && !isDesktop) {
                 val error = UiError(
                     title = Str.sendFileUnsupportedTitle,
@@ -3373,8 +5091,8 @@ class AppViewModel(
                 openLogin()
                 return@launch
             }
-            val model = (stateAtSend.models.firstOrNull { it.id == stateAtSend.selectedModelId }
-                ?: stateAtSend.models.firstOrNull())?.let { requestClient.models.resolveContext(it, stateAtSend.active567Group) }
+            val model = if (isDesktop) null else stateAtSend.selectedConversationModel()
+                ?.let { requestClient.models.resolveContext(it, stateAtSend.active567Group) }
             if (!isDesktop && container.networkAvailability.value == NetworkAvailability.Unavailable) {
                 val error = UiError("网络已断开", "网络恢复后再发送，草稿和附件已保留。")
                 if (activeSessionId != null) updateVisibleSession(activeSessionId) { it.copy(chatError = error) }
@@ -3406,27 +5124,28 @@ class AppViewModel(
                     }
                     return@launch
                 }
-                val session =
+                val session = saveBeforeSending(null, route, abilityRevision) {
                     container.sessionStore.createSession(
                         modelId = model?.id,
                         modelName = model?.name,
                         origin = origin,
                         remoteDeviceId = route.deviceId,
+                        workspaceProjectId = stateAtSend.workspaceProjectId.takeIf { origin == ConversationOrigin.Cloud },
                     )
+                } ?: return@launch
                 sessionId = session.id
-                if (_state.value.route == route && _state.value.currentSessionId == null) {
-                    attachSession(sessionId)
-                    _state.update {
-                        it.copy(
-                            route = route.copy(sessionId = sessionId),
-                        )
-                    }
-                }
+                if (!attachFirstTurn(stateAtSend, sessionId, abilityRevision)) return@launch
             }
 
             val sid = sessionId
             var session = container.sessionStore.getSession(sid) ?: return@launch
             if (session.pendingRemoteTurn != null) return@launch
+            if (session.origin == ConversationOrigin.Cloud && !session.workspaceBindingInitialized && workspaceReady) {
+                val projectId = session.workspaceProjectId
+                    ?.takeIf { candidate -> container.localWorkspace.projects.value.any { it.id == candidate } }
+                container.sessionStore.bindWorkspaceProject(sid, projectId)
+                session = container.sessionStore.getSession(sid) ?: return@launch
+            }
             if (session.origin == ConversationOrigin.Desktop &&
                 (session.remoteSessionId == null || desktopSessionModelJobs.containsKey(sid))
             ) {
@@ -3438,13 +5157,43 @@ class AppViewModel(
                     return@launch
                 }
             }
+            if (session.origin == ConversationOrigin.Desktop) {
+                val current = _state.value
+                if (current.currentSessionId != sid) return@launch
+                val key = current.desktopSelectedModelId ?: session.modelId
+                if (current.desktopModelUnavailable || (key != null &&
+                    (isImageOnlyGroup(key.substringBefore('/')) || groupModelKind(key.substringAfter('/')) == GroupModelKind.ImageOnly))) {
+                    setSessionError(sid, RemoteConversationException("请先切换可用的电脑对话模型，再发送。"))
+                    setModelPicker(true)
+                    return@launch
+                }
+            }
             if (session.origin == ConversationOrigin.Cloud && model == null) {
                 showNoModelError()
                 return@launch
             }
+            suspend fun continuationIsCurrent(): Boolean {
+                if (continuationId == null) return true
+                val latest = container.sessionStore.getSession(sid) ?: return false
+                val messages = container.sessionStore.getMessages(sid)
+                if (_state.value.route != route || _state.value.currentSessionId != sid || latest.pendingRemoteTurn != null) return false
+                if (latest.workspaceProjectId != stateAtSend.workspaceProjectId || latest.context != session.context ||
+                    !mobileContext.canContinue(messages, latest.context, continuationId)
+                ) {
+                    updateVisibleSession(sid) { it.copy(chatError = UiError("无法继续", "项目、会话或上下文已更改，请核对后再发送。")) }
+                    return false
+                }
+                return true
+            }
+            if (!continuationIsCurrent()) return@launch
             val modelWindow = model?.contextWindow?.takeIf { it > 0 }
             if (session.origin == ConversationOrigin.Cloud && session.context.autoCompactionEnabled && model != null && modelWindow != null) {
-                val newInputTokens = MobileContextManager.estimateText(text) + images.size * 2048L + 32L
+                val resumed = if (continuing) container.sessionStore.getMessages(sid).lastOrNull() else null
+                val extraContext = resumed?.continuationContext()?.let {
+                    val alreadyCounted = if (resumed.status == MessageStatus.Aborted) MobileContextManager.estimateText(resumed.conversationText) else 0L
+                    MobileContextManager.estimateText(it.conversationText) - alreadyCounted
+                } ?: 0L
+                val newInputTokens = MobileContextManager.estimateText(text) + images.size * 2048L + 32L + extraContext
                 val outputReserve = minOf(model.maxTokens ?: maxOf(1024L, modelWindow / 5), modelWindow / 4).coerceAtLeast(128L)
                 val inputBudget = (modelWindow - outputReserve).coerceAtLeast(1L)
                 try {
@@ -3471,22 +5220,16 @@ class AppViewModel(
                     updateVisibleSession(sid) { it.copy(contextBusy = false, streamingStatus = null) }
                 }
             }
-            val persistedImages = try {
-                container.sessionStore.persistMessageImages(images)
-            } catch (error: Exception) {
-                pendingSendReservations.remove(sendReservation)
-                setSessionError(sid, error)
-                return@launch
-            }
-            val userMsg =
+            val outgoing =
                 LocalMessage(
-                    id = newMessageId(),
+                    id = queued?.id ?: newMessageId(),
                     sessionId = sid,
                     role = ChatRole.User,
                     content = text,
                     status = MessageStatus.Complete,
                     createdAtEpochMs = nowEpochMs(),
-                    images = persistedImages,
+                    images = images,
+                    continuesAssistantId = continuationId,
                     files = if (documents.isEmpty()) emptyList() else withContext(Dispatchers.Default) {
                         documents.map { file -> MessageFileAttachment(file.id, file.fileName, file.mimeType, file.bytes.size.toLong(),
                             org.agent567.android.data.session.sha256MigrationArchive(file.bytes), file.readScope) }
@@ -3513,8 +5256,21 @@ class AppViewModel(
                     status = MessageStatus.Streaming,
                     createdAtEpochMs = nowEpochMs() + 1,
                 )
-            container.sessionStore.upsertMessage(userMsg)
-            container.sessionStore.upsertMessage(assistantMsg)
+            if (!continuationIsCurrent()) return@launch
+            if (queued != null) {
+                val committed = container.sessionStore.getMessages(sid).any { it.id == queued.id || queued.id in it.insertedInputIds }
+                if (authRevision != abilityRevision || _state.value.currentSessionId != sid ||
+                    _state.value.queuedInputs.firstOrNull() != queued || _state.value.route != route) return@launch
+                if (committed) {
+                    consumeQueuedInputs(sid, setOf(queued.id))
+                    return@launch
+                }
+            }
+            val userMsg = saveBeforeSending(sid, route, abilityRevision) {
+                container.sessionStore.appendTurn(outgoing, assistantMsg)
+            } ?: return@launch
+            clearSentEntryDraft(sid)
+            if (queued != null && authRevision == abilityRevision) consumeQueuedInputs(sid, setOf(queued.id))
             if (pendingTurnId != null) {
                 container.sessionStore.updateSession(
                     session.copy(
@@ -3528,8 +5284,7 @@ class AppViewModel(
                     ),
                 )
             }
-            val latestDraft = composerDrafts[sid]
-            val consumeDraft = latestDraft == null || (latestDraft.text == text && latestDraft.images.map { it.id } == images.map { it.id } && latestDraft.files.map { it.id } == documents.map { it.id })
+            val consumeDraft = queued == null && !continuing && matchesSentDraft(sid, stateAtSend)
             if (consumeDraft) saveComposerDraft(sid, org.agent567.android.domain.session.SessionDraft())
             inputPredictionsBySession.remove(sid)
             inputPredictionLoadingSessions.remove(sid)
@@ -3554,6 +5309,11 @@ class AppViewModel(
                     taskNotifications.started(sid, assistantId)
                     val assembledBuilder = StringBuilder()
                     var toolEvents = emptyList<ToolTrace>()
+                    fun toolPosition(id: String): Int? {
+                        val existing = toolEvents.find { it.toolCallId == id }
+                        if (existing != null) return existing.textOffset
+                        return org.agent567.android.core.model.withoutInlineImageData(assembledBuilder.toString()).length
+                    }
                     var assistantSources = assistantMsg.sources
                     var assistantImages = assistantMsg.images
                     var usage: TokenUsage? = null
@@ -3562,13 +5322,18 @@ class AppViewModel(
                     var hasPublishedDelta = false
                     var responseTruncated = false
                     var generationError: String? = null
+                    var pauseReason: String? = null
                     var recoveryNeedsHistory = false
                     var historyRequired = false
                     var remoteSessionSynced = session.remoteSessionId != null
                     var latestReplayState: AssistantReplayState? = null
                     val handledLocalImageToolIds = mutableSetOf<String>()
+                    val localToolResults = linkedMapOf<String, ChatStreamEvent.Tool>()
+                    val persistedLocalToolCallIds = mutableSetOf<String>()
 
                     var terminalPublished = false
+                    var queueCanAdvance = false
+                    var supplementedPrompt = userMsg
 
                     fun makeSnapshot(status: MessageStatus = MessageStatus.Streaming): LocalMessage {
                         val contentStr = assembledBuilder.toString()
@@ -3590,14 +5355,14 @@ class AppViewModel(
                         return assistantMsg.copy(
                             content = contentStr,
                             status = finalStatus,
-                            errorMessage = generationError,
+                            errorMessage = generationError ?: pauseReason,
                             processingDurationMs = if (status == MessageStatus.Streaming) null else elapsedSince(assistantMsg.createdAtEpochMs),
                             images = assistantImages,
                             sources = assistantSources,
                             toolEvents = toolEvents,
                             usage = usage,
                             contextPercent = contextPercent,
-                            pendingQuestion = pendingQuestion,
+                            pendingQuestion = pendingQuestion.forMessage(),
                             replayState = persistedReplayState,
                             awaitingDesktopHistory = historyRequired,
                         )
@@ -3617,11 +5382,79 @@ class AppViewModel(
                             if (snapshot.status == MessageStatus.Streaming) {
                                 container.sessionStore.updateInMemoryStreamingMessage(snapshot)
                                 container.sessionStore.checkpointStreamingMessage(snapshot)
+                                reconcileQuestionWrite(snapshot.pendingQuestion)
                             } else {
                                 container.sessionStore.finishStreamingMessage(snapshot)
+                                if (snapshot.status == MessageStatus.Complete) {
+                                    snapshot.replayState?.toolCalls.orEmpty().forEachIndexed { index, call ->
+                                        val callId = call.id.substringBefore('|')
+                                        val event = localToolResults[callId] ?: return@forEachIndexed
+                                        if (!persistedLocalToolCallIds.add(callId)) return@forEachIndexed
+                                        container.sessionStore.upsertMessage(
+                                            LocalMessage(
+                                                id = "tool-$callId",
+                                                sessionId = sid,
+                                                role = ChatRole.Tool,
+                                                content = event.result.orEmpty(),
+                                                status = MessageStatus.Complete,
+                                                createdAtEpochMs = assistantMsg.createdAtEpochMs + index + 1,
+                                                toolCallId = call.id,
+                                            ),
+                                        )
+                                    }
+                                }
+                                queueCanAdvance = snapshot.status == MessageStatus.Complete && !historyRequired
                                 terminalPublished = true
                             }
                         }
+                        val localToolExecutor = if (session.origin == ConversationOrigin.Cloud) {
+                            val workspace = LocalWorkspaceToolExecutor(
+                                repository = container.localWorkspace,
+                                projectId = session.workspaceProjectId
+                                    ?.takeIf { workspaceReady }
+                                    ?.takeIf { projectId -> container.localWorkspace.projects.value.any { it.id == projectId } },
+                                allowWrites = stateAtSend.workspaceAiWriteEnabled,
+                                allowExecution = stateAtSend.workspaceAiExecuteEnabled,
+                                termuxBridge = container.termuxBridge,
+                                externalRootUri = stateAtSend.workspaceExternalRootUri,
+                                allowWritesProvider = { container.preferences.workspaceAiWriteEnabled.value },
+                                allowExecutionProvider = { container.preferences.workspaceAiExecuteEnabled.value },
+                                externalRootUriProvider = { container.localWorkspace.externalRootUri.value },
+                                webSearch = if (stateAtSend.workspaceWebSearchEnabled) container::webSearch else null,
+                                webSearchEnabledProvider = { container.preferences.workspaceWebSearchEnabled.value },
+                                projectIdProvider = { container.sessionStore.getSession(sid)?.workspaceProjectId },
+                                installSourceProvider = { container.preferences.termuxInstallSource.value },
+                                confirmInstall = { packageName -> confirmTermuxInstall(sid, packageName, this) },
+                                installations = termuxInstallations,
+                            )
+                            MobileAbilityTools(
+                                workspace, mobileAbilities, abilityOwner,
+                                isCurrent = {
+                                    authRevision == abilityRevision && _state.value.currentSessionId == sid &&
+                                        _state.value.route is AppRoute.Chat
+                                },
+                                confirm = { confirmAbility(sid, it) },
+                                steering = {
+                                    withContext(Dispatchers.Main.immediate) {
+                                        if (_state.value.currentSessionId != sid || authRevision != abilityRevision ||
+                                            _state.value.route !is AppRoute.Chat) return@withContext emptyList()
+                                        val additions = _state.value.queuedInputs.takeWhile { it.insert && it.id in activeQueueIds }
+                                        if (additions.isEmpty()) return@withContext emptyList()
+                                        val ids = additions.mapTo(mutableSetOf()) { it.id }
+                                        val amended = supplementedPrompt.copy(
+                                            content = supplementedPrompt.content + additions.joinToString("") { "\n\n补充：${it.text}" },
+                                            insertedInputIds = supplementedPrompt.insertedInputIds + ids,
+                                        )
+                                        container.sessionStore.upsertMessage(amended)
+                                        currentCoroutineContext().ensureActive()
+                                        if (authRevision != abilityRevision) throw CancellationException("Account changed")
+                                        supplementedPrompt = amended
+                                        consumeQueuedInputs(sid, ids)
+                                        additions.map { it.text }
+                                    }
+                                },
+                            )
+                        } else null
                         requestRouter
                             .stream(
                                 session = session,
@@ -3632,7 +5465,7 @@ class AppViewModel(
                                 retryPreviousTurn = retryPreviousTurn,
                                 remoteTurnId = pendingTurnId,
                                 desktopPromptText = buildString {
-                                    append(stateAtSend.draft)
+                                    append(text)
                                     documents.filter { it.readScope.isNotBlank() }.forEach { document -> append("\n\n[Attachment reading scope requested by user] ").append(document.fileName).append(": ").append(document.readScope) }
                                 },
                                 desktopFiles = documents.map { document ->
@@ -3642,9 +5475,11 @@ class AppViewModel(
                                         bytes = document.bytes,
                                     )
                                 },
+                                toolExecutor = localToolExecutor,
                             )
                             .collect { event ->
                                 if (terminalPublished) return@collect
+                                val inputRevision = questionRevision
                                 if (session.origin == ConversationOrigin.Desktop && !remoteSessionSynced) {
                                     val recoveredRemoteId = (event as? ChatStreamEvent.Snapshot)?.remoteSessionId
                                     remoteSessionSynced = syncResolvedRemoteSessionMetadata(sid, pendingTurnId, fetchTitle = false, recoveredRemoteId = recoveredRemoteId) != null
@@ -3665,14 +5500,10 @@ class AppViewModel(
                                         if (event.truncated) assembledBuilder.append(RECOVERY_TRUNCATION_NOTICE)
                                         hasPublishedDelta = assembledBuilder.isNotEmpty()
                                         toolEvents = event.tools.map { tool ->
-                                            ToolTrace(tool.phase, tool.toolCallId, tool.toolName, tool.detail?.boundedForStorage(), tool.durationMs, tool.arguments?.boundedForStorage(), tool.result?.boundedForStorage(), tool.phaseLabel)
+                                            ToolTrace(tool.phase, tool.toolCallId, tool.toolName, tool.detail?.boundedForStorage(), tool.durationMs, tool.arguments?.boundedForStorage(), tool.result?.boundedForStorage(), tool.phaseLabel,
+                                                textOffset = toolEvents.firstOrNull { it.toolCallId == tool.toolCallId }?.textOffset)
                                         }
-                                        val localQuestion = _state.value.pendingQuestion?.takeIf { it.sessionId == sid }
-                                            ?: container.sessionStore.getMessages(sid).lastOrNull { it.id == assistantId }?.pendingQuestion
-                                        pendingQuestion = event.input?.takeIf { event.state !in setOf("completed", "error", "aborted") && (sid to it.requestId) !in answeredQuestionRequests }?.let {
-                                            if (localQuestion?.requestId == it.requestId && localQuestion.questions == it.questions) localQuestion
-                                            else PendingQuestion(sid, it.requestId, it.questions)
-                                        }
+                                        pendingQuestion = receiveSnapshotQuestion(sid, event, inputRevision, pendingQuestion)
                                         event.usage?.let { usage = it.usage; contextPercent = it.contextPercent }
                                         flushAllImmediate(MessageStatus.Streaming)
                                         // Fetch once the recovered turn stops changing this message.
@@ -3683,7 +5514,7 @@ class AppViewModel(
                                             }
                                         }
                                         setStreamStatus(sid, if (event.state == "running") { if (hasPublishedDelta) "running" else "waiting_response" } else event.state)
-                                        updateVisibleSession(sid) { it.copy(pendingQuestion = pendingQuestion, chatError = null) }
+                                        updateVisibleSession(sid) { it.copy(chatError = null) }
                                     }
                                     is ChatStreamEvent.Delta -> {
                                         if (event.sources.isNotEmpty()) assistantSources = org.agent567.android.core.model.normalizeChatSources(assistantSources + event.sources)
@@ -3708,6 +5539,7 @@ class AppViewModel(
                                         // A response to a pending question may resume with a tool event.
                                         // The tool event is the durable boundary that clears the prompt.
                                         val isImageGen = event.toolName == "generate_image"
+                                        if (observedQuestionId == null) clearTurnQuestion(sid, pendingQuestion?.requestId)
                                         pendingQuestion = null
                                         if (event.phase in setOf("call", "generating", "started", "updated", "phase", "arguments")) {
                                             val activity = toolActivityLabel(event.toolName, event.phaseLabel)
@@ -3782,6 +5614,7 @@ class AppViewModel(
                                                     arguments = event.arguments,
                                                     result = event.result,
                                                     phaseLabel = displayLabel,
+                                                    textOffset = toolPosition(event.toolCallId),
                                                 ),
                                             )
                                             flushAllImmediate()
@@ -3881,6 +5714,9 @@ class AppViewModel(
                                                 }
                                             }
                                         } else {
+                                            if (shouldPersistMobileToolResult(event.toolName) && event.phase in setOf("completed", "complete")) {
+                                                localToolResults[event.toolCallId.substringBefore('|')] = event
+                                            }
                                             toolEvents = mergeToolTrace(
                                                 toolEvents,
                                                 ToolTrace(
@@ -3892,19 +5728,21 @@ class AppViewModel(
                                                     arguments = event.arguments?.take(1200),
                                                     result = event.result?.take(1200),
                                                     phaseLabel = event.phaseLabel?.take(160),
+                                                    textOffset = toolPosition(event.toolCallId),
                                                 ),
                                             )
                                             flushAllImmediate(MessageStatus.Streaming)
                                         }
                                     }
                                     is ChatStreamEvent.UserInputRequired -> {
-                                        container.conversationRouter.resolvedRemoteSessionId(session.id)?.let { remoteId ->
-                                            container.sessionStore.updateSession(session.copy(remoteSessionId = remoteId))
+                                        if ((sid to event.requestId) in answeredQuestionRequests) return@collect
+                                        container.conversationRouter.resolvedRemoteSessionId(sid)?.let { remoteId ->
+                                            val latest = container.sessionStore.getSession(sid) ?: return@collect
+                                            if (latest.remoteSessionId != remoteId) container.sessionStore.updateSession(latest.copy(remoteSessionId = remoteId))
+                                            watchDesktopQuestions(sid, remoteId)
                                         }
-                                        taskNotifications.needsInput(sid, event.requestId)
-                                        pendingQuestion = PendingQuestion(sid, event.requestId, event.questions)
+                                        pendingQuestion = receiveQuestion(sid, event, inputRevision, notify = true)
                                         flushAllImmediate()
-                                        updateVisibleSession(sid) { it.copy(pendingQuestion = pendingQuestion) }
                                     }
                                     is ChatStreamEvent.State -> {
                                         when (event.value) {
@@ -3917,6 +5755,7 @@ class AppViewModel(
                                                             pendingRemoteTurn = pending?.copy(remoteSessionId = event.detail),
                                                         ),
                                                     )
+                                                    watchDesktopQuestions(sid, event.detail)
                                                 }
                                             }
                                             "usage" -> {
@@ -3926,6 +5765,7 @@ class AppViewModel(
                                             }
                                             "error" -> {
                                                 generationError = event.detail ?: "桌面执行失败"
+                                                clearTurnQuestion(sid, pendingQuestion?.requestId)
                                                 pendingQuestion = null
                                                 flushAllImmediate(MessageStatus.Error)
                                                 if (!historyRequired) clearPendingRemoteTurn(sid, pendingTurnId)
@@ -3944,29 +5784,43 @@ class AppViewModel(
                                             "running" -> setStreamStatus(sid, if (hasPublishedDelta) "running" else "waiting_response")
                                             "retrying", "compacting", "preparing", "background" -> setStreamStatus(sid, event.value)
                                             "aborted" -> {
+                                                if (session.origin == ConversationOrigin.Cloud && event.detailCode == "local_tool_round_limit") {
+                                                    pauseReason = event.detail
+                                                }
                                                 taskNotifications.interrupted(sid)
+                                                clearTurnQuestion(sid, pendingQuestion?.requestId)
                                                 pendingQuestion = null
                                                 flushAllImmediate(MessageStatus.Aborted)
                                                 if (!historyRequired) clearPendingRemoteTurn(sid, pendingTurnId)
-                                                updateVisibleSession(sid) { it.copy(pendingQuestion = null) }
                                                 setStreamStatus(sid, null)
                                             }
                                             "completed" -> setStreamStatus(sid, null)
                                         }
                                     }
-                                    is ChatStreamEvent.Finished -> event.usage?.let {
-                                        usage = it
-                                        flushAllImmediate()
+                                    is ChatStreamEvent.Finished -> {
+                                        if (session.origin == ConversationOrigin.Cloud && event.finishReason == "length" && assembledBuilder.isNotBlank()) {
+                                            pauseReason = "本次回复达到模型输出长度上限，可以继续。"
+                                        }
+                                        event.usage?.let {
+                                            usage = it
+                                            flushAllImmediate()
+                                        }
                                     }
                                     is ChatStreamEvent.ReplayState -> {
                                         latestReplayState = event.replayState
                                     }
                                     ChatStreamEvent.Done -> {
+                                        clearTurnQuestion(sid, pendingQuestion?.requestId)
                                         pendingQuestion = null
+                                        if (pauseReason != null) {
+                                            flushAllImmediate(MessageStatus.Aborted)
+                                            taskNotifications.interrupted(sid)
+                                            setStreamStatus(sid, null)
+                                            return@collect
+                                        }
                                         flushAllImmediate(MessageStatus.Complete)
                                         if (!historyRequired) clearPendingRemoteTurn(sid, pendingTurnId)
                                         if (generationError != null) taskNotifications.interrupted(sid) else taskNotifications.finished(sid, assistantImages.isNotEmpty())
-                                        updateVisibleSession(sid) { it.copy(pendingQuestion = null) }
                                         setStreamStatus(sid, null)
                                         val predictionModelId = model?.id ?: session.modelId
                                         if (
@@ -4071,6 +5925,7 @@ class AppViewModel(
                             }
                         // A provider may close the flow normally without a separate Done event.
                         if (!terminalPublished) {
+                            clearTurnQuestion(sid, pendingQuestion?.requestId)
                             pendingQuestion = null
                             flushAllImmediate(MessageStatus.Complete)
                             if (!historyRequired) clearPendingRemoteTurn(sid, pendingTurnId)
@@ -4090,7 +5945,23 @@ class AppViewModel(
                             mobileContext.selectForPrompt(storedHistory.filterNot { it.id == assistantId }, context, userMsg)
                         } else historyMessages
                         val builtHistory = buildChatHistory(selectedHistory)
-                        val history = if (session.origin == ConversationOrigin.Cloud) mobileContext.referenceMessages(context) + builtHistory else builtHistory
+                        val workspaceProject = session.workspaceProjectId
+                            ?.let { projectId -> container.localWorkspace.projects.value.firstOrNull { it.id == projectId } }
+                        val workspaceContext = if (session.origin == ConversationOrigin.Cloud) {
+                            ChatMessage(
+                                ChatRole.System,
+                                buildMobileWorkspaceAgentContext(
+                                    hasBoundProject = workspaceProject != null,
+                                    allowWrites = stateAtSend.workspaceAiWriteEnabled,
+                                    allowExecution = stateAtSend.workspaceAiExecuteEnabled,
+                                    webSearchEnabled = stateAtSend.workspaceWebSearchEnabled,
+                                    supportsTools = model?.tools != false,
+                                ) + if (model?.tools != false && authRevision == abilityRevision && mobileAbilities.accountKey() == abilityOwner) mobileAbilities.prompt() else "",
+                            )
+                        } else null
+                        val history = if (session.origin == ConversationOrigin.Cloud) {
+                            mobileContext.referenceMessages(context) + listOfNotNull(workspaceContext) + builtHistory
+                        } else builtHistory
                         collectAssistant(history)
                         if (session.origin == ConversationOrigin.Desktop) {
                             syncResolvedRemoteSessionMetadata(sid, pendingTurnId = null, fetchTitle = !historyRequired)
@@ -4115,6 +5986,7 @@ class AppViewModel(
                             val stopped = t is CancellationException && !networkLost
                             if (stopped) taskNotifications.stopped(sid) else taskNotifications.interrupted(sid)
                             val ui = ErrorMapper.from(if (networkLost) ChatNetworkLostException() else t)
+                            clearTurnQuestion(sid, pendingQuestion?.requestId)
                             pendingQuestion = null
                             val status = if (stopped) MessageStatus.Aborted else MessageStatus.Error
                             container.sessionStore.finishStreamingMessage(
@@ -4144,6 +6016,7 @@ class AppViewModel(
                             taskNotifications.stopped(sid)
                             streamStatuses.remove(sid)
                             updateVisibleSession(sid) { it.copy(isStreaming = false, streamingStatus = null) }
+                            advanceQueue(sid, queueCanAdvance && authRevision == abilityRevision && !recoveryNeedsHistory)
                             if (terminalPublished && recoveryNeedsHistory && _state.value.currentSessionId == sid) {
                                 val remoteId = container.sessionStore.getSession(sid)?.remoteSessionId
                                     ?: container.conversationRouter.resolvedRemoteSessionId(sid)
@@ -4156,23 +6029,200 @@ class AppViewModel(
                 }
             remoteRecoveryJobs.remove(sid)?.cancel()
             streamJobs[sid] = streamJob
+            if (queued != null && authRevision == abilityRevision && _state.value.currentSessionId == sid) {
+                activeQueueIds.addAll(following)
+            }
             updateRunningSessions()
             pendingSendReservations.remove(sendReservation)
             streamJob.start()
         }.invokeOnCompletion { pendingSendReservations.remove(sendReservation) }
     }
 
+    private fun stopQuestionObservation() {
+        desktopQuestionJob?.cancel()
+        desktopQuestionJob = null
+        questionSubscription = null
+        observedQuestionId = null
+        hasRemoteQuestionState = false
+        questionRevision++
+    }
+
+    private fun resumeDesktopQuestions(newlyOnline: Set<String>? = null) {
+        val state = _state.value
+        val route = state.route as? AppRoute.Chat ?: return
+        val sid = route.sessionId ?: return
+        if (route.surface != ChatSurface.Desktop || state.currentSessionId != sid) return
+        val session = container.sessionStore.sessions.value.firstOrNull { it.id == sid } ?: return
+        val deviceId = session.remoteDeviceId ?: return
+        if (newlyOnline != null && deviceId !in newlyOnline) return
+        if (container.remoteConversationGateway.devices.value.none { it.id == deviceId && it.status == DeviceStatus.Online }) return
+        val remoteId = session.remoteSessionId
+        if (remoteId != null) watchDesktopQuestions(sid, remoteId)
+        if (session.pendingRemoteTurn != null) resumePendingRemoteTurn(sid)
+        else if (remoteId != null && !isSessionBusy(sid)) loadDesktopSessionDetail(sid, remoteId)
+    }
+
+    private fun ChatStreamEvent.UserInputRequired.matches(question: PendingQuestion?): Boolean =
+        question?.requestId == requestId && question.questions == questions && question.isSandboxApproval == isSandboxApproval
+
+    // Publish before any message IO. A suspended checkpoint must never publish its old UI state on return.
+    private fun receiveQuestion(
+        sid: String,
+        input: ChatStreamEvent.UserInputRequired,
+        revision: Long,
+        cached: PendingQuestion? = null,
+        fromObserver: Boolean = false,
+        notify: Boolean = false,
+    ): PendingQuestion? {
+        if ((sid to input.requestId) in answeredQuestionRequests) return null
+        val state = _state.value
+        val visible = state.currentSessionId == sid
+        val current = state.pendingQuestion?.takeIf { visible && it.sessionId == sid }
+        if (visible && (revision != questionRevision ||
+                (!fromObserver && observedQuestionId != null && observedQuestionId != input.requestId))) {
+            return current?.takeIf { input.matches(it) }
+        }
+        if (input.isSandboxApproval) {
+            val deviceId = container.sessionStore.sessions.value.firstOrNull { it.id == sid }?.remoteDeviceId
+            if (container.remoteConversationGateway.devices.value.none { it.id == deviceId && it.status == DeviceStatus.Online }) return null
+        }
+        val next = current?.takeIf { input.matches(it) }
+            ?: cached?.takeIf { it.sessionId == sid && !it.isSandboxApproval && input.matches(it) }
+            ?: PendingQuestion(sid, input.requestId, input.questions, isSandboxApproval = input.isSandboxApproval)
+        if (visible) {
+            if (fromObserver) observedQuestionId = input.requestId
+            hasRemoteQuestionState = true
+            if (current != next) {
+                questionRevision++
+                updateVisibleSession(sid) { it.copy(pendingQuestion = next) }
+            }
+        }
+        if (notify && current != next) taskNotifications.needsInput(sid, input.requestId)
+        return next
+    }
+
+    private fun receiveSnapshotQuestion(
+        sid: String,
+        snapshot: ChatStreamEvent.Snapshot,
+        revision: Long,
+        previous: PendingQuestion?,
+    ): PendingQuestion? {
+        val terminal = snapshot.state in setOf("completed", "error", "aborted")
+        val input = snapshot.input
+        if (!terminal && input != null) return receiveQuestion(sid, input, revision, previous)
+        if (_state.value.currentSessionId == sid && revision == questionRevision) {
+            val cached = !hasRemoteQuestionState
+            hasRemoteQuestionState = true
+            if (observedQuestionId == null || terminal) {
+                clearTurnQuestion(sid, previous?.requestId ?: _state.value.pendingQuestion?.requestId?.takeIf { cached })
+            }
+        }
+        return null
+    }
+
+    private fun PendingQuestion?.forMessage(): PendingQuestion? {
+        val question = this ?: return null
+        if (question.isSandboxApproval || (question.sessionId to question.requestId) in answeredQuestionRequests) return null
+        val state = _state.value
+        val latest = if (state.currentSessionId == question.sessionId && hasRemoteQuestionState) {
+            state.pendingQuestion?.takeIf { it.sessionId == question.sessionId && it.requestId == question.requestId &&
+                it.questions == question.questions && !it.isSandboxApproval } ?: return null
+        } else question
+        return latest.copy(customAnswers = emptyMap())
+    }
+
+    // A choice or receipt can arrive while the first row containing this request is still being written.
+    private fun reconcileQuestionWrite(written: PendingQuestion?) {
+        if (written == null) return
+        val latest = written.forMessage()
+        if (latest != written) saveQuestion(written.sessionId, written.requestId, latest)
+    }
+
+    private fun clearTurnQuestion(sid: String, requestId: String?) {
+        val current = _state.value.pendingQuestion ?: return
+        if (current.sessionId != sid || current.requestId != requestId) return
+        questionRevision++
+        if (_state.value.currentSessionId == sid && observedQuestionId == requestId) observedQuestionId = null
+        _state.update { state -> if (state.pendingQuestion == current) state.copy(pendingQuestion = null) else state }
+    }
+
+    private fun resolveQuestion(sid: String, requestId: String) {
+        if (!answeredQuestionRequests.add(sid to requestId)) return
+        clearTurnQuestion(sid, requestId)
+        saveQuestion(sid, requestId, null)
+    }
+
+    private fun saveQuestion(sid: String, requestId: String, question: PendingQuestion?) {
+        viewModelScope.launch {
+            try {
+                questionWrites.withLock {
+                    val selection = question?.copy(customAnswers = emptyMap())
+                    if (selection != null && _state.value.pendingQuestion?.copy(customAnswers = emptyMap()) != selection) return@withLock
+                    container.sessionStore.updatePendingQuestion(sid, requestId, selection)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // A local cache failure must not undo a desktop receipt or trigger a second response.
+            }
+        }
+    }
+
+    // A desktop-originated turn has no mobile streaming job. Listen from session.open until detach.
+    private fun watchDesktopQuestions(sid: String, remoteId: String) {
+        if (_state.value.currentSessionId != sid) return
+        val key = sid to remoteId
+        if (questionSubscription == key && desktopQuestionJob?.isActive == true) return
+        if (questionSubscription != null && questionSubscription != key) stopQuestionObservation()
+        questionSubscription = key
+        desktopQuestionJob = viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            container.remoteConversationGateway.observeDesktopQuestions(sid, remoteId).collect { update ->
+                val state = _state.value
+                if (state.currentSessionId != sid || questionSubscription != key) return@collect
+                val input = update.pending
+                val resolved = update.resolvedRequestId
+                when {
+                    resolved != null -> resolveQuestion(sid, resolved)
+                    input != null -> receiveQuestion(sid, input, questionRevision, fromObserver = true, notify = true)
+                    !hasRemoteQuestionState -> {
+                        // An empty history page can invalidate a cached hint, never a live request.
+                        hasRemoteQuestionState = true
+                        clearTurnQuestion(sid, state.pendingQuestion?.requestId)
+                    }
+                }
+            }
+        }
+    }
+
+    fun setCustomQuestionAnswer(question: String, value: String) {
+        val before = _state.value.pendingQuestion
+        _state.update { state ->
+            val pending = state.pendingQuestion ?: return@update state
+            if (pending.isSandboxApproval || state.isQuestionSubmitting || pending.sessionId != state.currentSessionId) return@update state
+            val item = pending.questions.firstOrNull { it.question == question } ?: return@update state
+            val updated = pending.copy(
+                selections = if (item.multiSelect || value.isBlank()) pending.selections else pending.selections - question,
+                customAnswers = pending.customAnswers + (question to value),
+            )
+            state.copy(pendingQuestion = updated)
+        }
+        val after = _state.value.pendingQuestion ?: return
+        if (before?.selections != after.selections) saveQuestion(after.sessionId, after.requestId, after)
+    }
+
     fun toggleQuestionOption(question: String, label: String) {
         val pending = _state.value.pendingQuestion ?: return
+        if (_state.value.isQuestionSubmitting || pending.sessionId != _state.value.currentSessionId) return
         val item = pending.questions.firstOrNull { it.question == question } ?: return
+        if (item.options.none { it.label == label }) return
         val current = pending.selections[question].orEmpty()
         val next = if (label in current) current - label else if (item.multiSelect) current + label else listOf(label)
-        val updated = pending.copy(selections = pending.selections + (question to next))
+        val updated = pending.copy(
+            selections = pending.selections + (question to next),
+            customAnswers = if (item.multiSelect) pending.customAnswers else pending.customAnswers - question,
+        )
         _state.update { it.copy(pendingQuestion = updated) }
-        viewModelScope.launch {
-            val message = container.sessionStore.getMessages(pending.sessionId).lastOrNull { it.pendingQuestion?.requestId == pending.requestId }
-            if (message != null) container.sessionStore.upsertMessage(message.copy(pendingQuestion = updated))
-        }
+        if (!pending.isSandboxApproval) saveQuestion(pending.sessionId, pending.requestId, updated)
     }
 
     private fun mergeToolTrace(existing: List<ToolTrace>, next: ToolTrace): List<ToolTrace> {
@@ -4193,6 +6243,7 @@ class AppViewModel(
                     arguments = bounded.arguments ?: previous.arguments,
                     result = bounded.result ?: previous.result,
                     phaseLabel = bounded.phaseLabel ?: previous.phaseLabel,
+                    textOffset = previous.textOffset,
                 )
         }
     }
@@ -4373,31 +6424,53 @@ class AppViewModel(
         else -> "png"
     }
 
-    private val answeredQuestionRequests = mutableSetOf<Pair<String, String>>()
-
     fun submitQuestion() {
         val pending = _state.value.pendingQuestion ?: return
         if (_state.value.isQuestionSubmitting) return
-        val sessionId = pending.sessionId.ifBlank { _state.value.currentSessionId ?: return }
+        val sessionId = pending.sessionId.takeIf { it.isNotBlank() && it == _state.value.currentSessionId } ?: return
+        if (pending.questions.isEmpty() || (sessionId to pending.requestId) in answeredQuestionRequests) return
+        if (pending.isSandboxApproval) {
+            val item = pending.questions.singleOrNull() ?: return
+            if (!hasRemoteQuestionState || item.multiSelect ||
+                pending.selections[item.question]?.singleOrNull() !in setOf("deny", "allow_once")) return
+        }
+        val answers = pending.questions.map { item ->
+            val selected = pending.selections[item.question].orEmpty()
+            if (selected.any { label -> item.options.none { it.label == label } }) return
+            val custom = pending.customAnswers[item.question]?.trim()?.takeIf { it.isNotEmpty() && !pending.isSandboxApproval }
+            val values = if (custom == null || custom in selected) selected else selected + custom
+            if (values.isEmpty() || (!item.multiSelect && values.size != 1)) return
+            item.question to values
+        }
+        val revision = authRevision
+        val requestRevision = questionRevision
         _state.update { it.copy(isQuestionSubmitting = true) }
         viewModelScope.launch {
             try {
                 val session = container.sessionStore.getSession(sessionId) ?: return@launch
-                runCatching {
+                if (revision != authRevision || requestRevision != questionRevision ||
+                    session.origin != ConversationOrigin.Desktop || session.remoteDeviceId.isNullOrBlank() ||
+                    _state.value.pendingQuestion != pending || _state.value.currentSessionId != sessionId) return@launch
+                if (container.remoteConversationGateway.devices.value.none { it.id == session.remoteDeviceId && it.status == DeviceStatus.Online }) {
+                    setSessionError(sessionId, RemoteConversationException("电脑已离线，请重连后再确认。"), desktopOnly = true)
+                    return@launch
+                }
+                try {
                     container.remoteConversationGateway.respond(
                         localSessionId = session.id,
                         deviceId = session.remoteDeviceId.orEmpty(),
                         remoteSessionId = session.remoteSessionId,
                         requestId = pending.requestId,
-                        answers = pending.selections.map { it.key to it.value },
+                        answers = answers,
                     )
-                }.onSuccess {
-                    answeredQuestionRequests.add(session.id to pending.requestId)
-                    val message = container.sessionStore.getMessages(session.id).lastOrNull { it.pendingQuestion?.requestId == pending.requestId }
-                    if (message != null) container.sessionStore.upsertMessage(message.copy(pendingQuestion = null))
-                    updateVisibleSession(session.id) { state -> state.copy(pendingQuestion = state.pendingQuestion?.takeIf { it.requestId != pending.requestId }) }
+                    if (authRevision == revision) resolveQuestion(session.id, pending.requestId)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    if (authRevision == revision && questionRevision == requestRevision) {
+                        setSessionError(session.id, error, desktopOnly = true)
+                    }
                 }
-                    .onFailure { error -> setSessionError(session.id, error, desktopOnly = true) }
             } finally {
                 _state.update { it.copy(isQuestionSubmitting = false) }
             }
@@ -4406,6 +6479,7 @@ class AppViewModel(
 
     fun stopStreaming() {
         val sid = _state.value.currentSessionId ?: return
+        activeQueueIds.clear()
         if (remoteRecoveryJobs[sid]?.isActive == true && streamJobs[sid]?.isActive != true) {
             cancelPendingRemoteTurn()
             return
@@ -4584,6 +6658,11 @@ class AppViewModel(
             container.sessionStore.replaceMessages(sid, messages)
             return
         }
+        if (turn.continuesAssistantId != null && session.origin == ConversationOrigin.Cloud) {
+            retryPreparingSessions.remove(sid)
+            continueLastResponse(turn.continuesAssistantId)
+            return
+        }
         saveComposerDraft(sid, org.agent567.android.domain.session.SessionDraft(turn.draft, retryImages))
         // 必须同时恢复图片；否则纯图重试会变成 no-op，图文重试会丢图
         _state.update {
@@ -4630,7 +6709,9 @@ class AppViewModel(
     private val resultInboxCoordinator by lazy {
         org.agent567.android.domain.followup.ResultInboxCoordinator(viewModelScope, container.resultInbox,
             container.sessionStore, container.remoteConversationGateway,
-            running = { (streamJobs.keys + remoteRecoveryJobs.keys).toSet() }, canRefresh = { _state.value.mainAccessGranted && !_state.value.loggingOut })
+            running = { (streamJobs.keys + remoteRecoveryJobs.keys).toSet() },
+            userId = { container.preferences.authUserId },
+            canRefresh = { _state.value.mainAccessGranted && !_state.value.loggingOut })
     }
     val taskResults get() = resultInboxCoordinator.results
     val taskResultsNotice get() = resultInboxCoordinator.notice
@@ -4647,7 +6728,7 @@ class AppViewModel(
                     it.id == result.deviceId && it.status == org.agent567.android.domain.device.DeviceStatus.Online
                 }) container.sessionStore.createSession(title = result.title, origin = ConversationOrigin.Desktop,
                     remoteDeviceId = result.deviceId, remoteSessionId = result.sessionId) else error("Result destination unavailable")
-                if (revision != authRevision) return@launch
+                if (revision != authRevision || !session.isVisibleTo(container.preferences.authUserId)) return@launch
                 openChat(session.id, if (result.deviceId == null) ChatSurface.Cloud else ChatSurface.Desktop, session.title, result.deviceId)
                 resultInboxCoordinator.markRead(result.key)
             } catch (cancelled: CancellationException) { throw cancelled }
@@ -4659,19 +6740,149 @@ class AppViewModel(
         container.sessionStore.sessions
             .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
+    private suspend fun <T : Any> saveBeforeSending(
+        sessionId: String?,
+        source: AppRoute.Chat,
+        revision: Long,
+        save: suspend () -> T,
+    ): T? {
+        if (revision != authRevision) return null
+        return try {
+            save().takeIf { revision == authRevision }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            _state.update { current ->
+                if (revision != authRevision || current.currentSessionId != sessionId ||
+                    sessionId == null && current.route !== source
+                ) current else current.copy(chatError = UiError(Str.outgoingSaveFailed, Str.outgoingSaveFailedHint, UiErrorAction.None))
+            }
+            null
+        }
+    }
+
+    private fun attachFirstTurn(source: AppUiState, sessionId: String, revision: Long): Boolean {
+        val route = source.route as AppRoute.Chat
+        val current = _state.value
+        if (current.route !== route || current.currentSessionId != null || authRevision != revision ||
+            current.workspaceProjectId != source.workspaceProjectId
+        ) {
+            deleteEmptyDraftSessionOnExit(sessionId)
+            return false
+        }
+        if (route == AppRoute.NewChat) {
+            saveComposerDraft(sessionId, currentComposerDraft())
+            entryDraftSessionId = sessionId
+        }
+        _state.update { it.copy(route = route.copy(sessionId = sessionId)) }
+        attachSession(sessionId)
+        return true
+    }
+
+    /** A retry can finish the transfer, but editing a new entry breaks the association. */
+    private fun clearSentEntryDraft(sessionId: String) {
+        if (entryDraftSessionId != sessionId) return
+        saveComposerDraft(SessionStore.NEW_CHAT_DRAFT, SessionDraft())
+        if (_state.value.draftKey == SessionStore.NEW_CHAT_DRAFT) restoreNewChat()
+    }
+
+    private fun matchesSentDraft(sessionId: String, source: AppUiState): Boolean {
+        val latest = composerDrafts[sessionId] ?: return drafts[sessionId]?.let { it == source.draft } ?: true
+        return latest.text == source.draft &&
+            latest.images.map { it.id } == source.pendingImages.map { it.id } &&
+            latest.files.map { it.id } == source.pendingFiles.map { it.id }
+    }
+
+    private fun restoreNewChat() {
+        detachSessionMessages()
+        val draft = composerDrafts[SessionStore.NEW_CHAT_DRAFT]
+        _state.update {
+            it.restoreDraftProject(draft?.workspaceProjectId).copy(
+                currentSessionId = null, messages = emptyList(), localHistoryReady = true,
+                draft = draft?.text.orEmpty(), pendingImages = draft?.images.orEmpty(), pendingFiles = draft?.files.orEmpty(),
+                queuedInputs = emptyList(), chatError = null, isStreaming = false, streamingStatus = null,
+                inputPredictions = emptyList(), inputPredictionLoading = false, contextBusy = false,
+                draftHandoff = DraftHandoffState(), desktopHistoryLoading = false, pendingQuestion = null,
+            )
+        }
+        if (draft == null) readComposerDraft(SessionStore.NEW_CHAT_DRAFT)
+    }
+
+    private fun AppUiState.restoreDraftProject(projectId: String?) =
+        selectProject(projectId?.takeIf { id -> !workspaceLoaded || workspaceProjects.any { it.id == id } })
+
+    private fun readComposerDraft(sessionId: String) {
+        val revision = authRevision
+        val owner = composerOwner()
+        if (owner != null) draftReadJob = viewModelScope.launch {
+            try {
+                val restored = draftPersistence.withLock { container.sessionStore.getDraft(sessionId, owner) }
+                if (authRevision != revision || composerOwner() != owner || _state.value.draftKey != sessionId) return@launch
+                if (composerDrafts.containsKey(sessionId)) {
+                    val present = _state.value.queuedInputs.mapTo(mutableSetOf()) { it.id }
+                    val pending = restored.queue.filterNot { it.id in present }
+                    if (pending.isNotEmpty()) {
+                        _state.update { it.copy(queuedInputs = it.queuedInputs + pending) }
+                        persistCurrentDraft()
+                    }
+                    return@launch
+                }
+                composerDrafts[sessionId] = restored
+                drafts[sessionId] = restored.text
+                _state.update {
+                    val state = if (sessionId == SessionStore.NEW_CHAT_DRAFT) it.restoreDraftProject(restored.workspaceProjectId) else it
+                    state.copy(draft = restored.text, pendingImages = restored.images, pendingFiles = restored.files, queuedInputs = restored.queue)
+                }
+            } catch (error: CancellationException) { throw error }
+            catch (_: Throwable) {
+                if (authRevision == revision && _state.value.draftKey == sessionId) _state.update {
+                    it.copy(chatError = UiError(Str.draftRestoreFailed, Str.draftRestoreFailedHint, UiErrorAction.None))
+                }
+            }
+        }
+    }
+
     private fun attachSession(
         sessionId: String,
         clearPendingImages: Boolean = true,
     ) {
+        val reattachingStream = _state.value.currentSessionId != sessionId && streamJobs[sessionId]?.isActive == true
+        if (_state.value.currentSessionId != sessionId) stopQuestionObservation()
         messagesCollectJob?.cancel()
-        container.preferences.lastSessionId = sessionId
         draftReadJob?.cancel()
         val cachedDraft = composerDrafts[sessionId]
         val draft = cachedDraft?.text ?: drafts[sessionId].orEmpty()
+        val session = container.sessionStore.sessions.value.firstOrNull { it.id == sessionId }
+        if (session != null && session.assistantOwnerId == null && sessionId != newPhoneDraft?.id) {
+            rememberOrdinaryChat(sessionId)
+        }
+        val workspaceProjectId = if (session?.origin == ConversationOrigin.Cloud) {
+            session.workspaceProjectId
+        } else {
+            _state.value.workspaceProjectId
+        }
         _state.update {
+            val switching = it.currentSessionId != sessionId
+            val workspaceBindingChanged = switching || it.workspaceProjectId != workspaceProjectId
             it.copy(
                 currentSessionId = sessionId,
-                messages = if (it.currentSessionId == sessionId) it.messages else emptyList(),
+                queuedInputs = cachedDraft?.queue.orEmpty(),
+                desktopModels = if (switching) emptyList() else it.desktopModels,
+                desktopSelectedModelId = it.desktopSelectedModelId.takeUnless { switching },
+                desktopModelUnavailable = !switching && it.desktopModelUnavailable,
+                desktopReasoningSupported = !switching && it.desktopReasoningSupported,
+                reasoningSaving = !switching && it.reasoningSaving,
+                modelPickerNotice = it.modelPickerNotice.takeUnless { switching },
+                desktopCatalogLoading = !switching && it.desktopCatalogLoading,
+                desktopHistoryLoading = !switching && it.desktopHistoryLoading,
+                draftHandoff = if (switching) DraftHandoffState() else it.draftHandoff,
+                workspaceProjectId = workspaceProjectId,
+                workspaceFiles = if (workspaceBindingChanged || workspaceProjectId == null) emptyList() else it.workspaceFiles,
+                workspaceFilePath = if (workspaceBindingChanged || workspaceProjectId == null) null else it.workspaceFilePath,
+                workspaceEditor = if (workspaceBindingChanged || workspaceProjectId == null) null else it.workspaceEditor,
+                workspacePreviewOpen = !workspaceBindingChanged && workspaceProjectId != null && it.workspacePreviewOpen,
+                messages = if (switching) emptyList() else it.messages,
+                localHistoryReady = !switching && it.localHistoryReady,
                 chatError = null,
                 draft = draft,
                 contextBusy = sessionId in contextOperations,
@@ -4679,39 +6890,40 @@ class AppViewModel(
                 streamingStatus = streamStatuses[sessionId],
                 inputPredictions = if (draft.isBlank()) inputPredictionsBySession[sessionId].orEmpty() else emptyList(),
                 inputPredictionLoading = sessionId in inputPredictionLoadingSessions && draft.isBlank(),
-                pendingQuestion = null,
+                pendingQuestion = it.pendingQuestion?.takeIf { question -> !switching && question.sessionId == sessionId },
                 pendingImages = if (clearPendingImages) cachedDraft?.images.orEmpty() else it.pendingImages,
                 pendingFiles = if (clearPendingImages) cachedDraft?.files.orEmpty() else it.pendingFiles,
             )
         }
-        if (cachedDraft == null) {
-            val revision = authRevision
-            val owner = composerOwner()
-            if (owner != null) draftReadJob = viewModelScope.launch {
-                try {
-                    val restored = draftPersistence.withLock { container.sessionStore.getDraft(sessionId, owner) }
-                    if (authRevision != revision || composerOwner() != owner || _state.value.currentSessionId != sessionId || composerDrafts.containsKey(sessionId)) return@launch
-                    composerDrafts[sessionId] = restored
-                    drafts[sessionId] = restored.text
-                    _state.update { it.copy(draft = restored.text, pendingImages = restored.images, pendingFiles = restored.files) }
-                } catch (error: CancellationException) { throw error }
-                catch (_: Throwable) {
-                    if (authRevision == revision && _state.value.currentSessionId == sessionId) _state.update {
-                        it.copy(chatError = UiError(Str.draftRestoreFailed, Str.draftRestoreFailedHint, UiErrorAction.None))
-                    }
-                }
-            }
+        if (cachedDraft == null) readComposerDraft(sessionId)
+        if (session?.origin == ConversationOrigin.Desktop && session.remoteSessionId != null) {
+            watchDesktopQuestions(sessionId, session.remoteSessionId)
         }
         messagesCollectJob =
             viewModelScope.launch {
-                container.sessionStore.observeMessages(sessionId).collect { list ->
-                    val persistedPending = list.asReversed().firstNotNullOfOrNull { message ->
-                        message.pendingQuestion?.takeIf { it.sessionId == sessionId }
+                if (reattachingStream && session?.origin == ConversationOrigin.Desktop && session.remoteSessionId != null) {
+                    // Active streams skip history replacement. Read the live question without touching the streaming row.
+                    launch {
+                        try {
+                            container.remoteConversationGateway.readDesktopSessionHistory(sessionId, session.remoteSessionId)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            // The existing stream and its reconnect handler still own this turn.
+                        }
                     }
+                }
+                container.sessionStore.observeMessages(sessionId).collect { list ->
+                    if (sessionId == newPhoneDraft?.id && list.isNotEmpty()) rememberOrdinaryChat(sessionId)
+                    // The assistant already owns the expandable tool trace. Raw tool rows are for model replay.
+                    val visible = list.filterNot { it.role == ChatRole.Tool }
+                    val persistedPending = if (hasRemoteQuestionState) null else visible.cachedQuestion(sessionId)
                     _state.update { state ->
                         if (state.currentSessionId != sessionId) state else state.copy(
-                            messages = list,
-                            pendingQuestion = persistedPending ?: state.pendingQuestion?.takeIf { it.sessionId != sessionId },
+                            messages = visible,
+                            localHistoryReady = true,
+                            pendingQuestion = state.pendingQuestion?.takeIf { it.sessionId == sessionId }
+                                ?: persistedPending ?: state.pendingQuestion,
                         )
                     }
                 }
@@ -4745,7 +6957,9 @@ class AppViewModel(
                 var remoteSessionId = pending.remoteSessionId?.takeIf(String::isNotBlank)
                     ?: session.remoteSessionId?.takeIf(String::isNotBlank)
                     ?: container.conversationRouter.resolvedRemoteSessionId(sessionId)?.takeIf(String::isNotBlank)
+                var needsRemoteBinding = session.remoteSessionId.isNullOrBlank()
                 var persistedStreaming = assistant.status == MessageStatus.Streaming
+                var turnQuestion = assistant.pendingQuestion?.takeUnless { it.isSandboxApproval }
                 var recoveryNeedsHistory = false
                 var historyRequired = false
                 var terminalStatus: MessageStatus? = null
@@ -4754,10 +6968,14 @@ class AppViewModel(
                     .collect { event ->
                         when (event) {
                             is ChatStreamEvent.Snapshot -> {
+                                val inputRevision = questionRevision
                                 if (remoteSessionId == null) {
                                     remoteSessionId = event.remoteSessionId?.takeIf(String::isNotBlank)
                                         ?: throw RemoteTurnUnresolvedException(accepted = true)
+                                }
+                                if (needsRemoteBinding) {
                                     syncResolvedRemoteSessionMetadata(sessionId, pending.turnId, fetchTitle = false, recoveredRemoteId = remoteSessionId)
+                                    needsRemoteBinding = false
                                 }
                                 historyRequired = event.historyRequired
                                 recoveryNeedsHistory = recoveryNeedsHistory || event.truncated || historyRequired
@@ -4768,13 +6986,7 @@ class AppViewModel(
                                     )
                                     return@collect
                                 }
-                                val localQuestion = _state.value.pendingQuestion?.takeIf { it.sessionId == sessionId } ?: assistant.pendingQuestion
-                                val question = event.input
-                                    ?.takeIf { event.state !in setOf("completed", "error", "aborted") && (sessionId to it.requestId) !in answeredQuestionRequests }
-                                    ?.let { input ->
-                                        if (localQuestion?.requestId == input.requestId && localQuestion.questions == input.questions) localQuestion
-                                        else PendingQuestion(sessionId, input.requestId, input.questions)
-                                    }
+                                turnQuestion = receiveSnapshotQuestion(sessionId, event, inputRevision, turnQuestion)
                                 val contentText = buildString {
                                     append(event.text.take(MAX_ASSISTANT_MESSAGE_CHARS))
                                     if (event.truncated) append(RECOVERY_TRUNCATION_NOTICE)
@@ -4794,11 +7006,12 @@ class AppViewModel(
                                             tool.arguments?.boundedForStorage(),
                                             tool.result?.boundedForStorage(),
                                             tool.phaseLabel,
+                                            textOffset = assistant.toolEvents.firstOrNull { it.toolCallId == tool.toolCallId }?.textOffset,
                                         )
                                     },
                                     usage = event.usage?.usage ?: assistant.usage,
                                     contextPercent = event.usage?.contextPercent ?: assistant.contextPercent,
-                                    pendingQuestion = question,
+                                    pendingQuestion = turnQuestion.forMessage(),
                                 )
                                 if (!persistedStreaming) {
                                     container.sessionStore.upsertMessage(assistant)
@@ -4806,6 +7019,7 @@ class AppViewModel(
                                 } else {
                                     container.sessionStore.upsertStreamingMessage(assistant)
                                 }
+                                reconcileQuestionWrite(assistant.pendingQuestion)
                                 if (event.state in setOf("completed", "error", "aborted")) {
                                     event.tools.flatMap { it.images }.takeIf { it.isNotEmpty() }?.let { refs ->
                                         fetchDesktopGeneratedImages(sessionId, assistant.id, remoteSessionId, refs)
@@ -4820,7 +7034,6 @@ class AppViewModel(
                                     it.copy(
                                         isStreaming = true,
                                         streamingStatus = nextStatus,
-                                        pendingQuestion = question,
                                         chatError = null,
                                     )
                                 }
@@ -4832,6 +7045,7 @@ class AppViewModel(
                                 }
                                 "error" -> {
                                     val failureDetail = event.detail ?: "桌面执行失败"
+                                    clearTurnQuestion(sessionId, turnQuestion?.requestId)
                                     assistant = assistant.copy(
                                         status = MessageStatus.Error,
                                         errorMessage = failureDetail,
@@ -4845,7 +7059,6 @@ class AppViewModel(
                                         it.copy(
                                             isStreaming = false,
                                             streamingStatus = null,
-                                            pendingQuestion = null,
                                             chatError = UiError(
                                                 title = "桌面执行失败",
                                                 message = event.detail ?: "请在电脑端检查模型配置和运行日志后重试",
@@ -4855,6 +7068,7 @@ class AppViewModel(
                                     }
                                 }
                                 "aborted" -> {
+                                    clearTurnQuestion(sessionId, turnQuestion?.requestId)
                                     assistant = assistant.copy(
                                         status = MessageStatus.Aborted,
                                         pendingQuestion = null,
@@ -4864,13 +7078,14 @@ class AppViewModel(
                                     if (!historyRequired) clearPendingRemoteTurn(sessionId, pending.turnId)
                                     terminalStatus = MessageStatus.Aborted
                                     updateVisibleSession(sessionId) {
-                                        it.copy(isStreaming = false, streamingStatus = null, pendingQuestion = null)
+                                        it.copy(isStreaming = false, streamingStatus = null)
                                     }
                                 }
                                 "completed" -> updateVisibleSession(sessionId) { it.copy(streamingStatus = null) }
                                 else -> Unit
                             }
                             ChatStreamEvent.Done -> {
+                                clearTurnQuestion(sessionId, turnQuestion?.requestId)
                                 val finalStatus = if (terminalStatus == MessageStatus.Error) MessageStatus.Error else MessageStatus.Complete
                                 assistant = assistant.copy(
                                     status = finalStatus,
@@ -4883,7 +7098,7 @@ class AppViewModel(
                                 if (finalStatus == MessageStatus.Complete) {
                                     taskNotifications.finished(sessionId, assistant.images.isNotEmpty())
                                     updateVisibleSession(sessionId) {
-                                        it.copy(isStreaming = false, streamingStatus = null, pendingQuestion = null, chatError = null)
+                                        it.copy(isStreaming = false, streamingStatus = null, chatError = null)
                                     }
                                 }
                             }
@@ -4893,6 +7108,7 @@ class AppViewModel(
                     }
                 val currentPending = container.sessionStore.getSession(sessionId)?.pendingRemoteTurn
                 if (terminalStatus == null && currentPending?.turnId == pending.turnId) {
+                    clearTurnQuestion(sessionId, turnQuestion?.requestId)
                     assistant = assistant.copy(
                         status = MessageStatus.Complete,
                         pendingQuestion = null,
@@ -4901,7 +7117,7 @@ class AppViewModel(
                     container.sessionStore.upsertMessage(assistant)
                     if (!historyRequired) clearPendingRemoteTurn(sessionId, pending.turnId)
                     updateVisibleSession(sessionId) {
-                        it.copy(isStreaming = false, streamingStatus = null, pendingQuestion = null, chatError = null)
+                        it.copy(isStreaming = false, streamingStatus = null, chatError = null)
                     }
                 }
                 syncResolvedRemoteSessionMetadata(sessionId, pendingTurnId = null, fetchTitle = false, recoveredRemoteId = remoteSessionId)
@@ -4936,6 +7152,7 @@ class AppViewModel(
     }
 
     private fun detachSessionMessages() {
+        stopQuestionObservation()
         messagesCollectJob?.cancel()
         messagesCollectJob = null
         draftReadJob?.cancel()
@@ -5007,6 +7224,7 @@ class AppViewModel(
                 ),
             )
         }
+        if (session.remoteSessionId.isNullOrBlank()) watchDesktopQuestions(localSessionId, remoteId)
         return remoteId
     }
 
@@ -5040,6 +7258,7 @@ class AppViewModel(
     }
 
     private fun cancelAllStreams() {
+        activeQueueIds.clear()
         contextReadJob?.cancel()
         contextOperations.values.toList().forEach(Job::cancel)
         contextOperations.clear()
@@ -5053,10 +7272,14 @@ class AppViewModel(
         _state.update { it.copy(isStreaming = false, streamingStatus = null, contextBusy = false) }
     }
 
-    private fun currentModel(): LlmModel? {
-        val id = _state.value.selectedModelId
-        return (_state.value.models.firstOrNull { it.id == id } ?: _state.value.models.firstOrNull())
-            ?.let { container.client.models.resolveContext(it, _state.value.active567Group) }
+    private fun AppUiState.selectedConversationModel(): LlmModel? {
+        if (isImageOnlyGroup(active567Group)) return null
+        val selected = models.firstOrNull { selectedModelId == null || it.id == selectedModelId }
+        return selected?.takeUnless { it.outputKind() == GroupModelKind.ImageOnly }
+    }
+
+    private fun currentModel(): LlmModel? = _state.value.run {
+        selectedConversationModel()?.let { container.client.models.resolveContext(it, active567Group) }
     }
 
     private fun showNoModelError() {

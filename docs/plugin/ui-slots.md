@@ -525,7 +525,7 @@ ctx.ui.registerNewSessionContext({
   id: "design-styles",
   label: "%tab.label%",
   // 选中本插件的设计师、或在输入框提到本插件的 skill 时上屏。
-  activateWhen: { agents: ["designer"], skills: ["vetta-ui-design"] },
+  activateWhen: { agents: ["designer"], skills: ["agent567-ui-design"] },
   // 画廊类内容压在输入框宽度里，每一项都会小到看不出风格。
   width: "wide",
   render: (context) => <DesignStyleLibrary context={context} />,

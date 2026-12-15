@@ -3,6 +3,8 @@
 - 状态：已接受
 - 日期：2026-10-02
 
+2026-12-14 修订。新工具在 npm 包中写入 `release/567-plugin.567plugin`，同时兼容已发布包声明的 `release/vetta-plugin.vettapkg`。新清单使用 `agent567` 字段，旧 `vetta` 字段仍可读取，同一份清单只接受其中一种声明。当前写入和导入格式见 [品牌与文件格式](../brand/README.md)。
+
 ## 背景
 
 仓库重建恢复了用户目录和 Android 身份迁移，但内部包名、界面文案、插件文件扩展名和
@@ -18,8 +20,7 @@ macOS 辅助程序实体仍有旧品牌。用户已同意统一品牌，新增 n
 3. Module Federation 提供旧共享键和新名称，均指向相同宿主模块。`vetta-host:`、
    `window.vetta`、IPC、插件 ID、环境变量和持久化键保持兼容。
 4. 插件构建和工作台导出使用 `.567plugin`，ZIP 容器与清单校验不变。系统双击和 CLI
-   继续接受 `.vettapkg`；主动导入保留旧 `.zip`。npm 信封中的稳定归档路径
-   `release/vetta-plugin.vettapkg` 保留，以兼容已发布分发合同。本决策取代 ADR-0121
+   继续接受 `.vettapkg`，主动导入保留旧 `.zip`。npm 信封中的稳定归档路径按上方修订处理。本决策取代 ADR-0121
    中关于默认用户文件扩展名的部分。
 5. macOS 辅助程序使用 `567 Agent Computer Use.app` 和 `com.api567.agent.computer-use`。
    构建元数据、运行时定位和中英文提示同步修改。旧授权不能继承，需要重新授权。

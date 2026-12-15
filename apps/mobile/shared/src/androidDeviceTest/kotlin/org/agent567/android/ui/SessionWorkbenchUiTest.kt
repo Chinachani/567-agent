@@ -7,11 +7,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.agent567.android.app.ThemeMode
 import org.agent567.android.domain.session.ContextWorkspaceSnapshot
@@ -91,6 +94,9 @@ class SessionWorkbenchUiTest {
 
         // Collapsed turns do not show pin button until expanded.
         rule.onNodeWithText(Str.contextPinPreview).assertDoesNotExist()
+        rule.onNodeWithText("${Str.contextFilterIncluded} (1)").performScrollTo().performClick().assertIsSelected()
+        rule.onNodeWithText("Included turn text").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("Excluded turn text").assertDoesNotExist()
         rule.onNodeWithText(Str.expand).performScrollTo().performClick()
         rule.onNodeWithText(Str.contextPinPreview).performScrollTo().assertIsDisplayed()
 
@@ -98,11 +104,25 @@ class SessionWorkbenchUiTest {
         rule.onNodeWithText(Str.contextSaveSelection).assertIsNotEnabled()
         rule.onNodeWithText(Str.contextPinPreview).performClick()
         rule.onNodeWithText(Str.contextUnsavedBadge).assertIsDisplayed()
+        rule.onNodeWithText(Str.contextShowSummary).performScrollTo().performClick()
+        rule.onNode(isDialog()).assertIsDisplayed()
+        rule.onNodeWithText(Str.contextPreviousSummary).assertIsDisplayed()
+        rule.onNodeWithText(Str.workbenchTitle).assertDoesNotExist()
+        Espresso.pressBack()
+        rule.onNodeWithText(Str.workbenchContext).assertIsSelected()
+        rule.onNodeWithText("${Str.contextFilterIncluded} (1)").assertIsSelected()
+        rule.onNodeWithText(Str.contextAlreadyPinned).performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText(Str.contextUnsavedBadge).assertIsDisplayed()
+        Espresso.pressBack()
+        rule.onNodeWithText(Str.workbenchDiscardTitle).assertIsDisplayed()
+        rule.onNodeWithText(Str.cancel).performClick()
+        rule.onNodeWithText(Str.workbenchDiscardTitle).assertDoesNotExist()
         rule.onNodeWithText(Str.contextSaveSelection).assertIsEnabled().performClick()
         assertEquals("Included turn text", savedContext?.pinnedText)
+        assertEquals(listOf("t2"), savedContext?.excludedTurnIds)
 
         // Changes tab exposes review status and desktop-reversible badge.
-        rule.onNodeWithText(Str.workbenchChanges).performClick()
+        rule.onNodeWithText(Str.workbenchChanges).performScrollTo().performClick()
         rule.onNodeWithText(Str.workbenchPendingReview).assertIsDisplayed()
         rule.onNodeWithText(Str.workbenchReversibleDesktop).assertIsDisplayed()
     }
@@ -141,6 +161,9 @@ class SessionWorkbenchUiTest {
         }
 
         rule.onNodeWithText(Str.workbenchReadOnly).assertIsDisplayed()
+        rule.onNodeWithText(Str.contextReadOnlyRunning).assertIsDisplayed()
+        rule.onNodeWithText(Str.contextExcludeShown).performScrollTo().assertIsNotEnabled()
+        rule.onNodeWithText(Str.workbenchResetDraft).assertIsNotEnabled()
         rule.onNodeWithText(Str.contextSaveSelection).assertIsNotEnabled()
     }
 
@@ -188,24 +211,37 @@ class SessionWorkbenchUiTest {
         }
 
         rule.onNodeWithText(Str.contextSearchTurns).performScrollTo().performTextInput("nomatch-query")
+        rule.onNodeWithText(Str.contextNoMatchingTurns).performScrollTo().assertIsDisplayed()
         rule.onNodeWithText(Str.contextResetFilter).performScrollTo().performClick()
         rule.onNodeWithText("Included turn text", substring = true).performScrollTo().assertIsDisplayed()
 
-        rule.onNodeWithText(Str.workbenchTasks).performClick()
+        rule.onNodeWithText(Str.workbenchTasks).performScrollTo().performClick()
         rule.onNodeWithText("1.2s", substring = true).assertIsDisplayed()
         rule.onNodeWithText("Run build check").performClick()
+        rule.onNode(isDialog()).assertIsDisplayed()
+        rule.onNodeWithText(Str.workbenchTitle).assertDoesNotExist()
         rule.onNodeWithText(Str.workbenchTaskNoOutput).assertIsDisplayed()
         rule.onNodeWithText(Str.close).performClick()
+        rule.onNodeWithText(Str.workbenchTasks).assertIsSelected()
+        rule.onNodeWithText(Str.workbenchTaskNoOutput).assertDoesNotExist()
 
-        rule.onNodeWithText(Str.workbenchChanges).performClick()
+        rule.onNodeWithText(Str.workbenchChanges).performScrollTo().performClick()
         rule.onNodeWithText("src/App.kt").performClick()
+        rule.onNode(isDialog()).assertIsDisplayed()
         rule.onNodeWithText(Str.workbenchKeptReview).assertIsDisplayed()
         rule.onNodeWithText(Str.workbenchDiffPreview).assertIsDisplayed()
         rule.onNodeWithText("before snapshot").assertDoesNotExist()
         rule.onNodeWithText(Str.workbenchBefore).performScrollTo().assertIsDisplayed()
-        rule.onNodeWithText(Str.close).performClick()
+        rule.onNodeWithText(Str.close).assertIsDisplayed().performClick()
+        rule.onNodeWithText(Str.workbenchChanges).assertIsSelected()
+        rule.onNodeWithText("src/App.kt").performClick()
+        rule.onNodeWithText(Str.workbenchDiffPreview).assertIsDisplayed()
+        Espresso.pressBack()
+        rule.onNodeWithText(Str.workbenchChanges).assertIsSelected()
+        rule.onNodeWithText(Str.workbenchDiffPreview).assertDoesNotExist()
 
-        rule.onNodeWithText(Str.sessionFiles).performClick()
+        rule.onNodeWithText(Str.sessionFiles).performScrollTo().performClick()
+        rule.onNodeWithText(Str.sessionFilesRefresh).performScrollTo().assertIsDisplayed()
         rule.onNodeWithText(Str.contextRefresh).assertDoesNotExist()
     }
 }

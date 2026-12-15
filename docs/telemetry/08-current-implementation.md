@@ -53,7 +53,7 @@ PostHog Replay 使用以下本地强制隐私配置：
 
 ## 8.4 当前产品事件
 
-现有业务继续调用 `window.vetta.appMonitor.recordEvent`。Main 完成 schema 校验后，一份写入本地 App Monitor，另一份转换为低敏 PostHog 事件：
+现有业务继续调用 `window.agent567.appMonitor.recordEvent`。Main 完成 schema 校验后，一份写入本地 App Monitor，另一份转换为低敏 PostHog 事件：
 
 - `input_attachments_added`；
 - `input_action_toggled`；

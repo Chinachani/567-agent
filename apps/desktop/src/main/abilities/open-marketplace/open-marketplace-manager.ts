@@ -22,7 +22,7 @@ import {
 } from "./github-marketplace-credentials.js";
 import { MarketplaceSourceStore } from "./marketplace-source-store.js";
 import { DEFAULT_MARKETPLACE_SOURCE_ID, isExpertPresetRepository } from "./official-marketplace-source.js";
-import { OpenMarketplaceService } from "./open-marketplace-service.js";
+import { migrateMarketplaceCache, OpenMarketplaceService } from "./open-marketplace-service.js";
 
 const log = getAppLogger("open-marketplace");
 
@@ -80,20 +80,23 @@ export class OpenMarketplaceManager {
 		this.cacheRoot = options.cacheRoot ?? marketplaceCache.rootDir;
 		this.workerFactory =
 			options.workerFactory ??
-			((source, cacheRoot, onBackgroundUpdate) =>
-				new OpenMarketplaceService({
+			((source, cacheRoot, onBackgroundUpdate) => {
+				const storageId = this.store.storageId(source);
+				return new OpenMarketplaceService({
+					runtimeSourceId: storageId,
 					rootDir: cacheRoot,
 					sourceId: source.id,
 					sourceRef: source.ref,
 					repository: source.repository,
 					archiveUrl: source.archiveUrl,
-					getAccessToken: () => this.readCredential(source.id),
+					getAccessToken: () => this.credentialStore.get(storageId),
 					appVersion: options.appVersion,
 					onBackgroundUpdate,
 					createTemporaryDirectory: options.cacheRoot
 						? undefined
 						: () => marketplaceCache.createTemporaryDirectory("sync"),
-				}));
+				});
+			});
 	}
 
 	subscribeToUpdates(listener: (sourceId: string) => void): () => void {
@@ -119,15 +122,18 @@ export class OpenMarketplaceManager {
 
 	updateSource(id: string, input: UpdateMarketplaceSourceInput): MarketplaceSource {
 		// workerFor replaces workers only when their cache identity changes, preserving in-flight syncs.
-		const source = this.store.update(id, input);
+		const source = this.store.update(this.requireSource(id).id, input);
+		id = source.id;
 		this.cancelSearches(id);
 		this.notifySourceUpdated(id);
-		if (input.credential?.trim()) this.credentialStore.set(id, input.credential);
+		if (input.credential?.trim()) this.credentialStore.set(this.store.storageId(source), input.credential);
 		return this.withCredentialState(source);
 	}
 
 	removeSource(id: string): void {
-		this.store.remove(id);
+		const current = this.store.resolve(id);
+		if (!current) return;
+		this.store.remove(current.id);
 		this.cancelSearches(id);
 		this.workers.delete(id);
 		this.credentialStore.remove(id);
@@ -135,9 +141,9 @@ export class OpenMarketplaceManager {
 	}
 
 	clearSourceCredential(id: string): void {
-		this.requireSource(id);
-		this.credentialStore.remove(id);
-		this.notifySourceUpdated(id);
+		const source = this.requireSource(id);
+		this.credentialStore.remove(this.store.storageId(source));
+		this.notifySourceUpdated(source.id);
 	}
 
 	async list(): Promise<OpenMarketplaceCatalog> {
@@ -163,7 +169,7 @@ export class OpenMarketplaceManager {
 
 	async refreshSource(id: string): Promise<OpenMarketplaceSourceSnapshot> {
 		const snapshot = await this.listSource(id, true);
-		this.notifySourceUpdated(id);
+		this.notifySourceUpdated(snapshot.source.id);
 		return snapshot;
 	}
 
@@ -171,7 +177,7 @@ export class OpenMarketplaceManager {
 		for (const listener of this.updateListeners) listener(sourceId);
 	}
 
-	async install(type: "skill" | "plugin", slug: string, sourceId = DEFAULT_MARKETPLACE_SOURCE_ID): Promise<void> {
+	async install(type: "skill" | "plugin", slug: string, sourceId?: string): Promise<void> {
 		const source = this.requireSource(sourceId);
 		if (!source.enabled) throw new Error(`Marketplace source is disabled: ${sourceId}`);
 		await this.workerFor(source).install(type, slug);
@@ -205,6 +211,7 @@ export class OpenMarketplaceManager {
 		if (!source.enabled) throw new Error("Marketplace source is disabled");
 		const worker = this.workerFor(source);
 		if (!worker.searchDiscovery) throw new Error("Discovery search is unavailable");
+		sourceId = source.id;
 		const controller = new AbortController();
 		const searches = this.searches.get(sourceId) ?? new Set<AbortController>();
 		this.searches.set(sourceId, searches);
@@ -225,7 +232,7 @@ export class OpenMarketplaceManager {
 
 	async prepareMcp(
 		slug: string,
-		sourceId = DEFAULT_MARKETPLACE_SOURCE_ID,
+		sourceId?: string,
 		onProgress?: (progress: OpenMarketplaceMcpRuntimeProgress) => void,
 	): Promise<OpenMarketplacePreparedMcp> {
 		const source = this.requireSource(sourceId);
@@ -287,7 +294,8 @@ export class OpenMarketplaceManager {
 
 	async removeMcpRuntime(slug: string, sourceId = DEFAULT_MARKETPLACE_SOURCE_ID): Promise<void> {
 		const { removeOpenMarketplaceMcpRuntimeInDesktop } = await import("./open-marketplace-production.js");
-		await removeOpenMarketplaceMcpRuntimeInDesktop(sourceId, slug);
+		const source = this.store.resolve(sourceId);
+		await removeOpenMarketplaceMcpRuntimeInDesktop(source ? this.store.storageId(source) : sourceId, slug);
 	}
 
 	private async collect(forceRefresh: boolean): Promise<OpenMarketplaceCatalog> {
@@ -337,25 +345,29 @@ export class OpenMarketplaceManager {
 		};
 	}
 
-	private requireSource(id: string): MarketplaceSource {
-		const source = this.store.list().find((item) => item.id === id);
-		if (!source) throw new Error(`Marketplace source not found: ${id}`);
+	private requireSource(id: string | undefined): MarketplaceSource {
+		const source = this.store.resolve(id ?? DEFAULT_MARKETPLACE_SOURCE_ID);
+		if (!source || (id === undefined && !source.builtin))
+			throw new Error(`Marketplace source not found: ${id ?? DEFAULT_MARKETPLACE_SOURCE_ID}`);
 		return source;
 	}
 
-	private readCredential(sourceId: string): string | undefined {
-		return this.credentialStore.get(sourceId);
-	}
-
 	private withCredentialState(source: MarketplaceSource): MarketplaceSource {
-		return this.credentialStore.has(source.id) ? { ...source, credentialConfigured: true } : source;
+		return this.credentialStore.has(this.store.storageId(source))
+			? { ...source, credentialConfigured: true }
+			: source;
 	}
 
 	private workerFor(source: MarketplaceSource): MarketplaceWorker {
 		const fingerprint = `${source.repository}\n${source.archiveUrl}\n${source.ref}`;
 		const existing = this.workers.get(source.id);
 		if (existing?.fingerprint === fingerprint) return existing.worker;
-		const cacheRoot = join(this.cacheRoot, source.id, createHash("sha256").update(fingerprint).digest("hex"));
+		const digest = createHash("sha256").update(fingerprint).digest("hex");
+		const cacheRoot = join(this.cacheRoot, source.id, digest);
+		const storageId = this.store.storageId(source);
+		if (storageId !== source.id) {
+			migrateMarketplaceCache(join(this.cacheRoot, storageId, digest), cacheRoot, source);
+		}
 		const worker = this.workerFactory(source, cacheRoot, () => {
 			for (const listener of this.updateListeners) listener(source.id);
 		});

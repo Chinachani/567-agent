@@ -22,7 +22,6 @@ internal class GroupApiCredentials(
 ) {
     private val mutex = Mutex()
     private val cache = mutableMapOf<String, String>()
-    private val created = mutableMapOf<String, Long>()
 
     suspend fun existing(group: String?): String? = mutex.withLock {
         val access = tokens.accessToken ?: return@withLock null
@@ -45,30 +44,8 @@ internal class GroupApiCredentials(
         preferences?.setCachedGroupKey(target, null, namespace)
 
         val targetName = if (target == "default") "567 Agent" else "567 Agent [$target]"
-        fun available(item: JsonObject): Boolean {
-            val status = item["status"]?.jsonPrimitive?.intOrNull
-            val expires = item["expired_time"]?.jsonPrimitive?.longOrNull
-            val remaining = item["remain_quota"]?.jsonPrimitive?.longOrNull
-            val unlimited = item["unlimited_quota"]?.jsonPrimitive?.booleanOrNull
-            return (status == null || status == 1) &&
-                (expires == null || expires <= 0 || expires > System.currentTimeMillis() / 1000) &&
-                (unlimited != false || remaining == null || remaining > 0)
-        }
-        fun matches(item: JsonObject): Boolean {
-            val actual = item["group"]?.jsonPrimitive?.contentOrNull
-            return available(item) && (if (actual.isNullOrBlank()) target == "default" || item["name"]?.jsonPrimitive?.contentOrNull == targetName
-                else actual == target)
-        }
-        suspend fun list(): List<JsonObject> {
-            val root = checked(version, "GET", "/api/token/?p=0&size=100")
-            val data = root["data"] ?: root
-            val items = data as? JsonArray ?: (data as? JsonObject)?.let {
-                it["items"] as? JsonArray ?: it["data"] as? JsonArray ?: it["tokens"] as? JsonArray
-            } ?: throw Agent567Exception.Protocol("无法读取模型授权列表，请稍后重试")
-            return items.mapNotNull { it as? JsonObject }
-        }
-        var item = list().firstOrNull(::matches)
-        var createdNow = false
+        val rows = listTokens(version)
+        var item = selectToken(rows, target, targetName)
         if (item == null && createIfMissing) {
             checked(version, "POST", "/api/token/", buildJsonObject {
                 put("name", targetName)
@@ -77,18 +54,17 @@ internal class GroupApiCredentials(
                 put("expired_time", -1)
                 put("unlimited_quota", true)
             })
-            createdNow = true
-            item = list().firstOrNull(::matches)
+            item = selectToken(listTokens(version), target, targetName)
         }
         val selected = item ?: throw Agent567Exception.Protocol("未能获取当前分组的模型授权，请重试")
         val id = selected["id"]?.jsonPrimitive?.longOrNull
         var key = selected["key"]?.jsonPrimitive?.contentOrNull
-        if (key.isNullOrBlank() || key.contains('*')) {
+        if (!isCompleteKey(key)) {
             if (id == null) throw Agent567Exception.Protocol("模型授权缺少编号，请重试")
             val data = checked(version, "POST", "/api/token/$id/key", buildJsonObject {})["data"]
             key = (data as? JsonPrimitive)?.contentOrNull ?: (data as? JsonObject)?.get("key")?.jsonPrimitive?.contentOrNull
         }
-        if (key.isNullOrBlank() || key.contains('*') || key.length < 20)
+        if (key == null || !isCompleteKey(key))
             throw Agent567Exception.Protocol("未能读取模型授权，请重试")
         if (version != sessionVersion() || tokens.accessToken == null) throw Agent567Exception.Unauthorized()
         val result = if (key.startsWith("sk-")) key else "sk-$key"
@@ -97,30 +73,74 @@ internal class GroupApiCredentials(
         val finalId = "$namespace:$target"
         cache[finalId] = result
         preferences?.setCachedGroupKey(target, result, namespace)
-        if (createdNow && id != null) created[finalId] = id
         result
     }
 
     suspend fun cleanup(group: String?) = mutex.withLock {
-        if (group.isNullOrBlank()) return@withLock
         val access = tokens.accessToken ?: return@withLock
-        val namespace = namespace(access)
-        val cacheId = "$namespace:$group"
-        cache.remove(cacheId)
-        preferences?.setCachedGroupKey(group, null, namespace)
-        // Only remove tokens this instance actually created; never delete a user's key to repair a cache.
-        val id = created.remove(cacheId) ?: return@withLock
-        request("DELETE", "/api/token/$id", null, sessionVersion())
+        val owner = namespace(access)
+        val target = group.orEmpty().ifEmpty { "default" }
+        cache.remove("$owner:$target")
+        preferences?.setCachedGroupKey(target, null, owner)
         Unit
     }
 
+    private fun isCompleteKey(value: String?): Boolean = value != null && value.length >= 20 &&
+        value.none { it.isWhitespace() || it in "*•…" } && "..." !in value
+
+    private fun invalidList(): Nothing = throw Agent567Exception.Protocol("无法完整读取模型授权列表，请稍后重试")
+
+    private suspend fun listTokens(version: Long): List<JsonObject> {
+        val rows = linkedMapOf<Long, JsonObject>()
+        for (page in 1..20) {
+            val root = checked(version, "GET", "/api/token/?p=$page&page_size=100&size=100")
+            val data = root["data"] ?: root
+            val envelope = data as? JsonObject ?: root
+            val items = data as? JsonArray ?: envelope["items"] as? JsonArray
+                ?: envelope["data"] as? JsonArray ?: envelope["tokens"] as? JsonArray ?: invalidList()
+            val total = envelope["total"]?.let { it.jsonPrimitive.intOrNull?.takeIf { n -> n >= 0 } ?: invalidList() }
+            if ("page" in envelope && envelope["page"]?.jsonPrimitive?.intOrNull != page) invalidList()
+            val before = rows.size
+            for (item in items) {
+                val row = item as? JsonObject ?: invalidList()
+                val id = row["id"]?.jsonPrimitive?.longOrNull?.takeIf { it > 0 } ?: invalidList()
+                if (row["status"]?.jsonPrimitive?.intOrNull == null) invalidList()
+                if ("group" in row && (row["group"] as? JsonPrimitive)?.isString != true) invalidList()
+                rows[id] = row
+            }
+            if (total == null || rows.size >= total) return rows.values.toList()
+            if (rows.size == before) invalidList()
+        }
+        invalidList()
+    }
+
+    private fun selectToken(rows: List<JsonObject>, target: String, targetName: String): JsonObject? {
+        val now = System.currentTimeMillis() / 1000
+        val eligible = rows.filter { row ->
+            val group = row["group"]?.jsonPrimitive?.content.orEmpty().ifEmpty { "default" }
+            if (group != target || row["status"]?.jsonPrimitive?.intOrNull != 1) return@filter false
+            val expires = row["expired_time"]?.let { it.jsonPrimitive.longOrNull ?: invalidList() }
+            val remaining = row["remain_quota"]?.let { it.jsonPrimitive.longOrNull ?: invalidList() }
+            val unlimited = row["unlimited_quota"]?.let { it.jsonPrimitive.booleanOrNull ?: invalidList() }
+            (expires == null || expires == -1L || expires > now) &&
+                (unlimited == true || remaining == null || remaining > 0)
+        }
+        return eligible.firstOrNull { it["name"]?.jsonPrimitive?.contentOrNull == targetName }
+            ?: eligible.firstOrNull {
+                it["model_limits_enabled"]?.jsonPrimitive?.booleanOrNull != true &&
+                    it["allow_ips"]?.jsonPrimitive?.contentOrNull.isNullOrBlank()
+            } ?: eligible.firstOrNull()
+    }
+
     private suspend fun checked(version: Long, method: String, path: String, body: JsonObject? = null): JsonObject {
+        if (version != sessionVersion()) throw Agent567Exception.Unauthorized()
         val response = request(method, path, body, version)
         val text = response.bodyAsText()
+        if (version != sessionVersion()) throw Agent567Exception.Unauthorized()
         if (!response.status.isSuccess()) throw parseFailure(response.status.value, text)
         val root = Agent567Json.parseToJsonElement(text) as? JsonObject
             ?: throw Agent567Exception.Protocol("无法解析模型授权响应")
-        if (root["success"]?.jsonPrimitive?.booleanOrNull == false) throw parseFailure(response.status.value, text)
+        if ("success" in root && root["success"]?.jsonPrimitive?.booleanOrNull != true) throw parseFailure(response.status.value, text)
         return root
     }
 

@@ -64,6 +64,9 @@ export function registerAgentBridgeIpc(owner: WebContents): () => void {
 			? addExternalHistoryEstimates(target.client, history, await getCachedCatalog())
 			: history;
 	});
+	handle(channels.ASSERT_SEND_READY, (selection, selectionId) =>
+		getDesktopAgentBridge().assertSendReady(scope.parse(selection), uuid.parse(selectionId)),
+	);
 	handle(channels.SEND, (request) => getDesktopAgentBridge().send(send.parse(request)));
 	handle(channels.RECENT, (selection) => getDesktopAgentBridge().recent(scope.parse(selection)));
 	handle(channels.STATUS, (selection, id, requestId) =>

@@ -9,8 +9,11 @@ import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
+import org.agent567.android.core.model.PublicModelCatalog
+import org.agent567.android.core.model.PublicModelSnapshot
 import org.agent567.android.core.model.ModelContextMetadata
 import org.agent567.android.core.model.CachedModelContext
+import org.agent567.android.core.model.GroupModelKind
 import org.agent567.android.core.model.validModelContext
 import org.agent567.android.core.net.Agent567Json
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -22,10 +25,20 @@ import org.agent567.android.data.session.MIGRATION_BACKUP_LIMIT_OPTIONS_MB
 import org.agent567.android.domain.remote.PairedDesktopCredentials
 import org.agent567.android.domain.remote.PairingInvite
 import org.agent567.android.domain.remote.normalizePairingBaseUrl
+import org.agent567.android.domain.workspace.TermuxInstallSource
 import org.agent567.android.core.ServiceRoute
 import org.agent567.android.core.ServiceRouteCatalog
 import org.agent567.android.core.normalizeServiceOrigin
 import org.agent567.android.core.serviceIdentity
+
+enum class StartupPage(val key: String) {
+    NewChat("new_chat"),
+    Assistant("assistant"),
+    Sessions("sessions"),
+    Programming("programming"),
+    Devices("devices"),
+    LastSession("last_session"),
+}
 
 enum class ThemeMode {
     System,
@@ -51,9 +64,16 @@ class AppPreferences(
     private val legacyServerWasSaved = settings.hasKey("vetta.prefs.server_url")
     private val storage = Agent567Settings(settings)
 
+    internal fun mobileAbilities(source: org.agent567.android.domain.ability.MobileAbilitySource) =
+        org.agent567.android.domain.ability.MobileAbilities(storage, { "${serviceIdentity(serverUrl.value)}:$authUserId" }, source, secrets = secretStore)
+
     var welcomed: Boolean
         get() = storage.getBoolean("agent567.onboarding.seen", false)
         set(value) { storage["agent567.onboarding.seen"] = value }
+
+    internal var tourPending: Boolean
+        get() = storage.getBoolean("agent567.tour.pending", false)
+        set(value) { storage["agent567.tour.pending"] = value }
 
     var availableUpdateVersion: String
         get() = storage.getString("agent567.update.available.v1", "")
@@ -153,14 +173,50 @@ class AppPreferences(
     private val _themeMode = MutableStateFlow(ThemeMode.fromStorage(storage.getStringOrNull(KEY_THEME)))
     val themeMode: StateFlow<ThemeMode> = _themeMode.asStateFlow()
 
-    private val _autoResumeLastSession = MutableStateFlow(readBoolean(KEY_AUTO_RESUME, false))
-    val autoResumeLastSession: StateFlow<Boolean> = _autoResumeLastSession.asStateFlow()
+    private val _startupPage = MutableStateFlow(readStartupPage())
+    val startupPage: StateFlow<StartupPage> = _startupPage.asStateFlow()
 
     private val _motionEnabled = MutableStateFlow(readBoolean(KEY_MOTION_ENABLED, true))
     val motionEnabled: StateFlow<Boolean> = _motionEnabled.asStateFlow()
 
     private val _inputPredictionEnabled = MutableStateFlow(readBoolean(KEY_INPUT_PREDICTION_ENABLED, true))
     val inputPredictionEnabled: StateFlow<Boolean> = _inputPredictionEnabled.asStateFlow()
+
+    private val _toolRoundLimit = MutableStateFlow(
+        storage.getStringOrNull(KEY_TOOL_ROUND_LIMIT)?.toIntOrNull()?.takeIf { it > 0 },
+    )
+    val toolRoundLimit: StateFlow<Int?> = _toolRoundLimit.asStateFlow()
+    val suggestedToolRounds: Int
+        get() = toolRoundLimit.value ?: storage.getStringOrNull(KEY_PREVIOUS_TOOL_ROUND_LIMIT)?.toIntOrNull()?.takeIf { it > 0 } ?: 8
+
+    private val _workspaceAiWriteEnabled = MutableStateFlow(readBoolean(KEY_WORKSPACE_AI_WRITE, false))
+    val workspaceAiWriteEnabled: StateFlow<Boolean> = _workspaceAiWriteEnabled.asStateFlow()
+
+    private val _workspaceAiExecuteEnabled = MutableStateFlow(readBoolean(KEY_WORKSPACE_AI_EXECUTE, false))
+    val workspaceAiExecuteEnabled: StateFlow<Boolean> = _workspaceAiExecuteEnabled.asStateFlow()
+
+    private val _termuxInstallSource = MutableStateFlow(
+        storage.getStringOrNull(KEY_TERMUX_INSTALL_SOURCE)?.let { saved ->
+            TermuxInstallSource.entries.firstOrNull { it.name == saved }
+        } ?: TermuxInstallSource.Current,
+    )
+    val termuxInstallSource: StateFlow<TermuxInstallSource> = _termuxInstallSource.asStateFlow()
+
+    private val _workspaceWebSearchEnabled = MutableStateFlow(readBoolean(KEY_WORKSPACE_WEB_SEARCH, false))
+    val workspaceWebSearchEnabled: StateFlow<Boolean> = _workspaceWebSearchEnabled.asStateFlow()
+
+    private val _workspaceProjectId = MutableStateFlow(storage.getStringOrNull(KEY_WORKSPACE_PROJECT_ID)?.takeIf { it.isNotBlank() })
+    val workspaceProjectId: StateFlow<String?> = _workspaceProjectId.asStateFlow()
+
+    // Commands may contain private arguments. Keep them off the shared project tree.
+    internal var workspaceCommandDrafts: Map<String, String>
+        get() = runCatching {
+            Agent567Json.decodeFromString<Map<String, String>>(secretStore.get(KEY_WORKSPACE_COMMANDS) ?: return emptyMap())
+        }.getOrDefault(emptyMap())
+        set(value) {
+            if (value.isEmpty()) secretStore.remove(KEY_WORKSPACE_COMMANDS)
+            else secretStore.put(KEY_WORKSPACE_COMMANDS, Agent567Json.encodeToString(value))
+        }
 
     private val _autoRequestDesktopScreen = MutableStateFlow(readBoolean(KEY_AUTO_REQUEST_DESKTOP_SCREEN, false))
     val autoRequestDesktopScreen: StateFlow<Boolean> = _autoRequestDesktopScreen.asStateFlow()
@@ -189,39 +245,98 @@ class AppPreferences(
     val remotePairingId: String?
         get() = storage.getStringOrNull(KEY_REMOTE_PAIRING_ID)
 
-    internal var pairedDesktop: PairedDesktopCredentials?
+    // Keep existing phone drafts readable while any of the paired computers remain.
+    internal val pairedDraftOwnerId: String?
+        get() = storage.getStringOrNull(KEY_PAIRED_DRAFT_OWNER) ?: remotePairingId
+
+    internal val pairedDesktop: PairedDesktopCredentials? get() = pairedDesktops.firstOrNull()
+
+    internal val pairedDesktops: List<PairedDesktopCredentials>
         get() {
-            val protected = secretStore.get(KEY_PAIRED_DESKTOP)
-            if (protected != null) return runCatching { Agent567Json.decodeFromString<PairedDesktopCredentials>(protected) }.getOrNull()
-            val id = remotePairingId ?: return null
-            val secret = secretStore.get(KEY_REMOTE_RESUME)?.takeIf(String::isNotBlank) ?: return null
-            val relay = storage.getStringOrNull(KEY_REMOTE_RELAY_URL)?.let(::normalizePairingBaseUrl) ?: return null
-            val pin = storage.getStringOrNull(KEY_REMOTE_LAN_FINGERPRINT)?.lowercase()?.takeIf { it.matches(Regex("[a-f0-9]{64}")) }
-            val lan = storage.getStringOrNull(KEY_REMOTE_LAN_URL)?.let(::normalizePairingBaseUrl)?.takeIf { pin != null }
-            return PairedDesktopCredentials.fromLegacy(PairingInvite(relay, id, lanBaseUrl = lan, lanCertificateFingerprint = pin), secret)
-        }
-        set(value) {
-            if (value == null) {
-                secretStore.remove(KEY_PAIRED_DESKTOP)
-                storage.remove(KEY_REMOTE_PAIRING_ID)
-            } else {
-                secretStore.put(KEY_PAIRED_DESKTOP, Agent567Json.encodeToString(value))
-                storage[KEY_REMOTE_PAIRING_ID] = value.invite.pairingId
-            }
-            secretStore.remove(KEY_REMOTE_RESUME)
-            storage.remove(KEY_REMOTE_RELAY_URL)
-            storage.remove(KEY_REMOTE_LAN_URL)
-            storage.remove(KEY_REMOTE_LAN_FINGERPRINT)
+            val saved = secretStore.get(KEY_PAIRED_DESKTOPS) ?: return listOfNotNull(legacyPairedDesktop())
+            return decodePairings(saved).orEmpty()
         }
 
-    internal var pendingDesktopPairing: PairedDesktopCredentials?
-        get() = secretStore.get(KEY_PENDING_DESKTOP_PAIRING)?.let {
-            runCatching { Agent567Json.decodeFromString<PairedDesktopCredentials>(it) }.getOrNull()
+    private fun decodePairings(saved: String): List<PairedDesktopCredentials>? =
+        runCatching { Agent567Json.decodeFromString<List<PairedDesktopCredentials>>(saved) }.getOrNull()
+
+    internal fun pairingRecordsReadable(): Boolean =
+        listOf(KEY_PAIRED_DESKTOPS, KEY_PENDING_DESKTOP_PAIRINGS).all { key ->
+            val saved = secretStore.get(key)
+            saved == null || decodePairings(saved) != null
         }
-        set(value) {
-            if (value == null) secretStore.remove(KEY_PENDING_DESKTOP_PAIRING)
-            else secretStore.put(KEY_PENDING_DESKTOP_PAIRING, Agent567Json.encodeToString(value))
+
+    private fun legacyPairedDesktop(): PairedDesktopCredentials? {
+        val protected = secretStore.get(KEY_PAIRED_DESKTOP)
+        if (protected != null) return runCatching { Agent567Json.decodeFromString<PairedDesktopCredentials>(protected) }.getOrNull()
+        val id = remotePairingId ?: return null
+        val secret = secretStore.get(KEY_REMOTE_RESUME)?.takeIf(String::isNotBlank) ?: return null
+        val relay = storage.getStringOrNull(KEY_REMOTE_RELAY_URL)?.let(::normalizePairingBaseUrl) ?: return null
+        val pin = storage.getStringOrNull(KEY_REMOTE_LAN_FINGERPRINT)?.lowercase()?.takeIf { it.matches(Regex("[a-f0-9]{64}")) }
+        val lan = storage.getStringOrNull(KEY_REMOTE_LAN_URL)?.let(::normalizePairingBaseUrl)?.takeIf { pin != null }
+        return PairedDesktopCredentials.fromLegacy(PairingInvite(relay, id, lanBaseUrl = lan, lanCertificateFingerprint = pin), secret)
+    }
+
+    internal fun rememberDesktop(value: PairedDesktopCredentials) {
+        val others = pairedDesktops.filterNot { it.invite.pairingId == value.invite.pairingId }
+        saveDesktops(listOf(value) + others)
+    }
+
+    internal fun forgetDesktop(deviceId: String) {
+        val saved = pairedDesktops
+        val removed = saved.filter { it.deviceId == deviceId }
+        if (removed.isEmpty()) return
+        saveDesktops(saved - removed.toSet())
+        removed.forEach { clearPendingPairing(it.mobileDeviceId) }
+    }
+
+    private fun saveDesktops(devices: List<PairedDesktopCredentials>) {
+        check(pairingRecordsReadable()) { "无法读取设备配对记录" }
+        // An empty list is authoritative even if cleanup of a v1/v2 record is interrupted.
+        secretStore.put(KEY_PAIRED_DESKTOPS, Agent567Json.encodeToString(devices))
+        if (devices.isEmpty()) {
+            storage.remove(KEY_REMOTE_PAIRING_ID)
+            storage.remove(KEY_PAIRED_DRAFT_OWNER)
+        } else {
+            storage[KEY_PAIRED_DRAFT_OWNER] = pairedDraftOwnerId ?: devices.first().invite.pairingId
+            if (devices.none { it.invite.pairingId == remotePairingId }) {
+                storage[KEY_REMOTE_PAIRING_ID] = devices.first().invite.pairingId
+            }
         }
+        secretStore.remove(KEY_PAIRED_DESKTOP)
+        secretStore.remove(KEY_REMOTE_RESUME)
+        storage.remove(KEY_REMOTE_RELAY_URL)
+        storage.remove(KEY_REMOTE_LAN_URL)
+        storage.remove(KEY_REMOTE_LAN_FINGERPRINT)
+    }
+
+    internal val pendingDesktopPairing: PairedDesktopCredentials? get() = pendingDesktopPairings.firstOrNull()
+
+    internal val pendingDesktopPairings: List<PairedDesktopCredentials>
+        get() {
+            val saved = secretStore.get(KEY_PENDING_DESKTOP_PAIRINGS)
+            if (saved != null) return decodePairings(saved).orEmpty()
+            val legacy = secretStore.get(KEY_PENDING_DESKTOP_PAIRING) ?: return emptyList()
+            return listOfNotNull(runCatching { Agent567Json.decodeFromString<PairedDesktopCredentials>(legacy) }.getOrNull())
+        }
+
+    internal fun addPendingPairing(value: PairedDesktopCredentials) {
+        val others = pendingDesktopPairings.filterNot { it.invite.pairingId == value.invite.pairingId }
+        savePendingPairings(listOf(value) + others)
+    }
+
+    internal fun clearPendingPairing(mobileDeviceId: String) {
+        val pending = pendingDesktopPairings
+        if (pending.any { it.mobileDeviceId == mobileDeviceId }) {
+            savePendingPairings(pending.filterNot { it.mobileDeviceId == mobileDeviceId })
+        }
+    }
+
+    private fun savePendingPairings(pending: List<PairedDesktopCredentials>) {
+        check(pairingRecordsReadable()) { "无法读取设备配对记录" }
+        secretStore.put(KEY_PENDING_DESKTOP_PAIRINGS, Agent567Json.encodeToString(pending))
+        secretStore.remove(KEY_PENDING_DESKTOP_PAIRING)
+    }
 
     // Missing means not selected. An empty server key is a real, explicitly selected default group.
     var active567Group: String?
@@ -260,10 +375,18 @@ class AppPreferences(
             if (value.isNullOrBlank()) storage.remove(KEY_AUTH_USERNAME) else storage[KEY_AUTH_USERNAME] = value
         }
 
-    var authQuotaUsd: Double
-        get() = storage.getStringOrNull(KEY_AUTH_QUOTA_USD)?.toDoubleOrNull() ?: 0.0
+    // Older builds persisted a synthetic USD value using exactly 500,000 units per dollar.
+    var authQuota: Long
+        get() = storage.getStringOrNull(KEY_AUTH_QUOTA)?.toLongOrNull()
+            ?: storage.getStringOrNull(KEY_AUTH_QUOTA_USD)?.takeIf { it.length <= 32 }
+                ?.toBigDecimalOrNull()?.takeIf { it.scale() in -20..40 }?.let { value ->
+                    val units = value.multiply(java.math.BigDecimal("500000"))
+                    units.setScale(0, java.math.RoundingMode.HALF_UP).toPlainString().toLongOrNull()
+                }
+            ?: 0L
         set(value) {
-            storage[KEY_AUTH_QUOTA_USD] = value.toString()
+            storage[KEY_AUTH_QUOTA] = value.toString()
+            storage.remove(KEY_AUTH_QUOTA_USD)
         }
 
     var authUserId: Long
@@ -311,6 +434,35 @@ class AppPreferences(
         Agent567Json.decodeFromString<List<String>>(storage.getString(modelListKey(group, server), "[]"))
     }.getOrDefault(emptyList())
 
+    // Opaque image aliases must stay classified for as long as the cached model list can be restored.
+    internal fun cachedOutputKinds(group: String?, server: String): Map<String, GroupModelKind> = runCatching {
+        Agent567Json.decodeFromString<Map<String, GroupModelKind>>(storage.getString(modelListKey(group, server) + ":outputs", "{}"))
+    }.getOrDefault(emptyMap())
+
+    internal fun cacheOutputKinds(group: String?, server: String, kinds: Map<String, GroupModelKind>) {
+        val key = modelListKey(group, server) + ":outputs"
+        if (kinds.isEmpty()) storage.remove(key) else storage[key] = Agent567Json.encodeToString(kinds)
+    }
+
+    internal suspend fun restoreCachedModelCatalog() {
+        if (storage.hasKey(KEY_PUBLIC_MODELS)) publicModels.restore()
+    }
+
+    internal val publicModels = PublicModelCatalog(
+        load = { storage.getStringOrNull(KEY_PUBLIC_MODELS)?.let { raw ->
+            runCatching { Agent567Json.decodeFromString<PublicModelSnapshot>(raw) }.getOrNull()
+        } },
+        save = { storage[KEY_PUBLIC_MODELS] = Agent567Json.encodeToString(it) },
+    )
+
+    internal fun reasoningLevel(group: String?, model: String, server: String = serverUrl.value): String? =
+        storage.getStringOrNull(modelListKey(group, server) + ":effort:" + model)
+
+    internal fun setReasoningLevel(group: String?, model: String, level: String?) {
+        val key = modelListKey(group, serverUrl.value) + ":effort:" + model
+        if (level == null) storage.remove(key) else storage[key] = level
+    }
+
     private fun modelContextKey(group: String?, model: String, kind: String = "override", server: String = serverUrl.value): String = "567agent.model-context.v1." + JsonArray(listOf(
         JsonPrimitive(serviceIdentity(server)), group?.let(::JsonPrimitive) ?: JsonNull, JsonPrimitive(kind), JsonPrimitive(model),
     )).toString()
@@ -332,19 +484,20 @@ class AppPreferences(
     }
 
     internal fun getCachedModelContexts(group: String?, server: String): Map<String, CachedModelContext> = runCatching {
-        Agent567Json.decodeFromString<Map<String, CachedModelContext>>(storage.getString(modelContextKey(group, "", "metadata", server), "{}"))
+        Agent567Json.decodeFromString<Map<String, CachedModelContext>>(storage.getString(modelListKey(group, server) + ":metadata", "{}"))
     }.getOrDefault(emptyMap()).filterValues { it.isFresh(System.currentTimeMillis()) }
 
     fun setCachedModelContexts(group: String?, metadata: Map<String, ModelContextMetadata>, server: String = serverUrl.value) {
         val now = System.currentTimeMillis()
         val merged = getCachedModelContexts(group, server) + metadata.mapValues { CachedModelContext(it.value, now) }
-        storage[modelContextKey(group, "", "metadata", server)] = Agent567Json.encodeToString(merged)
+        storage[modelListKey(group, server) + ":metadata"] = Agent567Json.encodeToString(merged)
     }
 
     fun setCachedGroupModels(group: String?, models: List<String>, server: String = serverUrl.value) {
         val key = modelListKey(group, server)
         if (models.isEmpty()) {
             storage.remove(key)
+            storage.remove("$key:outputs")
         } else {
             storage[key] = Agent567Json.encodeToString(models)
         }
@@ -376,6 +529,7 @@ class AppPreferences(
         authLoginType = null
         authAccount = null
         authPassword = null
+        storage.remove(KEY_AUTH_QUOTA)
         storage.remove(KEY_AUTH_QUOTA_USD)
         storage.remove(KEY_AUTH_USER_ID)
     }
@@ -399,9 +553,17 @@ class AppPreferences(
         _themeMode.value = mode
     }
 
-    fun setAutoResumeLastSession(enabled: Boolean) {
-        storage[KEY_AUTO_RESUME] = enabled
-        _autoResumeLastSession.value = enabled
+    private fun readStartupPage(): StartupPage {
+        if (!storage.hasKey(KEY_STARTUP_PAGE)) {
+            return if (readBoolean(KEY_AUTO_RESUME, false)) StartupPage.LastSession else StartupPage.NewChat
+        }
+        val key = runCatching { storage.getStringOrNull(KEY_STARTUP_PAGE) }.getOrNull()
+        return StartupPage.entries.firstOrNull { it.key == key } ?: StartupPage.NewChat
+    }
+
+    fun setStartupPage(page: StartupPage) {
+        storage[KEY_STARTUP_PAGE] = page.key
+        _startupPage.value = page
     }
 
     fun setMotionEnabled(enabled: Boolean) {
@@ -412,6 +574,40 @@ class AppPreferences(
     fun setInputPredictionEnabled(enabled: Boolean) {
         storage[KEY_INPUT_PREDICTION_ENABLED] = enabled
         _inputPredictionEnabled.value = enabled
+    }
+
+    fun setToolRoundLimit(rounds: Int?) {
+        require(rounds == null || rounds > 0)
+        if (rounds == null) {
+            toolRoundLimit.value?.let { storage[KEY_PREVIOUS_TOOL_ROUND_LIMIT] = it.toString() }
+            storage.remove(KEY_TOOL_ROUND_LIMIT)
+        } else storage[KEY_TOOL_ROUND_LIMIT] = rounds.toString()
+        _toolRoundLimit.value = rounds
+    }
+
+    fun setWorkspaceAiWriteEnabled(enabled: Boolean) {
+        storage[KEY_WORKSPACE_AI_WRITE] = enabled
+        _workspaceAiWriteEnabled.value = enabled
+    }
+
+    fun setWorkspaceAiExecuteEnabled(enabled: Boolean) {
+        storage[KEY_WORKSPACE_AI_EXECUTE] = enabled
+        _workspaceAiExecuteEnabled.value = enabled
+    }
+
+    fun setTermuxInstallSource(source: TermuxInstallSource) {
+        storage[KEY_TERMUX_INSTALL_SOURCE] = source.name
+        _termuxInstallSource.value = source
+    }
+
+    fun setWorkspaceWebSearchEnabled(enabled: Boolean) {
+        storage[KEY_WORKSPACE_WEB_SEARCH] = enabled
+        _workspaceWebSearchEnabled.value = enabled
+    }
+
+    fun setWorkspaceProjectId(projectId: String?) {
+        if (projectId.isNullOrBlank()) storage.remove(KEY_WORKSPACE_PROJECT_ID) else storage[KEY_WORKSPACE_PROJECT_ID] = projectId
+        _workspaceProjectId.value = projectId?.takeIf { it.isNotBlank() }
     }
 
     fun setAutoRequestDesktopScreen(enabled: Boolean) {
@@ -477,18 +673,31 @@ class AppPreferences(
         private const val KEY_SERVER_URL = "agent567.prefs.server_url"
         private const val KEY_SERVER_USER_SELECTED = "agent567.prefs.server_url_selected"
         private const val KEY_THEME = "agent567.prefs.theme"
+        private const val KEY_PUBLIC_MODELS = "567agent.public-models.v1"
+        private const val KEY_STARTUP_PAGE = "agent567.prefs.startup_page"
         private const val KEY_AUTO_RESUME = "agent567.prefs.auto_resume"
         private const val KEY_MOTION_ENABLED = "agent567.prefs.motion_enabled"
         private const val KEY_INPUT_PREDICTION_ENABLED = "agent567.prefs.input_prediction_enabled"
+        private const val KEY_TOOL_ROUND_LIMIT = "agent567.prefs.tool_round_limit"
+        private const val KEY_PREVIOUS_TOOL_ROUND_LIMIT = "agent567.prefs.previous_tool_round_limit"
+        private const val KEY_WORKSPACE_AI_WRITE = "agent567.prefs.workspace_ai_write"
+        private const val KEY_WORKSPACE_AI_EXECUTE = "agent567.prefs.workspace_ai_execute"
+        private const val KEY_TERMUX_INSTALL_SOURCE = "agent567.prefs.termux_install_source"
+        private const val KEY_WORKSPACE_WEB_SEARCH = "agent567.prefs.workspace_web_search"
+        private const val KEY_WORKSPACE_PROJECT_ID = "agent567.prefs.workspace_project_id"
+        private const val KEY_WORKSPACE_COMMANDS = "agent567.local.workspace_commands.v1"
         private const val KEY_AUTO_REQUEST_DESKTOP_SCREEN = "567agent.prefs.auto_request_desktop_screen"
         private const val KEY_SHOW_BOTTOM_NAV_LABELS = "567agent.prefs.show_bottom_nav_labels"
         private const val KEY_CONFIRM_DELETE = "agent567.prefs.confirm_delete"
         private const val KEY_MIGRATION_BACKUP_LIMIT_MB = "agent567.prefs.migration_backup_limit_mb"
         private const val KEY_LAST_SESSION = "agent567.prefs.last_session"
         private const val KEY_LAST_MODEL = "agent567.prefs.last_model"
+        private const val KEY_PAIRED_DESKTOPS = "agent567.prefs.remote_pairings.v3"
+        private const val KEY_PENDING_DESKTOP_PAIRINGS = "agent567.prefs.pending_remote_pairings.v3"
         private const val KEY_PAIRED_DESKTOP = "agent567.prefs.remote_pairing.v2"
         private const val KEY_PENDING_DESKTOP_PAIRING = "agent567.prefs.pending_remote_pairing.v2"
         private const val KEY_REMOTE_RESUME = "agent567.prefs.remote_resume"
+        private const val KEY_PAIRED_DRAFT_OWNER = "agent567.prefs.paired_draft_owner"
         private const val KEY_REMOTE_PAIRING_ID = "agent567.prefs.remote_pairing_id"
         private const val KEY_REMOTE_RELAY_URL = "agent567.prefs.remote_relay_url"
         private const val KEY_REMOTE_LAN_URL = "agent567.prefs.remote_lan_url"
@@ -500,6 +709,7 @@ class AppPreferences(
         private const val KEY_AUTH_TOKEN = "agent567.prefs.auth_token"
         private const val KEY_AUTH_REFRESH_TOKEN = "agent567.prefs.auth_refresh_token"
         private const val KEY_AUTH_USERNAME = "agent567.prefs.auth_username"
+        private const val KEY_AUTH_QUOTA = "agent567.prefs.auth_quota"
         private const val KEY_AUTH_QUOTA_USD = "agent567.prefs.auth_quota_usd"
         private const val KEY_AUTH_USER_ID = "agent567.prefs.auth_user_id"
         private const val KEY_AUTH_LOGIN_TYPE = "agent567.prefs.auth_login_type"

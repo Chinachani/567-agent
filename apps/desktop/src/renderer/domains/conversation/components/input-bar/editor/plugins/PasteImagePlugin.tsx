@@ -42,12 +42,12 @@ export function PasteImagePlugin({
 		};
 		const persistClipboardImages = (clipboardImages: ClipboardImages): void => {
 			const persist =
-				clipboardImages.kind === "vetta-message"
+				clipboardImages.kind === "user-message"
 					? persistBase64Images(clipboardImages.images, effectiveRuntimeId, "paste")
 					: persistImageFiles(clipboardImages.files, effectiveRuntimeId, "paste");
 			void persist
 				.then((paths) => {
-					if (clipboardImages.kind === "vetta-message") {
+					if (clipboardImages.kind === "user-message") {
 						insert(clipboardImages.messageText, paths);
 					} else {
 						insert("", paths);
@@ -55,7 +55,7 @@ export function PasteImagePlugin({
 				})
 				.catch((error: unknown) => {
 					console.warn("[input-editor] pasted image could not be saved:", error);
-					if (clipboardImages.kind === "vetta-message") insert(clipboardImages.messageText, []);
+					if (clipboardImages.kind === "user-message") insert(clipboardImages.messageText, []);
 					showToast({ variant: "error", message: t("dropZone.failed") });
 				});
 		};
@@ -100,7 +100,7 @@ export function PasteImagePlugin({
 				}
 				const clipboardImages = readClipboardImages(event.clipboardData);
 				const hasImages =
-					clipboardImages.kind === "vetta-message"
+					clipboardImages.kind === "user-message"
 						? clipboardImages.images.length > 0
 						: clipboardImages.files.length > 0;
 				if (!hasImages) return false;

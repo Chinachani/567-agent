@@ -4,6 +4,9 @@ All notable changes to `@vetta-org/plugin-sdk` are documented in this file.
 
 ## [Unreleased]
 
+- npm 分发清单支持 `agent567` 字段和 `.567plugin` 归档。兼容旧 `vetta` 字段，拒绝同时声明两套元数据。
+
+- Official external-agent integrations can call `agentBridge.assertSendReady()` before presenting or dispatching a message. The host validates the selected session's current sendability, so read-only Antigravity Desktop history is rejected before an approval prompt and can be routed to an Antigravity CLI session instead.
 - 567 Agent Plugin API 2.11 支持按 `sessionId` 延迟打开活动标签和调整宽度，后台工具的请求在目标会话挂载后生效。`ui.isSessionInView(sessionId)` 可判断普通会话或团队成员是否正显示在视图里。
 - Plugin API 2.10 增加宿主托管的 `providers.agentBridge` 清单合同，供 Codex 与 DeepSeek Harness 外置插件注册到共享的跨 Agent 页面。插件只声明版本化适配器，协议进程、SSH 与会话权限仍由 Desktop 管理。
 - SDK 0.3.10 随 567 Agent 1.6 提供 Plugin API 2.9：顶栏动作、会话底部面板、受权终端入口、文件状态/图标主题、递归文件筛选和 ModelPicker。旧清单仍可加载，新权限需声明对应 API 版本。

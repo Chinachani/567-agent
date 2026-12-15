@@ -22,10 +22,21 @@ data class LlmModel(
     val tags: List<String> = emptyList(),
     val reasoningLevels: List<String> = emptyList(),
     val defaultReasoningLevel: String? = null,
+    val groupName: String? = null,
+    val output: List<String> = emptyList(),
+    val tools: Boolean? = null,
+    val selectedReasoningLevel: String? = null,
+    val maxInputTokens: Long? = null,
 )
 
-internal fun groupCatalogModel(id: String, group: String?) = LlmModel(id = id, modelId = id, name = id,
-    providerName = group ?: "567 API", reasoning = listOf("reasoner", "r1", "o1", "o3", "thinking", "sol").any { id.contains(it, ignoreCase = true) })
+internal fun groupCatalogModel(id: String, group: String?, kind: GroupModelKind? = null) = LlmModel(
+    id = id, modelId = id, name = id, groupName = group, providerName = group ?: "567 API",
+    output = when (kind) {
+        GroupModelKind.ImageOnly -> listOf("image")
+        GroupModelKind.ConversationAndImage -> listOf("text", "image")
+        else -> emptyList()
+    },
+)
 
 data class ModelsCatalog(
     val providers: Map<String, ProviderModels> = emptyMap(),

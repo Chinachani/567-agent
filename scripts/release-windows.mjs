@@ -7,6 +7,7 @@ import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
+import { desktopReleaseConfig } from "./release/desktop-config.mjs";
 
 const repoRoot = resolve(import.meta.dirname, "..");
 const desktopDir = join(repoRoot, "apps", "desktop");
@@ -34,8 +35,8 @@ function usage(exitCode = 1) {
   --skip-publish  构建并校验产物，但不上传 R2
   --yes           跳过 stable 发布前的版本号确认
 
-配置优先级：当前 Shell > ~/.config/vetta/r2-<channel>.env
-            > ~/.config/vetta/r2.env > desktop-app 对应环境文件
+配置优先级：当前 Shell > ~/.config/567-agent/r2-<channel>.env
+            > ~/.config/567-agent/r2.env > desktop-app 对应环境文件
 
 test 读取 apps/desktop/.env.development，且必须显式指定版本；
 stable 的服务器、站点和发布目标强制读取 .env.production，版本只取 package.json。`);
@@ -90,10 +91,11 @@ function parseArguments(argv) {
 
 function loadEnvironment(channel) {
 	const inheritedEnvironment = { ...process.env };
+	const configDir = join(homedir(), ".config");
 	const environmentFiles = [
 		join(desktopDir, channel === "stable" ? ".env.production" : ".env.development"),
-		join(homedir(), ".config", "vetta", "r2.env"),
-		join(homedir(), ".config", "vetta", `r2-${channel}.env`),
+		desktopReleaseConfig(configDir, "r2.env"),
+		desktopReleaseConfig(configDir, `r2-${channel}.env`),
 	];
 	const loadedFiles = [];
 	for (const filePath of environmentFiles) {

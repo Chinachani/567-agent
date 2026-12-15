@@ -98,7 +98,7 @@ export function AbilitiesPageView({
 			<input
 				ref={pluginFileInputRef}
 				type="file"
-				accept=".567plugin,.vettapkg,application/vnd.vetta.plugin+zip,.zip,application/zip"
+				accept=".567plugin,application/vnd.567agent.plugin+zip,.vettapkg,application/vnd.vetta.plugin+zip,.zip,application/zip"
 				className="hidden"
 				onChange={(event) => {
 					const file = event.target.files?.[0];

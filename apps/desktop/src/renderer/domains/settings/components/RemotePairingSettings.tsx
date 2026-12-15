@@ -22,32 +22,52 @@ export function RemotePairingSettings(): JSX.Element {
 		return toHttpsRelayBaseUrl(localStorage.getItem("567.remote.relay_url") || DEFAULT_RELAY);
 	});
 	const relayUrlEdited = useRef(false);
+	const relayDetails = useRef<HTMLDetailsElement>(null);
+	const relayInput = useRef<HTMLInputElement>(null);
 	const [qr, setQr] = useState<string>();
 	const [qrError, setQrError] = useState(false);
 	const [actionError, setActionError] = useState<RemotePairingErrorCode>();
 	const [busy, setBusy] = useState(false);
+	const [inputPermissionPending, setInputPermissionPending] = useState(false);
+	const [inputPermissionError, setInputPermissionError] = useState(false);
+	const [sharePending, setSharePending] = useState(false);
+	const [shareError, setShareError] = useState(false);
+	const updating = busy || inputPermissionPending || sharePending;
 	const [installingInput, setInstallingInput] = useState(false);
 	const [inputInstallResult, setInputInstallResult] = useState<"success" | "error" | undefined>();
 	const [qrRenderAttempt, setQrRenderAttempt] = useState(0);
 
 	useEffect(() => {
+		if (updating) return;
+		let cancelled = false;
+		let reading = false;
 		const sync = (): void => {
+			if (reading) return;
+			reading = true;
 			void window.agent567.remotePairing
 				.getState()
 				.then((next) => {
+					if (cancelled) return;
 					setState(next);
 					if (next.relayBaseUrl && !relayUrlEdited.current) {
 						setRelayUrl(toHttpsRelayBaseUrl(next.relayBaseUrl));
 					}
 				})
 				.catch(() => {
+					if (cancelled) return;
 					setState((current) => ({ ...current, status: "error", errorCode: "operation_failed" }));
+				})
+				.finally(() => {
+					reading = false;
 				});
 		};
 		sync();
 		const timer = window.setInterval(sync, 1000);
-		return () => window.clearInterval(timer);
-	}, []);
+		return () => {
+			cancelled = true;
+			window.clearInterval(timer);
+		};
+	}, [updating]);
 
 	useEffect(() => {
 		if (!state.inviteUri) {
@@ -58,7 +78,6 @@ export function RemotePairingSettings(): JSX.Element {
 		let cancelled = false;
 		setQr(undefined);
 		setQrError(false);
-		setActionError(undefined);
 		void createQrCodeDataUrl(state.inviteUri, 280)
 			.then((dataUrl) => {
 				if (!cancelled) setQr(dataUrl);
@@ -75,18 +94,42 @@ export function RemotePairingSettings(): JSX.Element {
 	const inputPermissionEnabled = state.inputPermissionEnabled ?? state.inputEnabled;
 	const errorCode = actionError ?? state.errorCode;
 	const canResetCertificate = Boolean(state.pairingId) || errorCode === "credentials_unreadable";
+	const targetRelay = relayUrl.trim() || DEFAULT_RELAY;
+	const pairedRelay = state.pairingId && state.relayBaseUrl ? toHttpsRelayBaseUrl(state.relayBaseUrl) : undefined;
+	const changingRelay = pairedRelay !== undefined && toHttpsRelayBaseUrl(targetRelay) !== pairedRelay;
+	const relayError = errorCode === "invalid_relay_url" || errorCode === "relay_change_requires_revoke";
 
-	const create = async (): Promise<void> => {
+	useEffect(() => {
+		setInputPermissionError(false);
+		setShareError(false);
+	}, [state.pairingId]);
+
+	const editRelay = (value: string): void => {
+		relayUrlEdited.current = true;
+		setRelayUrl(value);
+		setActionError(undefined);
+	};
+
+	const create = async (resetCertificate = false): Promise<void> => {
+		if (updating || (resetCertificate && !window.confirm(t("remote.resetCertificateConfirm")))) return;
 		setBusy(true);
 		setActionError(undefined);
 		try {
-			const targetRelay = relayUrl.trim() || DEFAULT_RELAY;
-			const next = await window.agent567.remotePairing.create(targetRelay);
+			const api = window.agent567.remotePairing;
+			const next = resetCertificate ? await api.resetCertificate(targetRelay) : await api.create(targetRelay);
+			if (next.status === "error") {
+				setActionError(next.errorCode ?? "operation_failed");
+				if (next.errorCode === "invalid_relay_url" || next.errorCode === "relay_change_requires_revoke") {
+					if (relayDetails.current) relayDetails.current.open = true;
+					relayInput.current?.scrollIntoView?.({ block: "center" });
+					return;
+				}
+			}
 			setState(next);
 			if (qrError && next.status !== "error") setQrRenderAttempt((attempt) => attempt + 1);
-			setActionError(next.status === "error" ? (next.errorCode ?? "operation_failed") : undefined);
 			if (next.status !== "error" && next.relayBaseUrl) {
 				const canonicalRelay = toHttpsRelayBaseUrl(next.relayBaseUrl);
+				relayUrlEdited.current = false;
 				setRelayUrl(canonicalRelay);
 				localStorage.setItem("567.remote.relay_url", canonicalRelay);
 			}
@@ -98,38 +141,13 @@ export function RemotePairingSettings(): JSX.Element {
 		}
 	};
 
-	const resetCertificate = async (): Promise<void> => {
-		if (!window.confirm(t("remote.resetCertificateConfirm"))) return;
-		setBusy(true);
-		setQr(undefined);
-		setQrError(false);
-		setActionError(undefined);
-		try {
-			const targetRelay = relayUrl.trim() || DEFAULT_RELAY;
-			localStorage.setItem("567.remote.relay_url", toHttpsRelayBaseUrl(targetRelay));
-			const next = await window.agent567.remotePairing.resetCertificate(targetRelay);
-			setState(next);
-			setActionError(next.status === "error" ? (next.errorCode ?? "operation_failed") : undefined);
-			if (next.relayBaseUrl) {
-				const canonicalRelay = toHttpsRelayBaseUrl(next.relayBaseUrl);
-				setRelayUrl(canonicalRelay);
-				localStorage.setItem("567.remote.relay_url", canonicalRelay);
-			}
-		} catch {
-			setActionError("operation_failed");
-			setState((current) => ({ ...current, status: "error" }));
-		} finally {
-			setBusy(false);
-		}
-	};
-
-	const [inputPermissionPending, setInputPermissionPending] = useState(false);
-	const [inputPermissionError, setInputPermissionError] = useState(false);
 	const setInputEnabled = async (enabled: boolean): Promise<void> => {
 		setInputPermissionPending(true);
 		setInputPermissionError(false);
 		try {
-			setState(await window.agent567.remotePairing.setInputEnabled(enabled));
+			const next = await window.agent567.remotePairing.setInputEnabled(enabled);
+			if (next.status === "error") setInputPermissionError(true);
+			else setState(next);
 		} catch {
 			setInputPermissionError(true);
 		} finally {
@@ -138,10 +156,16 @@ export function RemotePairingSettings(): JSX.Element {
 	};
 
 	const setAutoShareScreen = async (enabled: boolean): Promise<void> => {
+		setSharePending(true);
+		setShareError(false);
 		try {
-			setState(await window.agent567.remotePairing.setAutoShareScreen(enabled));
+			const next = await window.agent567.remotePairing.setAutoShareScreen(enabled);
+			if (next.status === "error") setShareError(true);
+			else setState(next);
 		} catch {
-			setState((current) => ({ ...current, status: "error" }));
+			setShareError(true);
+		} finally {
+			setSharePending(false);
 		}
 	};
 
@@ -172,6 +196,13 @@ export function RemotePairingSettings(): JSX.Element {
 		}
 	};
 
+	const revokeButton = state.pairingId && (
+		<Button variant="outline" size="sm" disabled={updating} onClick={() => void revoke()}>
+			<span aria-hidden="true" className="icon-[solar--link-broken-linear] size-4" />
+			{t("remote.revoke")}
+		</Button>
+	);
+
 	return (
 		<div className="mx-auto w-full max-w-[800px] px-5 pt-6 sm:px-8 pb-8">
 			<div className="mb-6">
@@ -179,111 +210,121 @@ export function RemotePairingSettings(): JSX.Element {
 				<p className="mt-1.5 text-[12px] leading-relaxed text-muted-foreground">{t("remote.description")}</p>
 			</div>
 
-			<section id="remote-pairing" className="mb-7">
-				<div className="mb-3 flex items-center justify-between gap-3">
-					<div>
-						<h2 className="text-[14px] font-semibold text-foreground">{t("remote.pairingTitle")}</h2>
-						<p className="mt-1 text-[12px] text-muted-foreground">{t("remote.pairingDescription")}</p>
+			<section id="remote-pairing" className="mb-4 rounded-xl border border-border/60 bg-card/50 p-4">
+				<div className="flex flex-wrap items-center justify-between gap-3">
+					<div className="flex min-w-0 flex-1 basis-52 flex-col gap-1.5">
+						<div className="flex flex-wrap items-center gap-2">
+							<h2 className="text-sm font-semibold text-foreground">{t("remote.pairingTitle")}</h2>
+							<span aria-live="polite" className="flex items-center gap-1.5 text-xs text-muted-foreground">
+								<span
+									aria-hidden="true"
+									className={`size-1.5 rounded-full ${state.status === "connected" ? "bg-emerald-500" : "bg-current"}`}
+								/>
+								{statusLabel}
+							</span>
+						</div>
+						<p className="text-xs leading-relaxed text-muted-foreground">
+							{t(state.pairingId ? "remote.refreshHint" : "remote.pairingDescription")}
+						</p>
 					</div>
-					<span
-						className={
-							state.status === "ready" ? "text-[12px] text-emerald-400" : "text-[12px] text-muted-foreground"
-						}
-					>
-						{statusLabel}
-					</span>
+					<Button onClick={() => void create()} disabled={updating} size="sm" className="h-9 gap-1.5">
+						<span aria-hidden="true" className="icon-[solar--qr-code-linear] size-4" />
+						{busy ? t("remote.updating") : t(state.pairingId ? "remote.refreshQr" : "remote.create")}
+					</Button>
 				</div>
-
-				{/* 自定义中继服务器地址输入 */}
-				<div className="mb-4 flex flex-col gap-1.5 rounded-lg border border-border/60 bg-muted/20 p-3">
-					<div className="flex items-center justify-between">
-						<label htmlFor="relay-url-input" className="text-[12px] font-medium text-foreground">
+				{state.pairingWarnings?.map((warning) => (
+					<p
+						key={warning}
+						className="mt-3 rounded-md border border-border bg-muted/40 p-3 text-xs leading-relaxed text-foreground"
+					>
+						{t(`remote.warning.${warning}`)}
+					</p>
+				))}
+				{errorCode && !relayError && (
+					<p role="alert" className="mt-3 text-xs text-destructive">
+						{t(`remote.error.${errorCode}`)}
+					</p>
+				)}
+				{qrError && !changingRelay && (
+					<p role="alert" className="mt-3 text-xs text-destructive">
+						{t("remote.qrRenderError")}
+					</p>
+				)}
+				{qr && state.inviteUri && !changingRelay && !relayError && !busy && (
+					<div className="mt-4 flex flex-col items-center gap-3">
+						<img
+							src={qr}
+							alt={t("remote.qrAlt")}
+							className="aspect-square h-auto w-full max-w-[280px] rounded-lg bg-white p-2"
+							onError={() => {
+								setQr(undefined);
+								setQrError(true);
+							}}
+						/>
+						<p className="max-w-sm text-center text-xs leading-relaxed text-muted-foreground">
+							{t(state.inviteResumeOnly ? "remote.resumeQrHint" : "remote.qrHint")}
+						</p>
+					</div>
+				)}
+				<details ref={relayDetails} className="mt-4 border-t border-border/50 pt-3">
+					<summary className="cursor-pointer rounded-sm text-xs font-medium text-foreground focus-visible:outline focus-visible:outline-ring">
+						{t("remote.relaySettings")}
+						<span className="ml-2 font-normal text-muted-foreground">
+							{t(!relayUrl.trim() || relayUrl === DEFAULT_RELAY ? "remote.publicRelay" : "remote.customRelay")}
+						</span>
+					</summary>
+					<div className="mt-3 flex flex-wrap items-center justify-between gap-1">
+						<label htmlFor="relay-url-input" className="text-xs text-foreground">
 							{t("remote.relayUrlLabel")}
 						</label>
 						{relayUrl !== DEFAULT_RELAY && (
 							<button
 								type="button"
-								className="text-[11px] text-primary hover:underline"
-								onClick={() => {
-									relayUrlEdited.current = true;
-									setRelayUrl(DEFAULT_RELAY);
-									localStorage.removeItem("567.remote.relay_url");
-								}}
+								disabled={updating}
+								className="text-xs text-primary hover:underline"
+								onClick={() => editRelay(DEFAULT_RELAY)}
 							>
 								{t("remote.resetDefaultRelay")}
 							</button>
 						)}
 					</div>
-					<div className="flex flex-wrap items-center gap-2">
-						<Input
-							id="relay-url-input"
-							type="url"
-							value={relayUrl}
-							onChange={(e) => {
-								relayUrlEdited.current = true;
-								setRelayUrl(e.target.value);
-							}}
-							placeholder={DEFAULT_RELAY}
-							className="h-8 min-w-[min(100%,14rem)] flex-1 text-xs font-mono"
-						/>
-						<Button onClick={() => void create()} disabled={busy} size="sm" className="h-8 gap-1.5">
-							<span className="icon-[solar--qr-code-linear] h-4 w-4" />
-							{busy ? t("remote.creating") : t(state.pairingId ? "remote.refreshQr" : "remote.create")}
-						</Button>
-					</div>
-					<p className="text-[11px] leading-tight text-muted-foreground">{t("remote.relayUrlHint")}</p>
-					<RemoteRelaySetupGuide />
-				</div>
-
-				<div className="mt-4 min-h-[310px] overflow-hidden border-y border-border/50 py-5">
-					{state.pairingWarnings?.map((warning) => (
-						<div
-							key={warning}
-							className="mb-4 flex items-start justify-between gap-4 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-[12px] text-amber-200"
-						>
-							<p>{t(`remote.warning.${warning}`)}</p>
-						</div>
-					))}
-					{errorCode ? (
-						<p role="alert" className="mb-3 text-center text-[12px] text-destructive">
-							{t(`remote.error.${errorCode}`)}
-						</p>
-					) : null}
-					{qr ? (
-						<div className="flex flex-col items-center animate-in fade-in zoom-in-95 duration-200">
-							<img
-								src={qr}
-								alt={t("remote.qrAlt")}
-								className="h-[280px] w-[280px] rounded-lg bg-white p-2"
-								onError={() => {
-									setQr(undefined);
-									setQrError(true);
-								}}
-							/>
-							<p className="mt-3 max-w-[360px] text-center text-[12px] leading-relaxed text-muted-foreground">
-								{t(state.inviteResumeOnly ? "remote.resumeQrHint" : "remote.qrHint")}
-							</p>
-						</div>
-					) : (
-						<div className="flex min-h-[270px] flex-col items-center justify-center text-muted-foreground">
-							<span className="icon-[solar--smartphone-rotate-angle-linear] h-9 w-9" />
-							<p
-								role={qrError ? "alert" : undefined}
-								className={`mt-3 text-[12px] ${qrError ? "text-destructive" : ""}`}
-							>
-								{qrError ? t("remote.qrRenderError") : t("remote.empty")}
-							</p>
+					<Input
+						ref={relayInput}
+						id="relay-url-input"
+						type="url"
+						value={relayUrl}
+						disabled={updating}
+						aria-describedby="relay-url-hint"
+						aria-invalid={errorCode === "invalid_relay_url"}
+						onChange={(e) => editRelay(e.target.value)}
+						onKeyDown={(event) => {
+							if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+								event.preventDefault();
+								void create();
+							}
+						}}
+						placeholder={DEFAULT_RELAY}
+						className="mt-1.5 h-9 min-w-0 font-mono text-xs"
+					/>
+					<p
+						id="relay-url-hint"
+						role={relayError ? "alert" : undefined}
+						className={`mt-2 break-words text-xs leading-relaxed ${relayError ? "text-destructive" : "text-muted-foreground"}`}
+					>
+						{relayError
+							? t(`remote.error.${errorCode}`)
+							: t(changingRelay ? "remote.error.relay_change_requires_revoke" : "remote.relayUrlHint")}
+					</p>
+					{changingRelay && (
+						<div className="mt-3 flex flex-wrap items-center gap-2">
+							<Button variant="ghost" size="sm" disabled={updating} onClick={() => editRelay(pairedRelay)}>
+								{t("remote.keepRelay")}
+							</Button>
+							{revokeButton}
 						</div>
 					)}
-				</div>
-				{canResetCertificate ? (
-					<div className="mt-3 flex justify-end">
-						<Button variant="outline" size="sm" disabled={busy} onClick={() => void resetCertificate()}>
-							<span className="icon-[solar--key-minimalistic-square-3-linear] h-4 w-4" />
-							{t("remote.resetCertificate")}
-						</Button>
-					</div>
-				) : null}
+				</details>
+				<RemoteRelaySetupGuide />
 			</section>
 
 			<section id="remote-permissions">
@@ -298,11 +339,16 @@ export function RemotePairingSettings(): JSX.Element {
 						<Switch
 							aria-label={t("remote.autoShareTitle")}
 							checked={state.autoShareScreen}
-							disabled={state.status === "error"}
+							disabled={updating || state.status === "error"}
 							onCheckedChange={(enabled) => void setAutoShareScreen(enabled)}
 						/>
 					</div>
 				) : null}
+				{shareError && (
+					<p role="alert" className="mt-2 text-xs text-destructive">
+						{t("remote.shareError")}
+					</p>
+				)}
 				<div className="flex items-center justify-between gap-4 py-3">
 					<div>
 						<h2 className="text-[14px] font-semibold text-foreground">{t("remote.inputTitle")}</h2>
@@ -322,7 +368,7 @@ export function RemotePairingSettings(): JSX.Element {
 						aria-label={t("remote.inputTitle")}
 						checked={inputPermissionEnabled}
 						disabled={
-							inputPermissionPending ||
+							updating ||
 							(state.status !== "ready" && state.status !== "connected") ||
 							(!state.inputSupported && !inputPermissionEnabled)
 						}
@@ -354,12 +400,21 @@ export function RemotePairingSettings(): JSX.Element {
 						) : null}
 					</div>
 				) : null}
-				{state.pairingId ? (
-					<Button variant="outline" disabled={busy} onClick={() => void revoke()}>
-						<span className="icon-[solar--link-broken-linear] h-4 w-4" />
-						{t("remote.revoke")}
-					</Button>
-				) : null}
+				{canResetCertificate && (
+					<div className="mt-3 flex flex-wrap items-center gap-2 border-t border-border/50 pt-4">
+						{!changingRelay && revokeButton}
+						<Button
+							variant="ghost"
+							size="sm"
+							disabled={updating}
+							onClick={() => void create(true)}
+							className="h-auto min-h-8 whitespace-normal text-muted-foreground"
+						>
+							<span aria-hidden="true" className="icon-[solar--key-minimalistic-square-3-linear] size-4" />
+							{t("remote.resetCertificate")}
+						</Button>
+					</div>
+				)}
 			</section>
 		</div>
 	);

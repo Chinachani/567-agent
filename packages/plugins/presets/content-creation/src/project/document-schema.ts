@@ -219,6 +219,14 @@ export type NodeOutputSource = Static<typeof NodeOutputSourceSchema>;
 export type MediaInput = Static<typeof MediaInputSchema>;
 export type GenerationModel = Static<typeof GenerationModelSchema>;
 
+/** Normalize the old discriminator before comparing undo frames with the current document. */
+export function parseContentProjectFile(value: unknown): ContentProjectFile | null {
+	if (value && typeof value === "object" && "format" in value && value.format === "vetta.content-workflow") {
+		value = { ...value, format: CONTENT_CREATION_FORMAT };
+	}
+	return isContentProjectFile(value) ? value : null;
+}
+
 export function isContentProjectFile(value: unknown): value is ContentProjectFile {
 	if (!Value.Check(ContentProjectFileSchema, value)) return false;
 	const document = value as ContentProjectFile;

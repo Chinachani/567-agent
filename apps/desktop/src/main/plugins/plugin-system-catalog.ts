@@ -7,6 +7,7 @@ import {
 	validatePluginRelativePath,
 } from "@vetta-org/plugin-sdk/manifest";
 import type { InstalledPlugin, PluginLocales, PluginManifest } from "../../preload/api-types/plugins.js";
+import { PLUGIN_PROTOCOL_SCHEME } from "../../shared/resource-protocols.js";
 import { readPluginLocales, resolvePluginIcon } from "./plugin-package.js";
 import type { SystemPluginPreferenceStore } from "./plugin-registry-store.js";
 
@@ -181,7 +182,7 @@ export class SystemPluginCatalog {
 		const cacheVersion = this.dependencies.isPackaged
 			? version
 			: this.resourceCacheVersion(pluginId, normalized, version);
-		return `vetta-plugin://${pluginId}/${normalized}?v=${encodeURIComponent(cacheVersion)}`;
+		return `${PLUGIN_PROTOCOL_SCHEME}://${pluginId}/${normalized}?v=${encodeURIComponent(cacheVersion)}`;
 	}
 
 	private resourceCacheVersion(pluginId: string, relativePath: string, version: string): string {

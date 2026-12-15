@@ -6,6 +6,7 @@ export interface ProjectServiceDependencies {
 	readonly isKnownSshHost: (hostId: string) => Promise<boolean>;
 	readonly allowProjectRoot: (path: string) => void;
 	readonly createDirectory: (path: string) => Promise<void>;
+	readonly createEmptyLocalDirectory: (path: string) => Promise<void>;
 	readonly readConfig: () => Promise<DesktopConfig>;
 	readonly updateConfig: DesktopConfigUpdater;
 	/**
@@ -77,7 +78,7 @@ export class ProjectService {
 		};
 	}
 
-	async create(name: string, path?: string): Promise<ProjectEntry> {
+	async create(name: string, path?: string, ifExists: "reuse" | "reject" = "reuse"): Promise<ProjectEntry> {
 		const normalizedName = assertProjectName(name);
 		const config = await this.dependencies.readConfig();
 		const projectPath = path?.trim() ? path.trim() : joinPath(config.workspacePath, normalizedName);
@@ -85,10 +86,24 @@ export class ProjectService {
 			throw new Error("Remote projects must be registered with open(), not create().");
 		if (!isAbsolutePath(projectPath)) throw new Error("Project path must be absolute.");
 
-		await this.dependencies.createDirectory(projectPath);
+		// Only explicit creation from the UI requires a fresh folder. Action callers can still retry create.
+		const alreadyRegistered = (snapshot: DesktopConfig): boolean => {
+			const archived = findProject(snapshot.archivedProjects, projectPath);
+			const active = findProject(snapshot.projects, projectPath);
+			if (ifExists === "reject") {
+				if (archived) throw new Error("PROJECT_PATH_ARCHIVED");
+				if (active) throw new Error("PROJECT_PATH_REGISTERED");
+			}
+			return Boolean(archived || active);
+		};
+		if (ifExists === "reject") {
+			alreadyRegistered(config);
+			await this.dependencies.createEmptyLocalDirectory(projectPath);
+		} else {
+			await this.dependencies.createDirectory(projectPath);
+		}
 		await this.commit((current) => {
-			if (findProject(current.projects, projectPath) || findProject(current.archivedProjects, projectPath))
-				return current;
+			if (alreadyRegistered(current)) return current;
 			return { ...current, projects: [...current.projects, { path: projectPath, name: normalizedName }] };
 		});
 		this.dependencies.allowProjectRoot(projectPath);

@@ -1,3 +1,4 @@
+import { accountBalance } from "../format-balance";
 import { groupEntriesForSelection } from "@/shared/api567/group-display";
 import { Button } from "@shared/components/ui/button";
 import { UserAvatar } from "@shared/components/UserAvatar";
@@ -134,7 +135,7 @@ export function Api567AccountDialog({
 							{t("api567Account.quota")}
 						</span>
 						<span className="font-bold text-sm text-foreground">
-							${status.quotaUsd !== undefined ? status.quotaUsd.toFixed(2) : "0.00"}
+							{accountBalance(status)}
 						</span>
 					</div>
 					<div className="flex items-center justify-between">

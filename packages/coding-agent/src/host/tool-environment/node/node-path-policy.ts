@@ -1,9 +1,8 @@
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { createNodePathBoundaryClassifier } from "@567agent/runtime-node/coding";
-import { CONFIG_DIR_NAME } from "../../../identity.js";
 import type { CodingAgentPathPolicyBoundaries } from "../../../tool-policy/path/path-policy-boundaries.js";
-import { getAgentDir, getKnowledgeDir, getUserSkillsDir } from "../../node-config.js";
+import { getAgentDir, getKnowledgeDir, getProtectedSkillDirectories } from "../../node-config.js";
 
 export interface CodingAgentNodePathPolicy {
 	readonly boundaries: CodingAgentPathPolicyBoundaries;
@@ -12,11 +11,7 @@ export interface CodingAgentNodePathPolicy {
 
 /** @deprecated Compatibility path layout for Coding Agent's remaining embedded Node hosts. */
 export function createCodingAgentNodePathPolicy(cwd: string): CodingAgentNodePathPolicy {
-	const protectedCommandDirectories = [
-		resolve(join(getAgentDir(), "skills")),
-		resolve(getUserSkillsDir()),
-		resolve(cwd, CONFIG_DIR_NAME, "skills"),
-	];
+	const protectedCommandDirectories = getProtectedSkillDirectories(cwd, getAgentDir());
 	return {
 		protectedCommandDirectories,
 		boundaries: adaptNodePathBoundaries(

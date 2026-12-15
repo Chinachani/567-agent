@@ -1,25 +1,26 @@
-import { BottomPanelPillsView } from "@vetta-org/theme-ui/bottom-panel";
-import { ContextWorkspace } from "../ContextWorkspace";
 import { PerfSendProfiler } from "@shared/lib/perf-send";
 import { useThemeComponent } from "@vetta-org/theme-sdk";
 import { useThemeSurface } from "@vetta-org/theme-sdk/appearance";
-import { MessageInput, InputBarContextMenuView, InputBarPlaceholder } from "@vetta-org/theme-ui/chat";
+import { BottomPanelPillsView } from "@vetta-org/theme-ui/bottom-panel";
+import { InputBarContextMenuView, InputBarPlaceholder, MessageInput } from "@vetta-org/theme-ui/chat";
 import { useDelayedUnmount } from "@vetta-org/theme-ui/shared";
 import { motion } from "motion/react";
 import { createPortal } from "react-dom";
 import { ActionButtonBar } from "../ActionButtonBar";
 import { AtPanel } from "../AtPanel";
+import { ContextWorkspace } from "../ContextWorkspace";
 import { CommandPanel } from "../command-panel/CommandPanel";
 import { McpElicitationPanel } from "../McpElicitationPanel";
 import { PlanReviewPanel } from "../PlanReviewPanel";
 import { QuestionPanel } from "../QuestionPanel";
-import { InputBarBackground } from "./InputBarBackground";
+import { InputEditor } from "./editor/InputEditor";
 import { InputBarAttachmentPreview } from "./InputBarAttachmentPreview";
+import { InputBarBackground } from "./InputBarBackground";
 import { InputBarDrawer } from "./InputBarDrawer";
 import { InputBarFooter } from "./InputBarFooter";
+import { InputBarMention } from "./InputBarMention";
 import { InputBarSpeechStatus } from "./InputBarSpeechStatus";
 import { InputBarTodoStatus } from "./InputBarTodoStatus";
-import { InputBarMention } from "./InputBarMention";
 import {
 	InputBarActiveActions,
 	InputBarAttachmentActions,
@@ -27,11 +28,10 @@ import {
 	InputBarModelAction,
 	InputBarSendAction,
 	InputBarSkillsAction,
-	InputBarTriggerAction,
 	InputBarSpeechAction,
 	InputBarToolbarDivider,
+	InputBarTriggerAction,
 } from "./InputBarToolbar";
-import { InputEditor } from "./editor/InputEditor";
 import { PromptAttachmentLabels } from "./PromptAttachmentLabels";
 import type { InputBarViewProps } from "./types";
 
@@ -202,7 +202,10 @@ export function InputBarView({ model, children, className, classNames }: InputBa
 									onRemoveImage={model.actions.removeImage}
 								/>
 
-								<div className={["px-4 pb-1 pt-3", classNames?.editorWrap].filter(Boolean).join(" ")}>
+								<div
+									data-tour="conversation-editor"
+									className={["px-4 pb-1 pt-3", classNames?.editorWrap].filter(Boolean).join(" ")}
+								>
 									<div
 										className="relative"
 										onKeyDownCapture={(event) => {

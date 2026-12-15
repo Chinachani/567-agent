@@ -7,6 +7,7 @@ import {
 	defaultConversationCwdAtom,
 	pinnedSessionPathsAtom,
 	renamingSessionPathAtom,
+	runningSessionPathsAtom,
 	sessionDisplayLabel,
 	setSessionPinnedAtom,
 } from "@shared/store/atoms";
@@ -30,6 +31,7 @@ export function useSessionContextMenuModel(
 	const { t } = useTranslation("project");
 	const setRenamingSessionPath = useSetAtom(renamingSessionPathAtom);
 	const pinnedSessionPaths = useAtomValue(pinnedSessionPathsAtom);
+	const running = useAtomValue(runningSessionPathsAtom).has(session.path);
 	const setSessionPinned = useSetAtom(setSessionPinnedAtom);
 	const tags = useAtomValue(conversationTagsAtom);
 	const openTagEditor = useSetAtom(conversationTagEditorAtom);
@@ -140,7 +142,7 @@ export function useSessionContextMenuModel(
 	);
 
 	return {
-		canDelete: allowMutations && session.access?.delete !== false,
+		canDelete: allowMutations && session.access?.delete !== false && !running,
 		canRename: allowMutations && session.access?.rename !== false,
 		extraItems,
 		labels: {

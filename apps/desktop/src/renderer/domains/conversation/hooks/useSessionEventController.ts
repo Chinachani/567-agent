@@ -302,7 +302,7 @@ export function useSessionEventController({ activeSessionRef }: SessionEventCont
 					// retry.start 会把进度重新点亮；真正结束时则不会，避免残留。
 					setRetryProgress(null);
 					// Write total duration onto the last assistant message
-					setChatMessages((prev) => finishAssistantTurn(prev, endedAt));
+					setChatMessages((prev) => finishAssistantTurn(prev, endedAt, event.phase === "aborted"));
 
 					// Reload history identities so user bubbles get session entryId / branch siblings
 					// (optimistic messages use synthetic ids and cannot be edited until this).
@@ -460,8 +460,8 @@ export function useSessionEventController({ activeSessionRef }: SessionEventCont
 			if (event.type === "message.final" && event.message.role === "assistant") {
 				if (conversationProjectionRef.current.hasRawAssistantStream()) return;
 				flushDeltas();
-				const { content, usage } = event.message;
-				setChatMessages((prev) => finalizeMessage(prev, content, usage));
+				const { content, usage, stopReason } = event.message;
+				setChatMessages((prev) => finalizeMessage(prev, content, usage, stopReason));
 				return;
 			}
 

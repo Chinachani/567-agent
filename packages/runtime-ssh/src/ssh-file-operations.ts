@@ -35,7 +35,7 @@ export interface SshReadOperationsOptions {
 	 * 日志。宿主把它们的**本机路径**交给模型，模型再用 read 去读——项目在远端时，这条
 	 * 路径在远端要么不存在，要么碰巧是另一份无关的文件。落在这些目录下的路径因此改读本机。
 	 *
-	 * 只影响 read。写入与命令始终作用在远端：这些目录由 Vetta 管理，模型不该往里写。
+	 * 只影响 read。写入与命令始终作用在远端：这些目录由 567 Agent 管理，模型不该往里写。
 	 */
 	readonly localReadRoots?: readonly string[];
 }

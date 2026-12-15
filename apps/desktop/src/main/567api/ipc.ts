@@ -21,6 +21,18 @@ export function register567ApiIpc(owner?: WebContents): () => void {
 			if (typeof id !== "string" || !id || id.length > 16 * 1024) return null;
 			return (await reader)?.detail(id) ?? null;
 		});
+		ipcMain.handle("agent567:account:grant", (event, input) => {
+			assertTrustedMainRenderer(event, owner);
+			return service.deviceGrant(input);
+		});
+		ipcMain.handle("agent567:account:center", (event, input: unknown) => {
+			assertTrustedMainRenderer(event, owner);
+			return service.accountCenter(input);
+		});
+		ipcMain.handle("agent567:usage:site", (event, query: unknown) => {
+			assertTrustedMainRenderer(event, owner);
+			return service.readSiteUsage(query);
+		});
 		ipcMain.handle("agent567:usage:billed", (event) => {
 			assertTrustedMainRenderer(event, owner);
 			return service.readBilledUsage();
@@ -59,7 +71,7 @@ export function register567ApiIpc(owner?: WebContents): () => void {
 	});
 
 	ipcMain.handle("vetta:567api:get-status", () => {
-		return service.getStatus();
+		return service.getStatus(true);
 	});
 
 	ipcMain.handle("vetta:567api:get-groups", async (_event, force?: unknown) => {
@@ -194,6 +206,9 @@ export function register567ApiIpc(owner?: WebContents): () => void {
 
 	return () => {
 		if (owner) {
+			ipcMain.removeHandler("agent567:account:grant");
+			ipcMain.removeHandler("agent567:account:center");
+			ipcMain.removeHandler("agent567:usage:site");
 			ipcMain.removeHandler("agent567:usage:billed");
 			ipcMain.removeHandler("agent567:usage:local");
 			ipcMain.removeHandler("agent567:usage:local-detail");

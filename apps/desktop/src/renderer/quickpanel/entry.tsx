@@ -3,7 +3,13 @@ import { createRoot } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import { QuickPanelApp } from "./QuickPanelApp";
 import { i18n, initQuickPanelI18n } from "./i18n";
-import { applyInitialTheme, applyStoredTheme, MODE_STORAGE_KEY, THEME_STORAGE_KEY } from "../shared/theme/apply";
+import {
+	applyInitialTheme,
+	applyStoredTheme,
+	getStoredThemeMode,
+	MODE_STORAGE_KEY,
+	THEME_STORAGE_KEY,
+} from "../shared/theme/apply";
 import { initializeRendererErrorMonitoring } from "../telemetry/error-monitoring";
 import "../styles.css";
 import "./index.css";
@@ -16,12 +22,12 @@ initQuickPanelI18n();
 
 // 主窗口改主题会写 localStorage，本面板窗口监听 storage 同步跟随。
 window.addEventListener("storage", (event) => {
-	if (event.key !== MODE_STORAGE_KEY && event.key !== THEME_STORAGE_KEY) return;
+	if (event.key !== null && event.key !== MODE_STORAGE_KEY && event.key !== THEME_STORAGE_KEY) return;
 	applyStoredTheme();
 });
 
 window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
-	if (localStorage.getItem(MODE_STORAGE_KEY) === "auto") {
+	if (getStoredThemeMode() === "auto") {
 		applyStoredTheme();
 	}
 });

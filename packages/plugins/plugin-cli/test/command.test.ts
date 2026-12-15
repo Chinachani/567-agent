@@ -21,7 +21,10 @@ describe("plugin command help", () => {
 		);
 		expect(code).toBe(0);
 		expect(output.join("")).toMatch(/^567 Agent plugin manager\n/);
-		expect(output.join("")).toContain("vetta-plugin-cli add");
+		expect(output.join("")).toContain("567-plugin-cli add");
+		expect(output.join("")).toContain("npx @vetta-org/plugin-cli sync");
+		expect(output.join("")).toContain(".567agent/marketplace.json");
+		expect(output.join("")).toContain(".vetta/marketplace.json");
 		expect(runAction).not.toHaveBeenCalled();
 	});
 });

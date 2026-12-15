@@ -1,6 +1,7 @@
 import { activeSessionAtom, defaultConversationCwdAtom } from "@shared/store/atoms";
 import { SettingSection } from "@vetta-org/theme-ui/settings";
 import { Button } from "@shared/components/ui/button";
+import { ipcErrorMessage } from "@shared/lib/ipc-error";
 import { useAtomValue } from "jotai";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -35,7 +36,7 @@ export function SessionMigrationSettings(): JSX.Element {
 			);
 			setSessions(groups.flat());
 		} catch (error) {
-			setMessage(error instanceof Error ? error.message : String(error));
+			setMessage(ipcErrorMessage(error));
 		}
 	}, [cwd]);
 
@@ -63,7 +64,7 @@ export function SessionMigrationSettings(): JSX.Element {
 			);
 			if (!result.canceled) setMessage(t("migrationExported", { count: result.sessionCount ?? selected.length }));
 		} catch (error) {
-			setMessage(error instanceof Error ? error.message : String(error));
+			setMessage(ipcErrorMessage(error));
 		} finally {
 			setBusy(false);
 		}
@@ -83,7 +84,7 @@ export function SessionMigrationSettings(): JSX.Element {
 				await loadSessions();
 			}
 		} catch (error) {
-			setMessage(error instanceof Error ? error.message : String(error));
+			setMessage(ipcErrorMessage(error));
 		} finally {
 			setBusy(false);
 		}

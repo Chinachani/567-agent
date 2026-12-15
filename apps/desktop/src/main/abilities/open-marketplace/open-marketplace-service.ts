@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
+import { atomicWriteJSON } from "@567agent/toolkit/atomic-write";
 import AdmZip from "adm-zip";
 import type {
 	GitHubMarketplaceOrigin,
@@ -30,6 +31,7 @@ import type { DiscoverySearchResult } from "./mcp-discovery-v2-feed.js";
 import {
 	DEFAULT_MARKETPLACE_SOURCE_ID,
 	isExpertPresetRepository,
+	LEGACY_MARKETPLACE_SOURCE_ID,
 	OFFICIAL_MARKETPLACE_REPOSITORY,
 } from "./official-marketplace-source.js";
 
@@ -154,6 +156,7 @@ export interface OpenMarketplaceServiceOptions {
 	hostApiVersion?: string;
 	rootDir?: string;
 	sourceId?: string;
+	runtimeSourceId?: string;
 	sourceRef?: string;
 	archiveUrl?: string;
 	repository?: string;
@@ -169,6 +172,44 @@ export interface OpenMarketplaceServiceOptions {
 	onBackgroundUpdate?: (snapshot: OpenMarketplaceSnapshot) => void;
 	createTemporaryDirectory?: () => Promise<string>;
 	archiveDownload?: ArchiveDownloadTimings;
+}
+
+/** Move only a matching snapshot. A retry can finish the state rewrite after a crash. */
+export function migrateMarketplaceCache(
+	previous: string,
+	target: string,
+	source: { id: string; repository: string; ref: string; archiveUrl: string },
+): void {
+	if (source.id !== DEFAULT_MARKETPLACE_SOURCE_ID) return;
+	try {
+		const existing = existsSync(target);
+		const root = existing ? target : previous;
+		const statePath = join(root, "state.json");
+		if (
+			!existsSync(statePath) ||
+			!lstatSync(dirname(root)).isDirectory() ||
+			!lstatSync(root).isDirectory() ||
+			!lstatSync(statePath).isFile()
+		)
+			return;
+		const state = parseState(JSON.parse(readFileSync(statePath, "utf8")));
+		if (
+			!state ||
+			state.sourceId !== LEGACY_MARKETPLACE_SOURCE_ID ||
+			state.repository !== source.repository ||
+			state.ref !== source.ref ||
+			state.archiveUrl !== source.archiveUrl
+		)
+			return;
+		if (!existing) {
+			mkdirSync(dirname(target), { recursive: true });
+			if (!lstatSync(dirname(target)).isDirectory()) return;
+			renameSync(previous, target);
+		}
+		atomicWriteJSON(join(target, "state.json"), { ...state, sourceId: source.id });
+	} catch {
+		// Unavailable caches can be refreshed. Never remove the original on a failed rename.
+	}
 }
 
 function isContained(parent: string, target: string): boolean {
@@ -227,6 +268,7 @@ function findMarketplaceManifestPath(root: string): string {
 		join(root, ".vetta", "marketplace.json"),
 		// Development preset repositories may publish the source index before
 		// the generated gh-pages index and immutable plugin artifacts exist.
+		join(root, ".567agent", "marketplace.source.json"),
 		join(root, ".vetta", "marketplace.source.json"),
 	];
 	for (const p of paths) {
@@ -256,10 +298,10 @@ async function readMarketplaceManifest(root: string, allowSourceIndex: boolean, 
 		: raw;
 }
 
-function marketplaceManifestUrl(repository: string, ref: string): string {
+function marketplaceManifestUrl(repository: string, ref: string, directory: ".567agent" | ".vetta"): string {
 	const parsed = new URL(repository);
 	const encodedRef = ref.split("/").map(encodeURIComponent).join("/");
-	return `${parsed.origin}${parsed.pathname}/raw/refs/heads/${encodedRef}/.vetta/marketplace.json`;
+	return `${parsed.origin}${parsed.pathname}/raw/refs/heads/${encodedRef}/${directory}/marketplace.json`;
 }
 
 function githubRepositoryCoordinates(repository: string): { owner: string; repository: string } {
@@ -270,9 +312,9 @@ function githubRepositoryCoordinates(repository: string): { owner: string; repos
 	return { owner: encodeURIComponent(owner), repository: encodeURIComponent(name) };
 }
 
-function githubManifestUrl(repository: string, ref: string): string {
+function githubManifestUrl(repository: string, ref: string, directory: ".567agent" | ".vetta"): string {
 	const coordinates = githubRepositoryCoordinates(repository);
-	return `https://api.github.com/repos/${coordinates.owner}/${coordinates.repository}/contents/.vetta/marketplace.json?ref=${encodeURIComponent(ref)}`;
+	return `https://api.github.com/repos/${coordinates.owner}/${coordinates.repository}/contents/${directory}/marketplace.json?ref=${encodeURIComponent(ref)}`;
 }
 
 function githubZipballUrl(repository: string, ref: string): string {
@@ -397,6 +439,7 @@ function toDiscoveryMarketplaceAbility(
 export class OpenMarketplaceService {
 	private readonly rootDir: string;
 	private readonly sourceId: string;
+	private readonly runtimeSourceId: string;
 	private readonly sourceRef: string;
 	private readonly archiveUrl: string;
 	private readonly repository: string;
@@ -427,6 +470,7 @@ export class OpenMarketplaceService {
 	constructor(options: OpenMarketplaceServiceOptions) {
 		const marketplaceCache = getApplicationCacheService().namespace("marketplace");
 		this.sourceId = options.sourceId ?? DEFAULT_MARKETPLACE_SOURCE_ID;
+		this.runtimeSourceId = options.runtimeSourceId ?? this.sourceId;
 		this.rootDir = options.rootDir ?? marketplaceCache.path(this.sourceId);
 		this.sourceRef = options.sourceRef ?? process.env.AGENT567_OPEN_MARKETPLACE_REF ?? "main";
 		const configuredRepository = options.repository ?? process.env.AGENT567_OPEN_MARKETPLACE_REPOSITORY;
@@ -438,6 +482,14 @@ export class OpenMarketplaceService {
 			options.archiveUrl ??
 			(options.repository ? undefined : process.env.AGENT567_OPEN_MARKETPLACE_ARCHIVE_URL?.trim() || undefined) ??
 			`${this.repository}/archive/refs/heads/${this.sourceRef.split("/").map(encodeURIComponent).join("/")}.zip`;
+		if (!options.rootDir && !options.sourceId) {
+			migrateMarketplaceCache(marketplaceCache.path(LEGACY_MARKETPLACE_SOURCE_ID), this.rootDir, {
+				id: this.sourceId,
+				repository: this.repository,
+				ref: this.sourceRef,
+				archiveUrl: this.archiveUrl,
+			});
+		}
 		this.appVersion = isValidAppVersion(options.appVersion) ? options.appVersion : "1.0.0";
 		this.hostApiVersion = options.hostApiVersion ?? PLUGIN_API_VERSION;
 		this.fetchArchive = options.fetchArchive ?? fetch;
@@ -649,8 +701,10 @@ export class OpenMarketplaceService {
 			this.prepareMcpAbilityOverride ??
 			(await import("./open-marketplace-production.js")).prepareOpenMarketplaceMcpInDesktop;
 		const connection = await (onProgress
-			? prepareMcp(active.snapshotRoot, ability, this.sourceId, onProgress)
-			: prepareMcp(active.snapshotRoot, ability, this.sourceId));
+			? prepareMcp(active.snapshotRoot, ability, this.runtimeSourceId, (progress) =>
+					onProgress({ ...progress, sourceId: this.sourceId }),
+				)
+			: prepareMcp(active.snapshotRoot, ability, this.runtimeSourceId));
 		return {
 			...connection,
 			version: ability.version,
@@ -673,7 +727,7 @@ export class OpenMarketplaceService {
 		for (const ability of active.manifest.abilities) {
 			if (ability.type !== "mcp") continue;
 			try {
-				const completed = readStatus(active.snapshotRoot, ability, this.sourceId);
+				const completed = readStatus(active.snapshotRoot, ability, this.runtimeSourceId);
 				if (completed !== undefined) status[ability.slug] = completed;
 			} catch {
 				// 单个包解析失败不应拖垮整张状态表；该能力按「无安装后步骤」处理。
@@ -949,18 +1003,20 @@ export class OpenMarketplaceService {
 		const timer = setTimeout(() => controller.abort(), DOWNLOAD_TIMEOUT_MS);
 		try {
 			const token = this.getAccessToken()?.trim();
-			const response = await this.fetchManifest(
-				token
-					? githubManifestUrl(this.repository, this.sourceRef)
-					: marketplaceManifestUrl(this.repository, this.sourceRef),
-				{
+			const manifestUrl = token ? githubManifestUrl : marketplaceManifestUrl;
+			const fetchIndex = (directory: ".567agent" | ".vetta") =>
+				this.fetchManifest(manifestUrl(this.repository, this.sourceRef, directory), {
 					headers: token
 						? githubApiHeaders("application/vnd.github.raw+json", token)
 						: githubHeaders("application/json"),
 					redirect: "follow",
 					signal: controller.signal,
-				},
-			);
+				});
+			let response = await fetchIndex(".567agent");
+			if (response.status === 404) {
+				await response.body?.cancel();
+				response = await fetchIndex(".vetta");
+			}
 			if (!response.ok) throw requestError(response.status, "Open marketplace manifest download");
 			const declaredLength = Number(response.headers.get("content-length"));
 			if (Number.isFinite(declaredLength) && declaredLength > MAX_MANIFEST_BYTES) {
@@ -1205,6 +1261,7 @@ export class OpenMarketplaceService {
 			existsSync(join(dir, ".567agent", "marketplace.json")) ||
 			existsSync(join(dir, "marketplace.json")) ||
 			existsSync(join(dir, ".vetta", "marketplace.json")) ||
+			existsSync(join(dir, ".567agent", "marketplace.source.json")) ||
 			existsSync(join(dir, ".vetta", "marketplace.source.json"));
 
 		if (isManifestPresent(unpackedDir)) return unpackedDir;

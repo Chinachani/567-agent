@@ -5,10 +5,10 @@ import { parsePluginManifest } from "@vetta-org/plugin-sdk/manifest";
 import type { HMRPayload, Plugin, PluginOption, ResolvedConfig } from "vite";
 import { emitVettaPluginDevEvent } from "./dev-events.js";
 
-export const AGENT567_PLUGIN_DEV_ENTRY_ID = "virtual:vetta-plugin-dev-entry";
+export const AGENT567_PLUGIN_DEV_ENTRY_ID = "virtual:agent567-plugin-dev-entry";
 
 const RESOLVED_DEV_ENTRY_ID = `\0${AGENT567_PLUGIN_DEV_ENTRY_ID}`;
-const DEV_PREAMBLE_PATH = "/@vetta-plugin-dev-preamble";
+const DEV_PREAMBLE_PATH = "/@agent567-plugin-dev-preamble";
 
 export function isVettaPluginDevServer(): boolean {
 	return process.env.AGENT567_PLUGIN_DEV_SERVER === "1";
@@ -23,7 +23,7 @@ function createDevEntryPlugin(entry: string): Plugin {
 	let pluginId = "";
 	let entryUrl = "";
 	return {
-		name: "vetta-plugin-dev-entry",
+		name: "agent567-plugin-dev-entry",
 		apply: "serve",
 		configResolved(config) {
 			pluginId = readPluginId(config);
@@ -47,16 +47,16 @@ if (import.meta.hot) {
   import.meta.hot.accept(${JSON.stringify(entryUrl)}, (nextModule) => {
     if (!nextModule) return;
     moduleStore.set(${JSON.stringify(pluginId)}, nextModule);
-    import.meta.hot.send("vetta:plugin-lifecycle-reload", {
+    import.meta.hot.send("agent567:plugin-lifecycle-reload", {
       pluginId: ${JSON.stringify(pluginId)},
       reason: "entry",
 	  path: ${JSON.stringify(entryUrl)},
     });
   });
-  import.meta.hot.on("vetta:plugin-full-reload", async (reload) => {
-    const nextModule = await import(${JSON.stringify(`${entryUrl}?vetta-reload=`)} + Date.now());
+  import.meta.hot.on("agent567:plugin-full-reload", async (reload) => {
+    const nextModule = await import(${JSON.stringify(`${entryUrl}?agent567-reload=`)} + Date.now());
     moduleStore.set(${JSON.stringify(pluginId)}, nextModule);
-    import.meta.hot.send("vetta:plugin-lifecycle-reload", {
+    import.meta.hot.send("agent567:plugin-lifecycle-reload", {
       pluginId: ${JSON.stringify(pluginId)},
       reason: "full-reload",
 	  path: reload?.path,
@@ -72,14 +72,15 @@ if (import.meta.hot) {
 function createDevRuntimePlugin(): Plugin {
 	let pluginId = "";
 	return {
-		name: "vetta-plugin-dev-runtime",
+		name: "agent567-plugin-dev-runtime",
 		apply: "serve",
 		configResolved(config) {
 			pluginId = readPluginId(config);
 		},
 		configureServer(server) {
 			server.middlewares.use((request, response, next) => {
-				if (request.url?.split("?", 1)[0] !== DEV_PREAMBLE_PATH) {
+				const path = request.url?.split("?", 1)[0];
+				if (path !== DEV_PREAMBLE_PATH && path !== "/@vetta-plugin-dev-preamble") {
 					next();
 					return;
 				}
@@ -94,7 +95,7 @@ window.__vite_plugin_react_preamble_installed__ = true;
 `);
 			});
 
-			server.ws.on("vetta:plugin-lifecycle-reload", (data) => {
+			server.ws.on("agent567:plugin-lifecycle-reload", (data) => {
 				const reason =
 					typeof data === "object" && data !== null && "reason" in data && data.reason === "full-reload"
 						? "full-reload"
@@ -116,7 +117,7 @@ window.__vite_plugin_react_preamble_installed__ = true;
 					if (payloadOrEvent.type === "full-reload") {
 						send({
 							type: "custom",
-							event: "vetta:plugin-full-reload",
+							event: "agent567:plugin-full-reload",
 							data: {
 								path: readOptionalString(payloadOrEvent, "path"),
 								triggeredBy: readOptionalString(payloadOrEvent, "triggeredBy"),

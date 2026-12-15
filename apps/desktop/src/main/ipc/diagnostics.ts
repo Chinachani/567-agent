@@ -1,4 +1,5 @@
 import { ipcMain, shell } from "electron";
+import type { DiagnosticsExportResult } from "../../preload/api-types/diagnostics.js";
 import { type ReadRemoteHealth, readHealthReport, repairRuntimeHealth } from "../diagnostics/health-report.js";
 import { buildDiagnosticsBundle } from "../diagnostics-bundle.js";
 import { getAppLogBaseDir } from "../logger.js";
@@ -12,17 +13,16 @@ const DIAGNOSTICS_CHANNELS = {
 
 export { DIAGNOSTICS_CHANNELS };
 
-export interface DiagnosticsExportResult {
-	zipPath: string;
-}
-
 export function registerDiagnosticsIpc(readRemoteHealth?: ReadRemoteHealth): () => void {
 	ipcMain.handle(
 		DIAGNOSTICS_CHANNELS.EXPORT,
 		async (_event, includeLogs: unknown): Promise<DiagnosticsExportResult> => {
-			const { zipPath } = await buildDiagnosticsBundle({ includeLogs: includeLogs === true, readRemoteHealth });
+			const { zipPath, logs } = await buildDiagnosticsBundle({
+				includeLogs: includeLogs === true,
+				readRemoteHealth,
+			});
 			shell.showItemInFolder(zipPath);
-			return { zipPath };
+			return { zipPath, logs };
 		},
 	);
 

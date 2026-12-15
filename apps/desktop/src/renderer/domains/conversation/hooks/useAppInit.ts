@@ -2,6 +2,7 @@ import { useBatchTasks } from "@domains/batch-tasks/hooks/useBatchTasks";
 import { useProjectActions } from "@domains/project/hooks/useProjects";
 import { cloudEnabled } from "@shared/components/cloud-slots";
 import { fetchServerInfo } from "@shared/lib/api";
+import { EXECUTION_MODE_STORAGE_KEY, WORKSPACE_PATH_STORAGE_KEY, writePreference } from "@shared/lib/local-preferences";
 import {
 	defaultConversationCwdAtom,
 	defaultImConversationCwdAtom,
@@ -36,7 +37,7 @@ export function useAppInit(): void {
 		void window.agent567.config.get().then((config) => {
 			if (config.workspacePath) {
 				setWorkspacePath(config.workspacePath);
-				localStorage.setItem("vetta-workspace-path", config.workspacePath);
+				writePreference(WORKSPACE_PATH_STORAGE_KEY, config.workspacePath);
 			}
 			if (config.defaultConversationCwd) {
 				setDefaultConversationCwd(config.defaultConversationCwd);
@@ -44,9 +45,10 @@ export function useAppInit(): void {
 			if (config.defaultImConversationCwd) {
 				setDefaultImConversationCwd(config.defaultImConversationCwd);
 			}
-			const executionMode = config.defaultExecutionMode ?? "full-access";
-			setSessionExecutionMode(executionMode);
-			localStorage.setItem("vetta-session-execution-mode", executionMode);
+			if (config.defaultExecutionMode) {
+				setSessionExecutionMode(config.defaultExecutionMode);
+				writePreference(EXECUTION_MODE_STORAGE_KEY, config.defaultExecutionMode);
+			}
 			setKnowledgeBaseEnabled(config.knowledgeBase?.enabled === true);
 			if (config.knowledgeProcessingCwd) {
 				setKnowledgeProcessingCwd(config.knowledgeProcessingCwd);

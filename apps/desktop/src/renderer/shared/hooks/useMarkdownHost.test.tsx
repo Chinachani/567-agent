@@ -27,10 +27,7 @@ it("resolves local Markdown images, exports SVG through the native dialog and cl
 	const save = vi.fn(async () => "C:/saved/image.svg");
 	const openHtml = vi.fn(async () => "preview-id");
 	const closeHtml = vi.fn(async () => {});
-	Object.defineProperty(window, "vetta", {
-		configurable: true,
-		value: { fs: { readFile: read }, dialog: { saveData: save }, markdown: { openHtml, closeHtml } },
-	});
+	vi.stubGlobal("agent567", { fs: { readFile: read }, dialog: { saveData: save }, markdown: { openHtml, closeHtml } });
 	const store = createStore();
 	const wrapper = ({ children }: { children: ReactNode }) => <Provider store={store}>{children}</Provider>;
 	const { result } = renderHook(() => useMarkdownHost("C:/project/docs"), { wrapper });
@@ -42,6 +39,8 @@ it("resolves local Markdown images, exports SVG through the native dialog and cl
 	expect(store.get(filePreviewAtom)).toMatchObject({ name: "Diagram.svg", kind: "image" });
 	await result.current.saveImage("data:image/svg+xml;charset=utf-8,%3Csvg%2F%3E");
 	expect(save).toHaveBeenCalledWith("image.svg", "<svg/>", "utf8");
+	await result.current.saveImage("data:image/png;base64,aW1hZ2U=");
+	expect(save).toHaveBeenLastCalledWith("image.png", "aW1hZ2U=", "base64");
 	const opening = result.current.openHtml("<button>Run</button>");
 	expect(openHtml).not.toHaveBeenCalled();
 	await act(async () => {
@@ -58,10 +57,7 @@ it("resolves file actions against the document directory and copies URL destinat
 	Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
 	const reveal = vi.fn(async () => {});
 	const external = vi.fn(async () => {});
-	Object.defineProperty(window, "vetta", {
-		configurable: true,
-		value: { shell: { showItemInFolder: reveal, openExternal: external } },
-	});
+	vi.stubGlobal("agent567", { shell: { showItemInFolder: reveal, openExternal: external } });
 	const { result } = renderHook(() => useMarkdownHost("C:/project/docs"));
 	await result.current.copyText?.("../result.md", "file");
 	expect(writeText).toHaveBeenLastCalledWith("C:/project/result.md");
@@ -75,7 +71,7 @@ it("resolves file actions against the document directory and copies URL destinat
 
 it("opens generated code in memory without file I/O and saves through the native dialog", async () => {
 	const saveData = vi.fn(async () => null);
-	Object.defineProperty(window, "agent567", { configurable: true, value: { dialog: { saveData } } });
+	vi.stubGlobal("agent567", { dialog: { saveData } });
 	const store = createStore();
 	store.set(mountedActivityWorkspacesAtom, [{ id: "agent-team:workspace", cwd: "C:/team" }]);
 	const { result } = renderHook(() => useMarkdownHost(null), {

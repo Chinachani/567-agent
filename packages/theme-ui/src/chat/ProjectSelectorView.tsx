@@ -85,10 +85,23 @@ export function ProjectSelectorView({
 	onOpenProject,
 }: ProjectSelectorViewProps): JSX.Element {
 	const searchRef = useRef<HTMLInputElement>(null);
+	const highlighted = useRef<HTMLButtonElement>(null);
+	const composing = useRef(false);
+	const composedAt = useRef(0);
+	const nameCounts = new Map<string, number>();
+	for (const { name } of options) nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1);
 
 	useEffect(() => {
 		if (open && searchVisible) searchRef.current?.focus();
+		if (!open) {
+			composing.current = false;
+			composedAt.current = 0;
+		}
 	}, [open, searchVisible]);
+
+	useEffect(() => {
+		if (open && highlightIndex >= 0) highlighted.current?.scrollIntoView?.({ block: "nearest" });
+	}, [open, highlightIndex]);
 
 	const triggerLabel = creating ? labels.creating : (selectedName ?? labels.placeholder);
 	const triggerIcon = pendingCreate
@@ -98,6 +111,7 @@ export function ProjectSelectorView({
 			: "icon-[solar--folder-with-files-linear]";
 
 	function handleSearchKeyDown(event: KeyboardEvent<HTMLInputElement>): void {
+		if (composing.current || event.nativeEvent.isComposing) return;
 		if (event.key === "ArrowDown") {
 			event.preventDefault();
 			onHighlightMove(1);
@@ -109,6 +123,7 @@ export function ProjectSelectorView({
 			return;
 		}
 		if (event.key === "Enter") {
+			if (Date.now() - composedAt.current < 80) return;
 			event.preventDefault();
 			onCommitHighlight();
 		}
@@ -150,7 +165,8 @@ export function ProjectSelectorView({
 							side="bottom"
 							align="start"
 							sideOffset={6}
-							className={cn("w-[228px] gap-0 overflow-visible p-0", classNames?.content)}
+							collisionPadding={8}
+							className={cn("w-[min(280px,calc(100vw-16px))] gap-0 overflow-visible p-0", classNames?.content)}
 							style={{ animation: "none" }}
 						>
 							<motion.div
@@ -158,23 +174,35 @@ export function ProjectSelectorView({
 								animate={{ opacity: 1 }}
 								exit={{ opacity: 0 }}
 								transition={{ duration: 0.12, ease: "easeOut" }}
-								className="relative overflow-visible rounded-[inherit]"
+								className="relative overflow-visible"
 							>
 								<ThemeSurface slot="chat.projectSelectorMenu" />
-								<div className={cn("relative z-10 rounded-[inherit] p-1", classNames?.contentInner)}>
+								<div
+									className={cn(
+										"relative z-10 flex max-h-(--radix-popover-content-available-height) flex-col overflow-y-auto rounded-[inherit] p-1",
+										classNames?.contentInner,
+									)}
+								>
 									{searchVisible && (
 										<input
 											ref={searchRef}
 											type="text"
 											value={query}
 											onChange={(event) => onQueryChange(event.target.value)}
+											onCompositionStart={() => {
+												composing.current = true;
+											}}
+											onCompositionEnd={() => {
+												composing.current = false;
+												composedAt.current = Date.now();
+											}}
 											onKeyDown={handleSearchKeyDown}
 											placeholder={labels.searchPlaceholder}
 											aria-label={labels.searchPlaceholder}
 											className="mb-1 w-full rounded-md border border-border bg-background px-2 py-1 text-[12px] text-foreground outline-none placeholder:text-muted-foreground/50 focus:border-input"
 										/>
 									)}
-									<div className="max-h-[260px] overflow-y-auto">
+									<div className="min-h-12 max-h-[260px] overflow-y-auto overscroll-contain">
 										<button
 											type="button"
 											onClick={() => onSelect(null)}
@@ -192,19 +220,26 @@ export function ProjectSelectorView({
 											options.map((option, index) => (
 												<button
 													key={option.cwd}
+													ref={index === highlightIndex ? highlighted : undefined}
 													type="button"
-													title={option.name}
+													title={option.cwd}
 													onClick={() => onSelect(option.cwd)}
 													className={cn(
 														"flex w-full items-center gap-2 rounded-md px-2 py-[5px] text-[12px] font-medium transition-colors",
-														option.selected || index === highlightIndex
-															? "bg-accent text-foreground"
-															: "text-foreground hover:bg-accent",
+														"text-foreground",
+														index === highlightIndex ? "bg-primary/15" : "hover:bg-accent",
 														classNames?.item,
 													)}
 												>
 													<span className="icon-[solar--folder-linear] h-3.5 w-3.5 shrink-0" aria-hidden />
-													<span className="truncate">{option.name}</span>
+													<span className="min-w-0 text-left">
+														<span className="block truncate">{option.name}</span>
+														{(nameCounts.get(option.name) ?? 0) > 1 && (
+															<span className="block truncate text-[11px] font-normal text-muted-foreground">
+																{option.cwd}
+															</span>
+														)}
+													</span>
 													{option.selected && (
 														<span
 															className="icon-[solar--check-circle-linear] ml-auto h-3.5 w-3.5 shrink-0 text-primary"

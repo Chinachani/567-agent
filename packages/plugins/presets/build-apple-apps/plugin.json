@@ -30,7 +30,7 @@
 	],
 	"agent": {
 		"skillPaths": [
-			"agent/skills/vetta-apple-app-dev-guide"
+			"agent/skills/agent567-apple-app-dev-guide"
 		]
 	},
 	"description": "%plugin.description%",

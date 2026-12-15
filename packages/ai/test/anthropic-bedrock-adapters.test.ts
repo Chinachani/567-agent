@@ -110,6 +110,18 @@ describe("Anthropic signed history through the chat stream", () => {
 		expect(nextWire[3].content[0]).toMatchObject({ type: "thinking", signature: "signature" });
 	});
 
+	it("requests SSE and stops on a JSON response without repeating the turn", async () => {
+		const transport = createProviderTestTransport([Response.json({ content: [] })]);
+		const message = await streamSimple(anthropicModel, signedHistory, {
+			apiKey: "test",
+			fetch: transport.fetch,
+			emptyResponseBackoffMs: 0,
+		}).result();
+		expect(transport.requests[0]?.headers.get("accept")).toBe("text/event-stream");
+		expect(transport.requests).toHaveLength(1);
+		expect(message.failure).toMatchObject({ providerCode: "non_stream_response", retryable: false });
+	});
+
 	it("reports a second explicit rejection after exactly one repair", async () => {
 		const transport = createProviderTestTransport([
 			thinkingError(),

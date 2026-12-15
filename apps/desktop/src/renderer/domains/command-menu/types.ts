@@ -35,6 +35,7 @@ export type CommandMenuSession = Omit<DesktopSessionSearchResult, "match"> & {
 
 export type CommandMenuAction =
 	| { readonly kind: "openProject"; readonly cwd: string }
+	| { readonly kind: "retrySessionSearch" }
 	| { readonly kind: "openSession"; readonly result: CommandMenuSession }
 	| { readonly kind: "openSettingsSection"; readonly tab: SettingsTab; readonly section: string }
 	/**

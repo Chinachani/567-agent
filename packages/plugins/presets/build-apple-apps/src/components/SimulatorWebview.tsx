@@ -16,7 +16,7 @@ interface WebviewElement extends HTMLElement {
  * webview 的持久分区：让 baguette 页面记住流格式等本地偏好。
  * 名字保留插件改名前的 `ios-simulator`——改了会丢掉已有用户的本地偏好。
  */
-const PARTITION = "persist:vetta-ios-simulator";
+const PARTITION = "persist:agent567-ios-simulator";
 
 interface SimulatorWebviewProps {
 	readonly url: string;

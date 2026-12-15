@@ -1,4 +1,5 @@
 import { api567StatusAtom } from "@domains/api567/store/api567-atoms";
+import { isDrawingModelKey } from "@shared/lib/chat-model";
 import { favoriteModelsAtom } from "@shared/store/atoms";
 import { modelCatalog, modelCatalogSyncErrorAtom } from "@shared/store/model-catalog";
 import { showToast } from "@shared/store/toast-atoms";
@@ -61,7 +62,7 @@ export interface ModelPickerModel {
  * 选择器因此只有一个数据口径与一副样子；各处只决定「选中的值写到哪」。
  */
 export function useModelPickerModel({
-	value,
+	value: requestedValue,
 	onChange,
 	reasoning,
 	emptyOption,
@@ -75,7 +76,16 @@ export function useModelPickerModel({
 	const { t } = useTranslation("common");
 	const api567Status = useAtomValue(api567StatusAtom);
 	const catalogSyncError = useAtomValue(modelCatalogSyncErrorAtom);
-	const { config, options: allOptions, defaultKey: configuredDefaultKey, iconFor, labelFor } = useModelOptions();
+	const {
+		config,
+		options: allOptions,
+		imageOnlyKeys,
+		defaultKey: configuredDefaultKey,
+		iconFor,
+		labelFor,
+	} = useModelOptions();
+	const blocked = (key: string) => imageOnlyKeys?.has(key) || isDrawingModelKey(key, config);
+	const value = requestedValue && blocked(requestedValue) ? null : requestedValue;
 	const options = useMemo(
 		() => (filterModel ? allOptions.filter(filterModel) : allOptions),
 		[allOptions, filterModel],
@@ -89,7 +99,7 @@ export function useModelPickerModel({
 		!filterModel || options.some((option) => option.key === configuredDefaultKey)
 			? configuredDefaultKey
 			: options[0]?.key;
-	const defaultKey = defaultKeyOverride ?? globalDefaultKey;
+	const defaultKey = defaultKeyOverride && !blocked(defaultKeyOverride) ? defaultKeyOverride : globalDefaultKey;
 	const optionByKey = useMemo(() => new Map(options.map((option) => [option.key, option])), [options]);
 
 	// 回调经 ref 取最新值：调用方常传内联函数，不该因此让视图的 memo 失效。
@@ -125,7 +135,10 @@ export function useModelPickerModel({
 	}, [autoSelectDefault, value, globalDefaultKey, optionByKey]);
 
 	const handleModelSelect = useCallback(
-		(key: string) => onChangeRef.current(key, optionByKey.get(key) ?? null),
+		(key: string) => {
+			const option = optionByKey.get(key);
+			if (option) onChangeRef.current(key, option);
+		},
 		[optionByKey],
 	);
 	const handleReasoningSelect = useCallback((level: string) => reasoningChangeRef.current?.(level), []);

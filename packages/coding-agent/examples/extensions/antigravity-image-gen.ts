@@ -11,7 +11,7 @@
  *
  * Save modes (tool param, env var, or config file):
  *   save=none     - Don't save to disk (default)
- *   save=project  - Save to <repo>/.vetta/generated-images/
+ *   save=project  - Save to <repo>/.567agent/generated-images/
  *   save=global   - Save to ~/.567agent/agent/generated-images/
  *   save=custom   - Save to saveDir param or PI_IMAGE_SAVE_DIR
  *
@@ -21,7 +21,7 @@
  *
  * Config files (project overrides global):
  *   ~/.567agent/agent/extensions/antigravity-image-gen.json
- *   <repo>/.vetta/extensions/antigravity-image-gen.json
+ *   <repo>/.567agent/extensions/antigravity-image-gen.json
  *   Example: { "save": "global" }
  */
 
@@ -182,8 +182,10 @@ function readConfigFile(path: string): ExtensionConfig {
 }
 
 function loadConfig(cwd: string): ExtensionConfig {
-	const globalConfig = readConfigFile(join(homedir(), ".vetta", "agent", "extensions", "antigravity-image-gen.json"));
-	const projectConfig = readConfigFile(join(cwd, ".vetta", "extensions", "antigravity-image-gen.json"));
+	const globalConfig = readConfigFile(
+		join(homedir(), ".567agent", "agent", "extensions", "antigravity-image-gen.json"),
+	);
+	const projectConfig = readConfigFile(join(cwd, ".567agent", "extensions", "antigravity-image-gen.json"));
 	return { ...globalConfig, ...projectConfig };
 }
 
@@ -198,11 +200,11 @@ function resolveSaveConfig(params: ToolParams, cwd: string): SaveConfig {
 	}
 
 	if (mode === "project") {
-		return { mode, outputDir: join(cwd, ".vetta", "generated-images") };
+		return { mode, outputDir: join(cwd, ".567agent", "generated-images") };
 	}
 
 	if (mode === "global") {
-		return { mode, outputDir: join(homedir(), ".vetta", "agent", "generated-images") };
+		return { mode, outputDir: join(homedir(), ".567agent", "agent", "generated-images") };
 	}
 
 	if (mode === "custom") {

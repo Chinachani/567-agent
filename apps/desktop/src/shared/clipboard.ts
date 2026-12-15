@@ -1,8 +1,8 @@
 import type { PersistedImageResult } from "./image-cache.js";
 
 export const USER_MESSAGE_CLIPBOARD_VERSION = "1";
-export const USER_MESSAGE_CLIPBOARD_ATTRIBUTE = "data-vetta-user-message";
-export const USER_MESSAGE_CLIPBOARD_IMAGE_ATTRIBUTE = "data-vetta-clipboard-image";
+export const USER_MESSAGE_CLIPBOARD_ATTRIBUTE = "data-agent567-user-message";
+export const USER_MESSAGE_CLIPBOARD_IMAGE_ATTRIBUTE = "data-agent567-clipboard-image";
 
 export type UserMessageClipboardImageSource =
 	| { kind: "data-url"; dataUrl: string }
@@ -30,8 +30,15 @@ export interface UserMessageClipboardPasteResult {
 	images: PersistedImageResult[];
 }
 
-export function isVettaUserMessageClipboardHtml(html: string): boolean {
-	return html.includes(`${USER_MESSAGE_CLIPBOARD_ATTRIBUTE}="${USER_MESSAGE_CLIPBOARD_VERSION}"`);
+function clipboardImageAttribute(html: string): string | undefined {
+	if (html.includes(`${USER_MESSAGE_CLIPBOARD_ATTRIBUTE}="${USER_MESSAGE_CLIPBOARD_VERSION}"`)) {
+		return USER_MESSAGE_CLIPBOARD_IMAGE_ATTRIBUTE;
+	}
+	if (html.includes('data-vetta-user-message="1"')) return "data-vetta-clipboard-image";
+}
+
+export function isUserMessageClipboardHtml(html: string): boolean {
+	return clipboardImageAttribute(html) !== undefined;
 }
 
 function extensionForMimeType(mimeType: string): string {
@@ -53,12 +60,10 @@ function extensionForMimeType(mimeType: string): string {
 	}
 }
 
-export function extractVettaUserMessageClipboardImages(html: string): UserMessageClipboardEncodedImage[] {
-	if (!isVettaUserMessageClipboardHtml(html)) return [];
-	const imageAttributePattern = new RegExp(
-		`\\b${USER_MESSAGE_CLIPBOARD_IMAGE_ATTRIBUTE}(?:\\s*=\\s*(?:""|'')\\s*)?(?=\\s|/?>)`,
-		"i",
-	);
+export function extractUserMessageClipboardImages(html: string): UserMessageClipboardEncodedImage[] {
+	const attribute = clipboardImageAttribute(html);
+	if (!attribute) return [];
+	const imageAttributePattern = new RegExp(`\\b${attribute}(?:\\s*=\\s*(?:""|'')\\s*)?(?=\\s|/?>)`, "i");
 	const images: UserMessageClipboardEncodedImage[] = [];
 	for (const match of html.matchAll(/<img\b[^>]*>/gi)) {
 		if (!imageAttributePattern.test(match[0])) continue;

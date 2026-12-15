@@ -50,8 +50,9 @@ describe("Desktop Coding Agent function source", () => {
 				requestId: "question-1",
 				questions: [{ question: "Choose?", header: "Choice", options: [] }],
 			}),
-			signal,
+			expect.objectContaining({ aborted: true }),
 		);
+		expect(signal.aborted).toBe(false);
 	});
 
 	it("binds Sandbox authorization without exposing the product protocol to Runtime", async () => {
@@ -78,7 +79,8 @@ describe("Desktop Coding Agent function source", () => {
 		await expect(source.invoke(CODING_AGENT_SANDBOX_AUTHORIZATION_FUNCTION, request, signal)).resolves.toBe(
 			"allow_once",
 		);
-		expect(handler).toHaveBeenCalledWith(request, signal);
+		expect(handler).toHaveBeenCalledWith(request, expect.objectContaining({ aborted: true }));
+		expect(signal.aborted).toBe(false);
 		unregister();
 		expect(source.has(CODING_AGENT_SANDBOX_AUTHORIZATION_FUNCTION)).toBe(false);
 	});

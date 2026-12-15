@@ -7,12 +7,13 @@ import type {
 import type { SessionExecutionMode } from "@567agent/runtime-core";
 import type { DesktopTeamSessionSnapshot } from "@preload/api-types/team-conversation-display";
 import { i18n } from "@shared/i18n";
+import { readPreference, removePreference, writePreference } from "@shared/lib/local-preferences";
 
-const SESSION_STORAGE_PREFIX = "vetta.agent-team.session.";
+const SESSION_STORAGE_PREFIX = "agent567.agent-team.session.";
 const pendingSessionCreations = new Map<string, Promise<LoadedTeamChatSession>>();
 
 export function hasStoredTeamChatSession(teamId: string): boolean {
-	return window.localStorage.getItem(`${SESSION_STORAGE_PREFIX}${teamId}`) !== null;
+	return readPreference(`${SESSION_STORAGE_PREFIX}${teamId}`) != null;
 }
 
 export class EmptyTeamHistoryError extends Error {
@@ -57,13 +58,13 @@ export async function loadTeamChatSession(teamId: string, preferredSessionId?: s
 	const storageKey = `${SESSION_STORAGE_PREFIX}${teamId}`;
 	const preferred = preferredSessionId ? sessions.find((session) => session.id === preferredSessionId) : undefined;
 	if (preferredSessionId && !preferred) throw new Error(`Agent Team session not found: ${preferredSessionId}`);
-	const stored = window.localStorage.getItem(storageKey);
+	const stored = readPreference(storageKey);
 	if (preferred) return openTeamChatSession(document, sessions, storageKey, preferred);
 	if (stored) {
 		try {
 			return await openTeamChatSession(document, sessions, storageKey, parseStoredReference(stored));
 		} catch {
-			window.localStorage.removeItem(storageKey);
+			removePreference(storageKey);
 		}
 	}
 	if (sessions[0]) return openTeamChatSession(document, sessions, storageKey, sessions[0]);
@@ -105,7 +106,7 @@ export async function createReservedTeamChatSession({
 	});
 	if (snapshot.session.id !== sessionId) throw new Error("Reserved Team session identity changed");
 	const storageKey = `${SESSION_STORAGE_PREFIX}${teamId}`;
-	window.localStorage.setItem(storageKey, JSON.stringify(toReference(snapshot)));
+	writePreference(storageKey, JSON.stringify(toReference(snapshot)));
 	return {
 		...(document ? { document } : {}),
 		snapshot,
@@ -125,7 +126,7 @@ async function createTeamChatSessionInternal(
 		window.agent567.agentTeams.createSessionRecord ?? window.agent567.agentTeams.createSession;
 	const snapshot = await createSessionRecord(teamId);
 	const storageKey = `${SESSION_STORAGE_PREFIX}${teamId}`;
-	window.localStorage.setItem(storageKey, JSON.stringify(toReference(snapshot)));
+	writePreference(storageKey, JSON.stringify(toReference(snapshot)));
 	return { ...(document ? { document } : {}), snapshot, sessions: withTeamChatSnapshot(knownSessions, snapshot) };
 }
 
@@ -146,7 +147,7 @@ async function openTeamChatSession(
 			? reference
 			: { id: reference.id, coordinationSessionPath: reference.coordinationSessionPath };
 	const snapshot = await window.agent567.agentTeams.getSession(ipcReference);
-	window.localStorage.setItem(storageKey, JSON.stringify(toReference(snapshot)));
+	writePreference(storageKey, JSON.stringify(toReference(snapshot)));
 	return { document, snapshot, sessions: withTeamChatSnapshot(sessions, snapshot) };
 }
 

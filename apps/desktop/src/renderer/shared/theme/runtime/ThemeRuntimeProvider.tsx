@@ -1,4 +1,5 @@
 import type { DesktopThemePackage } from "@preload/api";
+import { readPreference, writePreference } from "@shared/lib/local-preferences";
 import { DEFAULT_THEME_MODULE, ThemeProvider, type ThemeModule } from "@vetta-org/theme-sdk";
 import { AppBootLoadingView } from "@vetta-org/theme-ui/app";
 import {
@@ -16,11 +17,11 @@ import { ThemeRuntimeContext } from "./ThemeRuntimeContext";
 import { loadThemePackage } from "./themeLoader";
 import type { ThemeRuntimeValue } from "./types";
 
-const UI_THEME_STORAGE_KEY = "vetta-ui-theme";
+const UI_THEME_STORAGE_KEY = "agent567-ui-theme";
 const DEFAULT_UI_THEME_ID = "default";
 
 function getStoredUiThemeId(): string {
-	return localStorage.getItem(UI_THEME_STORAGE_KEY) ?? DEFAULT_UI_THEME_ID;
+	return readPreference(UI_THEME_STORAGE_KEY) ?? DEFAULT_UI_THEME_ID;
 }
 
 function formatMs(start: number): string {
@@ -48,7 +49,7 @@ export function ThemeRuntimeProvider({ children }: { children: ReactNode }): JSX
 		if (themeId === DEFAULT_THEME_MODULE.meta.id) {
 			disposeRef.current();
 			disposeRef.current = () => {};
-			localStorage.setItem(UI_THEME_STORAGE_KEY, DEFAULT_THEME_MODULE.meta.id);
+			writePreference(UI_THEME_STORAGE_KEY, DEFAULT_THEME_MODULE.meta.id);
 			setActiveTheme(DEFAULT_THEME_MODULE);
 			setStatus("ready");
 			console.info(`[theme-runtime] theme "${DEFAULT_THEME_MODULE.meta.id}" ready elapsed=${formatMs(start)}`);
@@ -59,7 +60,7 @@ export function ThemeRuntimeProvider({ children }: { children: ReactNode }): JSX
 			console.warn(`[theme-runtime] theme "${themeId}" not found elapsed=${formatMs(start)}, falling back to default`);
 			disposeRef.current();
 			disposeRef.current = () => {};
-			localStorage.setItem(UI_THEME_STORAGE_KEY, DEFAULT_THEME_MODULE.meta.id);
+			writePreference(UI_THEME_STORAGE_KEY, DEFAULT_THEME_MODULE.meta.id);
 			setActiveTheme(DEFAULT_THEME_MODULE);
 			setStatus("error");
 			return;
@@ -71,7 +72,7 @@ export function ThemeRuntimeProvider({ children }: { children: ReactNode }): JSX
 			console.debug(`[theme-runtime] loadThemePackage awaited "${descriptor.id}" elapsed=${formatMs(loadStart)}`);
 			disposeRef.current();
 			disposeRef.current = loaded.dispose;
-			localStorage.setItem(UI_THEME_STORAGE_KEY, descriptor.id);
+			writePreference(UI_THEME_STORAGE_KEY, descriptor.id);
 			setActiveTheme(loaded.module);
 			setStatus("ready");
 			console.info(`[theme-runtime] theme "${descriptor.id}" ready elapsed=${formatMs(start)}`);

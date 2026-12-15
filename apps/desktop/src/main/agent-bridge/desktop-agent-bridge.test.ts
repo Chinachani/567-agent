@@ -209,9 +209,10 @@ it("discovers Antigravity desktop history by local file URI and prevents deliver
 	const scope = { project: cwd, hostId: null, client: "antigravity" as const };
 	const page = await bridge.catalog(scope);
 	expect(page.sessions).toMatchObject([
-		{ displayId: ID, readOnly: true },
-		{ displayId: ID, readOnly: undefined },
+		{ displayId: ID, sendable: false, readOnly: true },
+		{ displayId: ID, sendable: true, readOnly: undefined },
 	]);
+	expect(page.sessions[0]!.targetId).not.toBe(page.sessions[1]!.targetId);
 	const selected = page.sessions[0]!;
 	await expect(bridge.history(scope, selected.selectionId)).resolves.toMatchObject({
 		truncated: true,
@@ -233,7 +234,9 @@ it("discovers Antigravity desktop history by local file URI and prevents deliver
 	await expect(
 		restarted.send({ scope, selectionId: saved[0]!.selectionId, requestId: REQUEST, prompt: "Test" }),
 	).rejects.toThrow(/original client/);
+	await expect(restarted.assertSendReady(scope, saved[0]!.selectionId)).rejects.toThrow(/original client/);
 	expect(open).not.toHaveBeenCalled();
+	await expect(bridge.assertSendReady(scope, page.sessions[1]!.selectionId)).resolves.toBeUndefined();
 });
 
 function wire(

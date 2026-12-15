@@ -96,6 +96,7 @@ kotlin {
             implementation(libs.ktor.client.logging)
             implementation(libs.ktor.client.websockets)
             implementation(libs.ktor.serialization.kotlinx.json)
+            implementation(libs.ksoup)
 
             implementation(libs.multiplatform.settings)
             implementation(libs.multiplatform.settings.no.arg)
@@ -112,6 +113,7 @@ kotlin {
             implementation(libs.androidx.activity.compose)
             implementation(libs.androidx.core.ktx)
             implementation(libs.androidx.exifinterface)
+            implementation(libs.androidx.documentfile)
             implementation(libs.webrtc.android)
             implementation(libs.androidx.camera.camera2)
             implementation(libs.androidx.camera.lifecycle)

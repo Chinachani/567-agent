@@ -1,8 +1,6 @@
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { extname } from "node:path";
-import { type CustomScheme, protocol } from "electron";
-import type { DesktopThemePackageSource } from "../../preload/api-types/themes.js";
 import { resolveThemeFilePath } from "./theme-store.js";
 
 function contentType(path: string): string {
@@ -26,34 +24,27 @@ function contentType(path: string): string {
 	}
 }
 
-export const THEME_PROTOCOL_PRIVILEGE: CustomScheme = {
-	scheme: "vetta-theme",
-	privileges: {
-		standard: true,
-		secure: true,
-		supportFetchAPI: true,
-		corsEnabled: true,
-	},
-};
-
-export function registerThemeProtocol(): void {
-	protocol.handle("vetta-theme", async (request) => {
-		const url = new URL(request.url);
-		const separatorIndex = url.hostname.indexOf("--");
-		const source = url.hostname.slice(0, separatorIndex);
-		const themeId = url.hostname.slice(separatorIndex + 2);
-		if (source !== "builtin" && source !== "remote") {
-			return new Response("Invalid theme source", { status: 400 });
-		}
+export async function handleThemeRequest(request: Request): Promise<Response> {
+	const url = new URL(request.url);
+	const separatorIndex = url.hostname.indexOf("--");
+	const source = url.hostname.slice(0, separatorIndex);
+	if (separatorIndex < 0 || (source !== "builtin" && source !== "remote")) {
+		return new Response("Invalid theme source", { status: 400 });
+	}
+	const themeId = url.hostname.slice(separatorIndex + 2);
+	let filePath: string;
+	try {
 		const relativePath = decodeURIComponent(url.pathname.replace(/^\/+/, ""));
-		const filePath = resolveThemeFilePath(themeId, source as DesktopThemePackageSource, relativePath);
-		if (!existsSync(filePath)) return new Response("Not found", { status: 404 });
-		return new Response(await readFile(filePath), {
-			headers: {
-				"content-type": contentType(filePath),
-				"access-control-allow-origin": "*",
-				"cache-control": "public, max-age=31536000, immutable",
-			},
-		});
+		filePath = resolveThemeFilePath(themeId, source, relativePath);
+	} catch {
+		return new Response("Forbidden", { status: 403 });
+	}
+	if (!existsSync(filePath)) return new Response("Not found", { status: 404 });
+	return new Response(await readFile(filePath), {
+		headers: {
+			"content-type": contentType(filePath),
+			"access-control-allow-origin": "*",
+			"cache-control": "public, max-age=31536000, immutable",
+		},
 	});
 }

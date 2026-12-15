@@ -2,15 +2,16 @@
  * [PERF-send] 发送链路本地诊断：定位「点击发送 / 回车后界面冻结」的耗时归属。
  *
  * 打开方式（渲染进程 DevTools Console）：
- *   localStorage.setItem("vetta-perf-send", "1"); location.reload()
- * 关闭：localStorage.removeItem("vetta-perf-send")
+ *   localStorage.setItem("agent567-perf-send", "1"); location.reload()
+ * 关闭：localStorage.removeItem("agent567-perf-send")
  *
  * 即使未开启本地诊断，perfSendBegin 仍生成 privacy-safe interaction id，供主进程日志关联。
  */
 
+import { readPreference } from "@shared/lib/local-preferences";
 import { Profiler, type ProfilerOnRenderCallback, type ReactNode } from "react";
 
-const ENABLED_KEY = "vetta-perf-send";
+const ENABLED_KEY = "agent567-perf-send";
 const MAX_REPORT_DELAY_MS = 15_000;
 const COMPLETION_REPORT_DELAY_MS = 1_000;
 
@@ -18,11 +19,7 @@ let enabledCache: boolean | null = null;
 
 export function perfSendEnabled(): boolean {
 	if (enabledCache === null) {
-		try {
-			enabledCache = window.localStorage.getItem(ENABLED_KEY) === "1";
-		} catch {
-			enabledCache = false;
-		}
+		enabledCache = readPreference(ENABLED_KEY) === "1";
 	}
 	return enabledCache;
 }

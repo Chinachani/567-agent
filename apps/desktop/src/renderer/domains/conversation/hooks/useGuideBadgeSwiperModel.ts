@@ -1,3 +1,4 @@
+import { readPreference, writePreference } from "@shared/lib/local-preferences";
 import { useNavigate } from "@tanstack/react-router";
 import type { GuideBadgeSwiperViewProps, GuideBadgeViewItem } from "@vetta-org/theme-ui/chat";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -15,13 +16,13 @@ interface GuideBadge {
 }
 
 // 首次类 badge 关闭后写入此 localStorage key（JSON 字符串数组），下次启动据此过滤。
-const DISMISSED_KEY = "vetta-guide-badges-dismissed";
+const DISMISSED_KEY = "agent567-guide-badges-dismissed";
 // 自动轮播间隔。
 const ROTATE_INTERVAL = 5000;
 
 function loadDismissed(): Set<string> {
 	try {
-		const raw = localStorage.getItem(DISMISSED_KEY);
+		const raw = readPreference(DISMISSED_KEY);
 		if (!raw) return new Set();
 		const arr = JSON.parse(raw) as unknown;
 		return Array.isArray(arr) ? new Set(arr.filter((x): x is string => typeof x === "string")) : new Set();
@@ -31,11 +32,7 @@ function loadDismissed(): Set<string> {
 }
 
 function persistDismissed(ids: Set<string>): void {
-	try {
-		localStorage.setItem(DISMISSED_KEY, JSON.stringify([...ids]));
-	} catch {
-		// localStorage 不可用时静默降级：本次会话内仍按已关闭处理。
-	}
+	writePreference(DISMISSED_KEY, JSON.stringify([...ids]));
 }
 
 export type GuideBadgeSwiperModel = GuideBadgeSwiperViewProps | null;

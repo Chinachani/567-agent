@@ -8,7 +8,7 @@
  *    状态栏覆盖、模拟定位、摄像头、无障碍检查器、实时日志、录制、H.264/MJPEG
  *    切换、全套硬件键、外接屏与 Apple Watch。重写一遍只会得到一个更差的子集。
  * 2. **serve 对 WebSocket 有 Origin 白名单**：只放行无 Origin 和 localhost 来源，
- *    其它 Origin 一律 400。浏览器发起的 WebSocket 必然带 Origin，所以从 Vetta
+ *    其它 Origin 一律 400。浏览器发起的 WebSocket 必然带 Origin，所以从 567 Agent
  *    renderer（origin 不是 localhost）直连流端点必然失败。iframe 里的页面来自
  *    127.0.0.1:<port>，属于同源，这条限制自然满足。
  *

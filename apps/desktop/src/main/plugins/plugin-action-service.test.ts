@@ -17,7 +17,7 @@ vi.mock("../logger.js", () => ({
 }));
 
 vi.mock("./plugin-catalog.js", () => ({
-	CORE_ACTION_PLUGIN_ID: "vetta-actions",
+	CORE_ACTION_PLUGIN_ID: "agent567-actions",
 	getPluginSettings: () => ({}),
 	listPlugins: () => [
 		{

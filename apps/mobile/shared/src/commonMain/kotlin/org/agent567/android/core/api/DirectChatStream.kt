@@ -112,11 +112,13 @@ internal suspend fun readDirectChatResponse(
     var sawFinish = false
     var sawOutput = false
     var endedByLimit = false
+    val nonStreamCalls = mutableListOf<ChatToolCall>()
 
     fun completedResponse(): DirectChatOutcome = when {
         sawOutput || endedByLimit -> DirectChatOutcome.Complete(
             reasoningItems = responses?.completedReasoningItems().orEmpty(),
-            toolCalls = responses?.completedToolCalls().orEmpty(),
+            toolCalls = responses?.completedToolCalls()
+                ?: if (sawSse) completions?.completedToolCalls().orEmpty() else nonStreamCalls,
         )
         replayUnsafe -> noChatContent()
         else -> emptyChatResponse()
@@ -151,7 +153,12 @@ internal suspend fun readDirectChatResponse(
                 else -> replayUnsafe = true
             }
             markActivity()
-            send(event)
+            // Publish calls only after the complete batch has passed validation and the round limit.
+            if (event is ChatStreamEvent.Tool && event.phase == "call") {
+                if (!sawSse && completions != null && event.arguments != null) {
+                    nonStreamCalls += ChatToolCall(event.toolCallId, event.toolName, event.arguments)
+                }
+            } else send(event)
         }
         return null
     }

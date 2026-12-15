@@ -7,7 +7,7 @@ import { loadSkillPackagePresentationIcon, readDeclaredSkillIconReference } from
 const temporaryRoots: string[] = [];
 
 async function createSkill(frontmatter: string): Promise<{ root: string; filePath: string }> {
-	const root = await mkdtemp(join(tmpdir(), "vetta-skill-presentation-test-"));
+	const root = await mkdtemp(join(tmpdir(), "agent567-skill-presentation-test-"));
 	temporaryRoots.push(root);
 	const filePath = join(root, "SKILL.md");
 	await writeFile(filePath, `---\n${frontmatter}\n---\n`, "utf-8");
@@ -19,6 +19,14 @@ afterEach(async () => {
 });
 
 describe("readDeclaredSkillIconReference", () => {
+	it("prefers 567 presentation metadata when both formats exist", () => {
+		expect(
+			readDeclaredSkillIconReference(
+				"---\nmetadata:\n  agent567:\n    presentation:\n      icon: assets/current.svg\n  vetta:\n    presentation:\n      icon: assets/previous.svg\n---\n",
+			),
+		).toBe("assets/current.svg");
+	});
+
 	it("only reads the namespaced Vetta presentation field", () => {
 		expect(readDeclaredSkillIconReference("---\nicon: assets/wrong.svg\n---\n")).toBeUndefined();
 		expect(

@@ -18,3 +18,6 @@ object TaskNotificationAction {
 
 @Composable
 expect fun rememberTaskNotificationActions(notifications: TaskNotifications): TaskNotificationActions
+
+@Composable
+internal expect fun ChatTransferLifecycle(active: kotlinx.coroutines.flow.Flow<Boolean>)

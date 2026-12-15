@@ -1,5 +1,6 @@
 import type { SubscriptionStatus } from "@preload/api.js";
 import { logoutOnServer } from "@shared/lib/api";
+import { readPreference, writePreference } from "@shared/lib/local-preferences";
 import { atom } from "jotai";
 import { remoteProvidersAtom } from "./model-catalog-atoms";
 import { sseClientAtom } from "./sse-atoms";
@@ -13,9 +14,14 @@ export interface AuthUser {
 	avatar: string;
 }
 
-// 迁移旧版本遗留的明文凭据；登录 token 此后只保存在 renderer 内存与主进程凭据存储中。
-localStorage.removeItem("vetta-auth-token");
-localStorage.removeItem("vetta-refresh-token");
+// 仅删除旧版本遗留的明文凭据；登录 token 此后只保存在 renderer 内存与主进程凭据存储中。
+for (const key of ["vetta-auth-token", "vetta-refresh-token"]) {
+	try {
+		localStorage.removeItem(key);
+	} catch {
+		// 存储被禁用时仍可启动。
+	}
+}
 
 export const authTokenAtom = atom<string | null>(null);
 export const authUserAtom = atom<AuthUser | null>(null);
@@ -51,7 +57,7 @@ export { remoteProvidersAtom } from "./model-catalog-atoms";
 
 // ─── Subscription status (567 Agent Go 套餐，ADR-0016 离线回退) ───
 
-const SUBSCRIPTION_CACHE_KEY = "vetta-subscription-flags";
+const SUBSCRIPTION_CACHE_KEY = "agent567-subscription-flags";
 
 interface CachedSubscriptionFlags {
 	go_enabled: boolean;
@@ -63,7 +69,7 @@ interface CachedSubscriptionFlags {
  */
 function readCachedFlags(): CachedSubscriptionFlags {
 	try {
-		const raw = localStorage.getItem(SUBSCRIPTION_CACHE_KEY);
+		const raw = readPreference(SUBSCRIPTION_CACHE_KEY);
 		if (!raw) return { go_enabled: false };
 		const parsed = JSON.parse(raw) as Partial<CachedSubscriptionFlags>;
 		return {
@@ -75,11 +81,7 @@ function readCachedFlags(): CachedSubscriptionFlags {
 }
 
 function persistFlags(flags: CachedSubscriptionFlags): void {
-	try {
-		localStorage.setItem(SUBSCRIPTION_CACHE_KEY, JSON.stringify(flags));
-	} catch {
-		// localStorage 不可用时忽略——内存中的 atom 仍然生效。
-	}
+	writePreference(SUBSCRIPTION_CACHE_KEY, JSON.stringify(flags));
 }
 
 // 内部基础 atom：初始为 null（未拉取过）。fetch 成功后 set 进来。

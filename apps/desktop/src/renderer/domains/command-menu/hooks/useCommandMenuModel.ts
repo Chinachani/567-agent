@@ -87,39 +87,28 @@ export interface CommandMenuModel {
  * 空查询态下不产生任何 IPC 是既定约束，而这两个调用虽然是本地的，也没必要
  * 为一次「按了 ⌘K 又按 esc」付出代价。取到后在本次打开期间缓存。
  */
-function useInstalledAbilities(enabled: boolean): {
-	data: { skills: SkillInfo[]; plugins: InstalledPlugin[] };
-	loading: boolean;
-} {
-	const [data, setData] = useState<{ skills: SkillInfo[]; plugins: InstalledPlugin[] }>({
-		skills: [],
-		plugins: [],
-	});
-	const [loading, setLoading] = useState(false);
-	const loadedRef = useRef(false);
+function useInstalledAbilities(open: boolean, hasQuery: boolean) {
+	const [data, setData] = useState<{ skills: SkillInfo[]; plugins: InstalledPlugin[] } | null>(null);
 
 	useEffect(() => {
-		if (!enabled || loadedRef.current) return;
-		loadedRef.current = true;
+		if (!open) {
+			setData(null);
+			return;
+		}
+		if (!hasQuery || data) return;
 		let active = true;
-		setLoading(true);
-		void Promise.all([window.agent567.skills.list(), window.agent567.plugins.listAll()])
-			.then(([skills, plugins]) => {
-				if (active) setData({ skills, plugins });
-			})
-			.catch(() => {
-				// 能力目录取不到不该让整个面板失效：其余四源照常可用。
-				if (active) setData({ skills: [], plugins: [] });
-			})
-			.finally(() => {
-				if (active) setLoading(false);
-			});
+		void Promise.all([
+			window.agent567.skills.list().catch(() => []),
+			window.agent567.plugins.listAll().catch(() => []),
+		]).then(([skills, plugins]) => {
+			if (active) setData({ skills, plugins });
+		});
 		return () => {
 			active = false;
 		};
-	}, [enabled]);
+	}, [open, hasQuery, data]);
 
-	return { data, loading };
+	return data;
 }
 
 export interface UseCommandMenuModelArgs {
@@ -133,6 +122,11 @@ export function useCommandMenuModel({ onOpenSession }: UseCommandMenuModelArgs):
 	const setSearchFocus = useSetAtom(sessionSearchFocusAtom);
 
 	const [open, setOpen] = useAtom(commandMenuOpenAtom);
+	const previousFocus = useRef<HTMLElement | null>(null);
+	useEffect(() => {
+		// CommandMenu 在下一帧聚焦搜索框，先记住唤起面板的输入框或侧栏按钮。
+		previousFocus.current = open && document.activeElement instanceof HTMLElement ? document.activeElement : null;
+	}, [open]);
 	const [query, setQuery] = useState("");
 	// 输入框永远跟手：匹配与重排跑在延迟值上，击键本身只更新受控 input。
 	const deferredQuery = useDeferredValue(query);
@@ -147,7 +141,7 @@ export function useCommandMenuModel({ onOpenSession }: UseCommandMenuModelArgs):
 
 	const toggleKey = useCommandMenuToggleKey(open);
 	const hasQuery = Boolean(deferredQuery.trim());
-	const abilities = useInstalledAbilities(open && hasQuery);
+	const abilities = useInstalledAbilities(open, hasQuery);
 
 	// 空查询只用侧栏已加载的会话，无需扫描历史。
 	const sessionSearch = useSessionSearch(open && hasQuery, {
@@ -203,8 +197,8 @@ export function useCommandMenuModel({ onOpenSession }: UseCommandMenuModelArgs):
 	);
 
 	const abilityEntries = useMemo(
-		() => (open ? buildInstalledAbilityEntries(abilities.data, sourceLabels) : []),
-		[open, abilities.data, sourceLabels],
+		() => (open && abilities ? buildInstalledAbilityEntries(abilities, sourceLabels) : []),
+		[open, abilities, sourceLabels],
 	);
 
 	const sessionEntries = useMemo(() => {
@@ -222,9 +216,33 @@ export function useCommandMenuModel({ onOpenSession }: UseCommandMenuModelArgs):
 	const entries = useMemo<CommandMenuEntry[]>(() => {
 		if (!open) return [];
 		const all = [...staticEntries, ...abilityEntries, ...sessionEntries];
-		// 逃生行只在有查询词时出现：空态里它没有可携带的搜索词，等于一条噪音。
-		return hasQuery ? [...all, buildMarketplaceEscapeEntry(deferredQuery, sourceLabels)] : all;
-	}, [open, staticEntries, abilityEntries, sessionEntries, hasQuery, deferredQuery, sourceLabels]);
+		if (!hasQuery) return all;
+		if (sessionSearch.error || sessionSearch.skipped > 0) {
+			all.push({
+				id: "sessions:retry",
+				groupKey: "sessions",
+				title: t("commandMenu.retrySearch"),
+				subtitle: t(sessionSearch.error ? "commandMenu.searchFailed" : "commandMenu.searchPartial"),
+				icon: "icon-[solar--refresh-linear]",
+				order: Number.MAX_SAFE_INTEGER,
+				pinnedToBottom: true,
+				action: { kind: "retrySessionSearch" },
+			});
+		}
+		all.push(buildMarketplaceEscapeEntry(deferredQuery, sourceLabels));
+		return all;
+	}, [
+		open,
+		staticEntries,
+		abilityEntries,
+		sessionEntries,
+		hasQuery,
+		deferredQuery,
+		sourceLabels,
+		sessionSearch.error,
+		sessionSearch.skipped,
+		t,
+	]);
 
 	const tokens = useMemo(() => tokenizeCommandMenuQuery(deferredQuery), [deferredQuery]);
 
@@ -239,21 +257,18 @@ export function useCommandMenuModel({ onOpenSession }: UseCommandMenuModelArgs):
 		[entries, tokens, groupLabels, hasQuery, sessionSearch.loading],
 	);
 
-	const [selectedId, setSelectedId] = useState<string | null>(null);
+	const [anchoredId, setAnchoredId] = useState<string | null>(null);
 	// 只有方向键移动才播指示条位移；结果重算导致的选中变化一律不播。
 	const [suppressSelectionAnimation, setSuppressSelectionAnimation] = useState(true);
 
-	/**
-	 * 选中态锚在 id 上：异步会话结果到达会重排列表，若锚在下标，光标的视觉位置不动
-	 * 但指向的条目会被换掉，回车打开的将是用户没看见的东西。id 还在就保持，
-	 * 消失了才回落到第一条。
-	 */
+	// 真实命中和用户主动选中的操作按 ID 锚定。等待结果时，回车不能误开能力市场。
+	const firstMatch = orderedIds.find((id) => !entryById.get(id)?.pinnedToBottom) ?? null;
+	const loading = hasQuery && (sessionSearch.loading || !abilities);
+	const anchor = anchoredId && orderedIds.includes(anchoredId) ? anchoredId : firstMatch;
+	const selectedId = anchor ?? (loading ? null : (orderedIds[0] ?? null));
 	useEffect(() => {
-		setSelectedId((current) => {
-			if (current && orderedIds.includes(current)) return current;
-			return orderedIds[0] ?? null;
-		});
-	}, [orderedIds]);
+		setAnchoredId(anchor);
+	}, [anchor]);
 
 	useEffect(() => {
 		if (!open || !selectedId) return;
@@ -264,13 +279,22 @@ export function useCommandMenuModel({ onOpenSession }: UseCommandMenuModelArgs):
 	const close = useCallback(() => {
 		setOpen(false);
 		setQuery("");
-		setSelectedId(null);
+		setAnchoredId(null);
 		setSuppressSelectionAnimation(true);
 	}, [setOpen]);
+
+	// 取消搜索才恢复原焦点。执行命令后由目标页面接管焦点。
+	const dismiss = useCallback(() => {
+		if (previousFocus.current?.isConnected) previousFocus.current.focus({ preventScroll: true });
+		close();
+	}, [close]);
 
 	const runAction = useCallback(
 		(action: CommandMenuAction) => {
 			switch (action.kind) {
+				case "retrySessionSearch":
+					sessionSearch.retry();
+					return false;
 				case "openProject": {
 					// 用户选中项目是想继续干活，不是想看项目概览：落到最新一条会话上。
 					// listSessions 是本地调用，且只在真的选中某个项目时才发一次。
@@ -343,7 +367,7 @@ export function useCommandMenuModel({ onOpenSession }: UseCommandMenuModelArgs):
 				}
 			}
 		},
-		[navigate, onOpenSession, setSearchFocus],
+		[navigate, onOpenSession, setSearchFocus, sessionSearch.retry],
 	);
 
 	const activate = useCallback(
@@ -357,19 +381,16 @@ export function useCommandMenuModel({ onOpenSession }: UseCommandMenuModelArgs):
 
 	const move = useCallback(
 		(delta: number) => {
+			if (!orderedIds.length) return;
 			setSuppressSelectionAnimation(false);
-			setSelectedId((current) => {
-				if (orderedIds.length === 0) return null;
-				const index = current ? orderedIds.indexOf(current) : -1;
-				const next = (index + delta + orderedIds.length) % orderedIds.length;
-				return orderedIds[next];
-			});
+			const index = selectedId ? orderedIds.indexOf(selectedId) : delta > 0 ? -1 : 0;
+			setAnchoredId(orderedIds[(index + delta + orderedIds.length) % orderedIds.length]);
 		},
-		[orderedIds],
+		[orderedIds, selectedId],
 	);
 
 	const selectedIdRef = useRef(selectedId);
-	selectedIdRef.current = selectedId;
+	selectedIdRef.current = query === deferredQuery ? selectedId : null;
 
 	/**
 	 * exclusive：面板打开期间未匹配的键不下沉到 app 层，否则在面板里敲 mod+n
@@ -385,22 +406,25 @@ export function useCommandMenuModel({ onOpenSession }: UseCommandMenuModelArgs):
 			() => [
 				{ key: "arrowdown", run: () => move(1) },
 				{ key: "arrowup", run: () => move(-1) },
+				{ key: "tab", run: () => move(1) },
+				{ key: "shift+tab", run: () => move(-1) },
 				{ key: "enter", run: () => selectedIdRef.current && activate(selectedIdRef.current) },
-				{ key: "escape", run: () => close() },
-				{ key: toggleKey, run: () => close() },
+				{ key: "escape", run: dismiss },
+				{ key: toggleKey, run: dismiss },
 			],
-			[move, activate, close, toggleKey],
+			[move, activate, dismiss, toggleKey],
 		),
 	});
 
 	const onQueryChange = useCallback((value: string) => {
 		setQuery(value);
+		setAnchoredId(null);
 		setSuppressSelectionAnimation(true);
 	}, []);
 
 	const onHoverItem = useCallback((id: string) => {
 		setSuppressSelectionAnimation(false);
-		setSelectedId(id);
+		setAnchoredId(id);
 	}, []);
 
 	const labels = useMemo<CommandMenuViewLabels>(
@@ -432,6 +456,6 @@ export function useCommandMenuModel({ onOpenSession }: UseCommandMenuModelArgs):
 		onQueryChange,
 		onHoverItem,
 		onActivateItem: activate,
-		onClose: close,
+		onClose: dismiss,
 	};
 }

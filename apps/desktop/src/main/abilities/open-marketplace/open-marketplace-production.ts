@@ -7,6 +7,7 @@ import type {
 } from "../../../preload/api-types/abilities.js";
 import { recordAppMonitorEvent } from "../../app-monitor/app-monitor-service.js";
 import { mainT } from "../../i18n/index.js";
+import { pluginArchiveKind } from "../../plugins/plugin-archive-format.js";
 import { installPluginFromArchive } from "../../plugins/plugin-catalog.js";
 import {
 	assertSkillNameNotRetired,
@@ -17,7 +18,6 @@ import {
 } from "../../skills/skill-service.js";
 import { recordAbilityInstall } from "../ability-ledger.js";
 import {
-	type AbilityArtifactKind,
 	type AbilityLifecycleLogContext,
 	logAbilityInstallFailed,
 	logAbilityInstallStarted,
@@ -47,13 +47,6 @@ const dependencies: OpenMarketplaceInstallerDependencies = {
 	recordEvent: (input) => recordSkillResourceEvent(input),
 };
 
-function artifactKindFromUrl(url: string): AbilityArtifactKind {
-	const pathname = new URL(url).pathname.toLowerCase();
-	if (pathname.endsWith(".vettapkg")) return "vettapkg";
-	if (pathname.endsWith(".zip")) return "legacy-zip";
-	return "remote-archive";
-}
-
 function marketplaceInstallContext(
 	ability: Exclude<MarketplaceAbilityManifest, { type: "bundle" }>,
 	origin: GitHubMarketplaceOrigin,
@@ -63,7 +56,7 @@ function marketplaceInstallContext(
 	return {
 		version: ability.version,
 		installMode: "marketplace",
-		artifactKind: artifactUrl ? artifactKindFromUrl(artifactUrl) : "snapshot-source",
+		artifactKind: artifactUrl ? pluginArchiveKind(new URL(artifactUrl).pathname) : "snapshot-source",
 		...(artifactUrl
 			? {
 					artifactName: basename(new URL(artifactUrl).pathname),

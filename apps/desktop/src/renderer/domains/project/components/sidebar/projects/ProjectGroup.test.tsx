@@ -99,7 +99,7 @@ describe("ProjectGroup batch session actions", () => {
 		setConfirmDialog.mockClear();
 		deleteSession.mockClear();
 		exportMigrationArchive.mockClear();
-		Object.defineProperty(window, "vetta", {
+		Object.defineProperty(window, "agent567", {
 			configurable: true,
 			value: { session: { exportMigrationArchive } },
 		});
@@ -123,7 +123,14 @@ describe("ProjectGroup batch session actions", () => {
 		fireEvent.change(screen.getByLabelText("sidebar.defaultConversation.batchPassword"), {
 			target: { value: "safe-password-123" },
 		});
-		fireEvent.click(screen.getByRole("button", { name: "sidebar.defaultConversation.batchExport" }));
+		const exportButton = screen.getByRole("button", { name: "sidebar.defaultConversation.batchExport" });
+		exportMigrationArchive.mockRejectedValueOnce(
+			new Error("Error invoking remote method 'vetta:session:migration-export': Error: Disk full"),
+		);
+		fireEvent.click(exportButton);
+		expect(await screen.findByText("Disk full")).toBeTruthy();
+		fireEvent.click(exportButton);
+		await waitFor(() => expect(exportMigrationArchive).toHaveBeenCalledTimes(2));
 
 		await waitFor(() =>
 			expect(exportMigrationArchive).toHaveBeenCalledWith(

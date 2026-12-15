@@ -20,9 +20,10 @@ import org.agent567.android.core.auth.TokenStore
 import org.agent567.android.core.error.Agent567Exception
 
 /**
- * refresh 结果三态，与 desktop 主进程策略对齐：
+ * 账号续期结果：
  * - [Ok]：已换新 token
  * - [Unauthorized]：refresh 失效，应登出
+ * - [AccountRejected]：续期失效且保存的账号凭据明确被拒绝，要求重新登录
  * - [Transient]：网络/5xx，保留会话
  */
 sealed class RefreshOutcome {
@@ -63,7 +64,7 @@ internal fun createAgent567HttpClient(
                 logger =
                     object : Logger {
                         override fun log(message: String) {
-                            println("[567agent-http] $message")
+                            println("[Agent567Http] $message")
                         }
                     }
                 level = LogLevel.HEADERS

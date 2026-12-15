@@ -17,13 +17,13 @@ test("keeps an explicit build env such as the test release mode", () => {
 		"test",
 	);
 	assert.equal(
-		resolveBuildEnvMode({ AGENT567_BUILD_ENV: "preview", AGENT567_BUILD_ENV: "production" }),
+		resolveBuildEnvMode({ AGENT567_BUILD_ENV: "preview", VETTA_BUILD_ENV: "production" }),
 		"preview",
 	);
 });
 
 test("loads the production file before the generic fallback during packaging", async () => {
-	const cwd = await mkdtemp(join(tmpdir(), "vetta-build-env-"));
+	const cwd = await mkdtemp(join(tmpdir(), "567-agent-build-env-"));
 	try {
 		await writeFile(join(cwd, ".env.production"), "AGENT567_SPEECH_INPUT_ENABLED=false\n");
 		await writeFile(join(cwd, ".env"), "AGENT567_SPEECH_INPUT_ENABLED=true\n");
@@ -36,35 +36,35 @@ test("loads the production file before the generic fallback during packaging", a
 	}
 });
 
-test("normalizes canonical build variables to legacy child-process aliases", async () => {
-	const cwd = await mkdtemp(join(tmpdir(), "agent567-build-env-"));
+test("loads the selected 567 Agent build file for packaging", async () => {
+	const cwd = await mkdtemp(join(tmpdir(), "567-agent-build-env-"));
 	try {
 		await writeFile(join(cwd, ".env.test"), "AGENT567_SPEECH_INPUT_ENABLED=false\n");
 		const env = { AGENT567_BUILD_ENV: "test" };
 
 		assert.equal(loadBuildEnv({ env, cwd }), "test");
-		assert.equal(env.AGENT567_SPEECH_INPUT_ENABLED, "false");
+		assert.equal(env.AGENT567_BUILD_ENV, "test");
 		assert.equal(env.AGENT567_SPEECH_INPUT_ENABLED, "false");
 	} finally {
 		await rm(cwd, { recursive: true, force: true });
 	}
 });
 
-test("canonical variables win when old and new names are both present", () => {
-	const env = {
-		AGENT567_BUILD_ENV: "test",
-		AGENT567_BUILD_ENV: "production",
-		AGENT567_SPEECH_INPUT_ENABLED: "false",
-		AGENT567_SPEECH_INPUT_ENABLED: "true",
-	};
-
-	assert.equal(resolveBuildEnvMode(env), "test");
-	assert.equal(env.AGENT567_SPEECH_INPUT_ENABLED, "false");
-	assert.equal(env.AGENT567_SPEECH_INPUT_ENABLED, "false");
+test("legacy build settings cannot redirect a 567 Agent package to another channel", async () => {
+	const cwd = await mkdtemp(join(tmpdir(), "567-agent-build-env-"));
+	try {
+		await writeFile(join(cwd, ".env.test"), "AGENT567_SPEECH_INPUT_ENABLED=false\n");
+		await writeFile(join(cwd, ".env.production"), "AGENT567_SPEECH_INPUT_ENABLED=true\n");
+		const env = { AGENT567_BUILD_ENV: "test", VETTA_BUILD_ENV: "production", VETTA_SPEECH_INPUT_ENABLED: "true" };
+		assert.equal(loadBuildEnv({ env, cwd }), "test");
+		assert.equal(env.AGENT567_SPEECH_INPUT_ENABLED, "false");
+	} finally {
+		await rm(cwd, { recursive: true, force: true });
+	}
 });
 
 test("does not override a command-line value", async () => {
-	const cwd = await mkdtemp(join(tmpdir(), "vetta-build-env-"));
+	const cwd = await mkdtemp(join(tmpdir(), "567-agent-build-env-"));
 	try {
 		await writeFile(join(cwd, ".env.production"), "AGENT567_SPEECH_INPUT_ENABLED=false\n");
 		const env = {

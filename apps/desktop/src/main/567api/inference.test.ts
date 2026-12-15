@@ -50,13 +50,19 @@ it("signs actual OpenAI requests afresh across turns while preserving group, aut
 		sent.push(new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined)));
 		return reply();
 	};
-	const { createApi567InferenceStream } = await import("./inference.js");
-	const stream = createApi567InferenceStream();
+	const { createDesktopModelStream } = await import("../agent-runtime/model-stream.js");
+	const log = { info: vi.fn() };
+	const stream = createDesktopModelStream(log);
 	for (let i = 0; i < 2; i++) {
 		const result = await stream(
 			model,
 			{ messages: [{ role: "user", content: "fixture", timestamp: 1 }] },
-			{ apiKey: "sk-fixture", fetch: fetcher, headers: { "X-567-Group": "wrong", "x-567-nonce": "stale-option" } },
+			{
+				apiKey: "sk-fixture",
+				sessionId: "private-session",
+				fetch: fetcher,
+				headers: { "X-567-Group": "wrong", "x-567-nonce": "stale-option" },
+			},
 		).result();
 		expect(result.stopReason).toBe("stop");
 		expect(result.content).toEqual([{ type: "text", text: "ok" }]);
@@ -64,12 +70,64 @@ it("signs actual OpenAI requests afresh across turns while preserving group, aut
 		vi.setSystemTime(Date.now() + 10000);
 	}
 	expect(sent).toHaveLength(2);
+	expect(sent[0].get("accept")).toBe("text/event-stream");
+	expect(log.info).toHaveBeenCalledTimes(2);
+	const logged = log.info.mock.calls.map(([, fields]) => fields);
+	expect(logged[0]).toMatchObject({
+		requestedStream: true,
+		acceptsSse: true,
+		format: "sse",
+		attempts: 1,
+		status: 200,
+		stopReason: "stop",
+		firstTextMs: expect.any(Number),
+	});
+	expect(logged[0].session).toBe(logged[1].session);
+	expect(JSON.stringify(logged)).not.toMatch(/private-session|fixture|567.wiki|authorization|X-567/i);
 	expect(sent[0].get("x-567-group")).toBe("default");
 	expect(sent[0].get("authorization")).toBe("Bearer sk-fixture");
 	expect(sent[0].get("x-567-timestamp")).not.toBe(sent[1].get("x-567-timestamp"));
 	expect(sent[0].get("x-567-nonce")).not.toBe(sent[1].get("x-567-nonce"));
 	expect(sent[0].get("x-567-signature")).not.toBe(sent[1].get("x-567-signature"));
 	expect(model.headers?.["X-567-Nonce"]).toBe("frozen");
+});
+
+it("keeps diagnostics separate across concurrent sessions without reading or replaying JSON replies", async () => {
+	const { createDesktopModelStream } = await import("../agent-runtime/model-stream.js");
+	const log = { info: vi.fn() };
+	const stream = createDesktopModelStream(log);
+	const fetcher = vi
+		.fn<typeof fetch>()
+		.mockResolvedValueOnce(Response.json({ content: "private-reply" }))
+		.mockResolvedValueOnce(reply());
+	const onPayload = vi.fn();
+	const messages = await Promise.all(
+		["session-a", "session-b"].map((sessionId) =>
+			stream(
+				model,
+				{ messages: [{ role: "user", content: "private-input", timestamp: 1 }] },
+				{
+					sessionId,
+					apiKey: "sk-fixture",
+					fetch: fetcher,
+					onPayload,
+					emptyResponseBackoffMs: 0,
+				},
+			).result(),
+		),
+	);
+	expect(fetcher).toHaveBeenCalledTimes(2);
+	expect(onPayload).toHaveBeenCalledWith(expect.objectContaining({ stream: true }));
+	expect(messages.map((m) => m.stopReason).sort()).toEqual(["error", "stop"]);
+	const logged = log.info.mock.calls.map(([, fields]) => fields);
+	expect(new Set(logged.map((entry) => entry.session)).size).toBe(2);
+	expect(logged).toContainEqual(
+		expect.objectContaining({ requestedStream: true, format: "json", status: 200, attempts: 1, stopReason: "error" }),
+	);
+	expect(logged).toContainEqual(
+		expect.objectContaining({ requestedStream: true, format: "sse", status: 200, attempts: 1, stopReason: "stop" }),
+	);
+	expect(JSON.stringify(logged)).not.toMatch(/private-|fixture|567.wiki|authorization|X-567/i);
 });
 
 it("refreshes signatures on repeated transport attempts and refuses origin changes", async () => {

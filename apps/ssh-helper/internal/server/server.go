@@ -1,4 +1,4 @@
-// Package server implements the helper side of the Vetta remote-project protocol.
+// Package server implements the helper side of the 567 Agent remote-project protocol.
 package server
 
 import (
@@ -6,11 +6,12 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"path/filepath"
 	"runtime"
 	"sync"
 	"time"
 
-	"vetta-ssh-helper/internal/protocol"
+	"567-agent-ssh-helper/internal/protocol"
 )
 
 // maxFrameBytes bounds one request line. File writes arrive base64-encoded in a
@@ -19,17 +20,18 @@ const maxFrameBytes = 96 << 20
 
 type Options struct {
 	// StateDir holds task records. It must survive across helper processes.
-	StateDir      string
-	WatchInterval time.Duration
+	StateDir       string
+	LegacyStateDir string
+	WatchInterval  time.Duration
 }
 
 type Server struct {
-	stateDir string
-	watcher  *watcher
-	ptys     *ptyManager
-	writeMu  sync.Mutex
-	out      *bufio.Writer
-	methods  map[string]func(json.RawMessage) (any, *protocol.Error)
+	taskRoots []string
+	watcher   *watcher
+	ptys      *ptyManager
+	writeMu   sync.Mutex
+	out       *bufio.Writer
+	methods   map[string]func(json.RawMessage) (any, *protocol.Error)
 }
 
 func New(options Options) *Server {
@@ -37,7 +39,11 @@ func New(options Options) *Server {
 	if interval <= 0 {
 		interval = 500 * time.Millisecond
 	}
-	s := &Server{stateDir: options.StateDir}
+	// Existing wrapper processes still write their exit files under the old root.
+	s := &Server{taskRoots: []string{filepath.Join(options.StateDir, "tasks")}}
+	if options.LegacyStateDir != "" {
+		s.taskRoots = append(s.taskRoots, filepath.Join(options.LegacyStateDir, "tasks"))
+	}
 	s.watcher = newWatcher(interval, func(path string) {
 		s.send(protocol.Notification{Method: "watch.changed", Params: map[string]string{"path": path}})
 	})

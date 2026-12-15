@@ -77,8 +77,8 @@ Desktop 主进程部分目录还有更细规则；修改对应目录时必须继
 | 任务 | 首先阅读 |
 | --- | --- |
 | 选择质量门禁与测试范围 | [`docs/dev/quality-gates.md`](docs/dev/quality-gates.md) |
-| 检查上游增量 | [`docs/upstreams/README.md`](docs/upstreams/README.md)，用统一入口检查 OpenVetta、ZCode、Kettu 和 Magpie |
-| 设计、编写或审查测试 | [`.agents/skills/vetta-testing/SKILL.md`](.agents/skills/vetta-testing/SKILL.md) |
+| 检查上游增量 | [`docs/upstreams/README.md`](docs/upstreams/README.md)，用统一入口检查 OpenVetta、ZCode、Kettu、Magpie 和 RustDesk |
+| 设计、编写或审查测试 | [`.agents/skills/agent567-testing/SKILL.md`](.agents/skills/agent567-testing/SKILL.md) |
 | Desktop 启动、调试与 UI 验证（仅在用户明确要求时） | [`docs/dev/README.md`](docs/dev/README.md) |
 | 新增 workspace 包 | [`docs/monorepo-new-package.md`](docs/monorepo-new-package.md) |
 | Plugin SDK、Preset 或外置插件 | [`packages/plugins/README.md`](packages/plugins/README.md) |
@@ -186,7 +186,7 @@ Desktop 主进程部分目录还有更细规则；修改对应目录时必须继
 
 如果代码难以测试正是因为职责混合、I/O 或全局状态耦合，应先按重构规则建立可测试边界，不能把“当前不好测”当作不测试的理由。现有测试框架无法表达风险时，优先补充最小测试基础设施；引入新依赖或高成本环境会明显扩大范围时，先说明方案和影响。
 
-这里的“用户常见使用操作路径或流程”指普通用户通过产品正常入口、在合理默认配置下完成目标的一串操作。应根据本次改动和功能实际支持的能力选择受影响的代表性流程，不要求穷举所有分支；具体识别方法、示例和测试写法见 [`.agents/skills/vetta-testing/SKILL.md`](.agents/skills/vetta-testing/SKILL.md)。
+这里的“用户常见使用操作路径或流程”指普通用户通过产品正常入口、在合理默认配置下完成目标的一串操作。应根据本次改动和功能实际支持的能力选择受影响的代表性流程，不要求穷举所有分支；具体识别方法、示例和测试写法见 [`.agents/skills/agent567-testing/SKILL.md`](.agents/skills/agent567-testing/SKILL.md)。
 
 ### 可以不新增测试
 

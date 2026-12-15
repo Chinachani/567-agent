@@ -4,12 +4,12 @@ import { RemoteDesktopCapture } from "./remote-desktop-capture.js";
 function media() {
 	const tracks: { readyState: string; stop: () => void }[] = [];
 	function stream(): MediaStream {
-		const track = {
+		const track = Object.assign(new EventTarget(), {
 			readyState: "live",
 			stop: vi.fn(() => {
 				track.readyState = "ended";
 			}),
-		};
+		});
 		tracks.push(track);
 		return { getTracks: () => [track], getVideoTracks: () => [track], clone: stream } as unknown as MediaStream;
 	}
@@ -82,4 +82,28 @@ it("requests new system consent after the remembered capture ends and can retry 
 	expect(request).toHaveBeenCalledTimes(3);
 	expect(renewed.getVideoTracks()[0].readyState).toBe("live");
 	capture.close();
+});
+
+it("retires each leased track once when the portal closes, then accepts a fresh grant", async () => {
+	const previous = media();
+	const next = media();
+	const dispose = vi.fn();
+	const capture = new RemoteDesktopCapture(
+		vi.fn().mockResolvedValueOnce(previous.stream).mockResolvedValueOnce(next.stream),
+		dispose,
+	);
+	capture.setRetained(true);
+	const first = await capture.acquire();
+	const second = await capture.acquire();
+	const ended = vi.fn();
+	for (const stream of [first, second]) stream.getVideoTracks()[0]!.addEventListener("ended", ended);
+	previous.stream.getVideoTracks()[0]!.dispatchEvent(new Event("ended"));
+	expect(ended).toHaveBeenCalledTimes(2);
+	expect(dispose).toHaveBeenCalledExactlyOnceWith(previous.stream);
+	expect(previous.tracks.every((track) => track.readyState === "ended")).toBe(true);
+	const renewed = await capture.acquire();
+	previous.stream.getVideoTracks()[0]!.dispatchEvent(new Event("ended"));
+	expect(renewed.getVideoTracks()[0]!.readyState).toBe("live");
+	capture.close();
+	expect(dispose).toHaveBeenLastCalledWith(next.stream);
 });

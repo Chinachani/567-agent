@@ -40,6 +40,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -53,6 +54,7 @@ import org.agent567.android.core.auth.TokenStore
 import org.agent567.android.core.chat.ChatRequestEncoder
 import org.agent567.android.core.chat.InferenceApi
 import org.agent567.android.core.chat.ResponsesReplayTarget
+import org.agent567.android.core.chat.ChatToolExecutor
 import org.agent567.android.core.chat.ResponsesRequestEncoder
 import org.agent567.android.core.chat.hasSignedReasoningForTarget
 import org.agent567.android.core.chat.isResponsesSignatureRejection
@@ -62,12 +64,18 @@ import org.agent567.android.core.error.Agent567Exception
 import org.agent567.android.core.model.AuthSession
 import org.agent567.android.core.model.AssistantReplayState
 import org.agent567.android.core.model.ChatMessage
+import org.agent567.android.core.model.ChatToolCall
 import org.agent567.android.core.model.ChatStreamEvent
 import org.agent567.android.core.model.LlmModel
 import org.agent567.android.core.model.CachedModelContext
+import org.agent567.android.core.model.GroupModelKind
+import org.agent567.android.core.model.catalogOutputKind
+import org.agent567.android.core.model.groupCatalogModel
+import org.agent567.android.core.model.outputKind
 import org.agent567.android.core.model.MODEL_CONTEXT_CACHE_TTL_MS
 import org.agent567.android.core.model.parseModelContextMetadata
 import org.agent567.android.core.model.resolveModelContext
+import org.agent567.android.core.model.withFallback
 import org.agent567.android.core.model.ModelsCatalog
 import org.agent567.android.core.model.ProviderModels
 import org.agent567.android.core.model.SubscriptionStatus
@@ -83,6 +91,7 @@ import org.agent567.android.core.net.toAgent567Exception
 import org.agent567.android.app.normalizeGitHubDownloadPrefix
 
 private const val IMAGE_GENERATION_TIMEOUT_MS = 600_000L
+private const val MAX_TOOL_RESULT_CHARS = 120_000
 
 /**
  * 对 567 API / Gateway 的薄封装。
@@ -123,6 +132,21 @@ internal class Agent567Api(
     private val preferences: org.agent567.android.app.AppPreferences? = null,
     private val chatStreamPolicy: DirectChatStreamPolicy = DirectChatStreamPolicy(),
 ) {
+    private val accountCooldown = AccountRequestCooldown()
+    private val keyReadCooldown = AccountRequestCooldown()
+
+    private suspend fun accountRequest(keyRead: Boolean = false, send: suspend () -> HttpResponse): HttpResponse {
+        accountCooldown.checkReady()
+        if (keyRead) keyReadCooldown.checkReady()
+        val response = send()
+        if (response.status.value == 429) {
+            val scoped = keyRead && response.headers["X-567-RateLimit-Scope"] == "token-key"
+            val cooldown = if (scoped) keyReadCooldown else accountCooldown
+            cooldown.reject(response.headers[HttpHeaders.RetryAfter])
+        }
+        return response
+    }
+
     suspend fun loginWithAccount(account: String, password: String): AuthSession {
         val session = requestAccountSession(account, password)
         tokenRefresher.installSession(session.accessToken, session.refreshToken)
@@ -131,17 +155,20 @@ internal class Agent567Api(
 
     private suspend fun requestAccountSession(account: String, password: String): AuthSession {
         try {
-            val keyResponse = bareClient.get("${config.apiBaseUrl.trimEnd('/')}/api/user/login/encryption-key") {
-                timeout { requestTimeoutMillis = 8_000 }
+            val keyResponse = accountRequest {
+                bareClient.get("${config.apiBaseUrl.trimEnd('/')}/api/user/login/encryption-key") {
+                    timeout { requestTimeoutMillis = 8_000 }
+                }
             }
             val keyText = keyResponse.bodyAsTextSafe()
             if (keyText.length > 32_768) throw Agent567Exception.Protocol("登录加密配置超过安全长度限制")
             val keyData = runCatching { Agent567Json.parseToJsonElement(keyText) as? JsonObject }.getOrNull()
             val loginBody = org.agent567.android.core.auth.passwordLoginEnvelope(account, password, keyResponse.status.value, keyData)
-            val response =
+            val response = accountRequest {
                 bareClient.post("${config.apiBaseUrl.trimEnd('/')}/api/user/login") {
                     setBody(loginBody)
                 }
+            }
             val rawText = response.bodyAsTextSafe()
             if (!response.status.isSuccess()) {
                 throw parseFailure(response.status.value, rawText)
@@ -168,11 +195,8 @@ internal class Agent567Api(
                 val rawCookies = response.headers.getAll(HttpHeaders.SetCookie) ?: emptyList()
                 val cookieHeader = rawCookies.map { it.split(";")[0] }.joinToString("; ")
                 if (cookieHeader.isNotBlank()) {
-                    runCatching {
-                        val refreshRes = bareClient.post("${config.apiBaseUrl.trimEnd('/')}/api/user/auth/refresh") {
-                            header(HttpHeaders.Cookie, cookieHeader)
-                            header(HttpHeaders.Origin, cookieRequestOrigin())
-                        }
+                    val refreshRes = requestCookieRefresh(cookieHeader)
+                    if (refreshRes.status.isSuccess()) {
                         val refText = refreshRes.bodyAsTextSafe()
                         val refRoot = org.agent567.android.core.net.Agent567Json.parseToJsonElement(refText) as? kotlinx.serialization.json.JsonObject
                         val refData = refRoot?.get("data") as? kotlinx.serialization.json.JsonObject
@@ -195,10 +219,15 @@ internal class Agent567Api(
             val effectiveRefreshToken = cookieHeader ?: token!!
 
             val effectiveUser = userDto ?: runCatching {
-                bareClient.get("${config.apiBaseUrl.trimEnd('/')}/api/user/self") {
-                    header(HttpHeaders.Authorization, "Bearer $token")
+                accountRequest {
+                    bareClient.get("${config.apiBaseUrl.trimEnd('/')}/api/user/self") {
+                        header(HttpHeaders.Authorization, "Bearer $token")
+                    }
                 }.parseEnvelope<UserDto>()
-            }.getOrDefault(UserDto(username = account))
+            }.getOrElse { error ->
+                if (error is CancellationException) throw error
+                UserDto(username = account)
+            }
 
             val session = AuthSession(
                 accessToken = token!!,
@@ -214,10 +243,11 @@ internal class Agent567Api(
 
     suspend fun loginWithAccessToken(token: String): AuthSession {
         try {
-            val response =
+            val response = accountRequest {
                 bareClient.get("${config.apiBaseUrl.trimEnd('/')}/api/user/self") {
                     header(HttpHeaders.Authorization, "Bearer $token")
                 }
+            }
             val text = response.bodyAsTextSafe()
             if (!response.status.isSuccess()) {
                 throw parseFailure(response.status.value, text)
@@ -255,15 +285,19 @@ internal class Agent567Api(
         password = null
     }.buildString().trimEnd('/')
 
+    private suspend fun requestCookieRefresh(cookie: String) = accountRequest {
+        bareClient.post("${config.apiBaseUrl.trimEnd('/')}/api/user/auth/refresh") {
+            header(HttpHeaders.Cookie, cookie)
+            header(HttpHeaders.Origin, cookieRequestOrigin())
+        }
+    }
+
     suspend fun refreshTokens(refreshToken: String): RefreshOutcome {
         if (refreshToken.isBlank()) return RefreshOutcome.Unauthorized
 
         if (refreshToken.contains("=") || refreshToken.contains("session", ignoreCase = true)) {
             try {
-                val refreshRes = bareClient.post("${config.apiBaseUrl.trimEnd('/')}/api/user/auth/refresh") {
-                    header(HttpHeaders.Cookie, refreshToken)
-                    header(HttpHeaders.Origin, cookieRequestOrigin())
-                }
+                val refreshRes = requestCookieRefresh(refreshToken)
                 val text = refreshRes.bodyAsText()
                 if (isRefreshCredentialRejected(refreshRes.status.value, text)) return RefreshOutcome.Unauthorized
                 if (!refreshRes.status.isSuccess()) {
@@ -323,12 +357,13 @@ internal class Agent567Api(
 
     private suspend fun executeWithAuthRefresh(
         expectedSessionVersion: Long = tokenRefresher.sessionVersion,
+        keyRead: Boolean = false,
         action: suspend (token: String) -> HttpResponse,
     ): HttpResponse {
         val version = expectedSessionVersion
         if (version != tokenRefresher.sessionVersion) throw Agent567Exception.Unauthorized()
         var token = tokenStore.accessToken.orEmpty()
-        var response = action(token)
+        var response = accountRequest(keyRead) { action(token) }
         if (version != tokenRefresher.sessionVersion) throw Agent567Exception.Unauthorized()
         if (isRefreshCredentialRejected(response.status.value, response.bodyAsTextSafe()) && !tokenStore.refreshToken.isNullOrBlank()) {
             val outcome = tokenRefresher.refresh(token)
@@ -336,9 +371,12 @@ internal class Agent567Api(
             when (outcome) {
                 is RefreshOutcome.Ok -> {
                     token = outcome.accessToken
-                    response = action(token)
+                    response = accountRequest(keyRead) { action(token) }
                 }
-                RefreshOutcome.Transient -> throw Agent567Exception.Network("暂时无法恢复登录，请检查网络后重试")
+                RefreshOutcome.Transient -> {
+                    accountCooldown.checkReady()
+                    throw Agent567Exception.Network("暂时无法恢复登录，请检查网络后重试")
+                }
                 RefreshOutcome.AccountRejected, RefreshOutcome.Unauthorized -> throw Agent567Exception.Unauthorized("登录资料暂时无法恢复，请重新验证登录")
             }
         }
@@ -583,23 +621,65 @@ internal class Agent567Api(
         return root to sentTokens
     }
 
-    suspend fun subscriptionMe(): SubscriptionStatus {
-        val user = me()
-        val cents = (user.quota.toDouble() / 500000.0 * 100.0 + 0.5).toLong()
-        val usdStr = "${cents / 100}.${(cents % 100).toString().padStart(2, '0')}"
+    private val initialBilling = BillingRate.initial(config.apiBaseUrl)
+    private val billingRates = BillingRateCache(fallback = initialBilling) {
+        accountCooldown.checkReady()
+        bareClient.get("${config.apiBaseUrl.trimEnd('/')}/api/status") {
+            timeout { requestTimeoutMillis = 5_000 }
+        }
+    }
+
+    internal val billingSession get() = tokenRefresher.sessionChanges
+
+    internal fun billing(user: User): BillingAccount {
+        val version = tokenRefresher.sessionVersion
+        fun checkOwner() {
+            if (user.id <= 0 || version != tokenRefresher.sessionVersion || tokenStore.accessToken.isNullOrBlank() ||
+                (preferences != null && preferences.authUserId != user.id)) {
+                throw Agent567Exception.Unauthorized("登录已变化，请重新打开账户中心")
+            }
+        }
+        return BillingAccount(user, ::checkOwner, initialBilling, { billingRates.read(version, user.id, ::checkOwner) }) { path, query, method, body, adminRead ->
+            checkOwner()
+            suspend fun send(token: String): HttpResponse {
+                checkOwner()
+                return bareClient.request("${config.apiBaseUrl.trimEnd('/')}$path") {
+                    this.method = method
+                    header(HttpHeaders.Authorization, "Bearer $token")
+                    header("New-Api-User", user.id.toString())
+                    url { query.forEach { (name, value) -> parameters.append(name, value) } }
+                    if (body != null) {
+                        header(HttpHeaders.Origin, cookieRequestOrigin())
+                        contentType(ContentType.Application.Json)
+                        setBody(body.toString())
+                    }
+                }
+            }
+            // Never replay a purchase or reuse an admin check after an auth renewal.
+            if (method == HttpMethod.Post || adminRead) {
+                accountRequest { send(tokenStore.accessToken.orEmpty()) }
+            } else {
+                executeWithAuthRefresh(version, action = ::send)
+            }
+        }
+    }
+
+    suspend fun subscriptionMe(): SubscriptionStatus = subscriptionFor(me())
+
+    fun subscriptionFor(user: User): SubscriptionStatus {
         return SubscriptionStatus(
             active = true,
             isDefault = true,
             goEnabled = true,
             tierName = "567 API",
             badgeText = "567",
-            description = "额度: $$usdStr",
+            description = user.username.takeIf { it.isNotBlank() },
         )
     }
 
     suspend fun getAvailableGroups(): Map<String, ApiGroupInfoDto> {
         val response = executeWithAuthRefresh { token ->
-            bareClient.get("${config.apiBaseUrl.trimEnd('/')}/api/user/groups") {
+            bareClient.get("${config.apiBaseUrl.trimEnd('/')}/api/user/self/groups") {
                 header(HttpHeaders.Authorization, "Bearer $token")
             }
         }
@@ -625,7 +705,8 @@ internal class Agent567Api(
         val version = tokenRefresher.sessionVersion
         fun accept(root: kotlinx.serialization.json.JsonElement, ids: List<String>): List<String> {
             if (version != tokenRefresher.sessionVersion) throw Agent567Exception.Unauthorized()
-            rememberModelContexts(root, groupName)
+            rememberModelContexts(root, groupName, primary = true)
+            rememberOutputKinds(root, groupName, ids.toSet())
             // Background results are committed by the current account/route owner in the view model.
             if (!background) preferences?.setCachedGroupModels(groupName, ids, config.serverUrl)
             return ids
@@ -640,11 +721,17 @@ internal class Agent567Api(
             // Old compatible gateways return {data:[]} even for an unsupported management endpoint.
             if (ids.isNotEmpty() || (root as? JsonObject)?.get("success")?.jsonPrimitive?.content == "true") return accept(root, ids)
         } catch (e: CancellationException) { throw e }
-        catch (_: Exception) { /* Some gateways expose the catalog only under /v1. */ }
+        catch (error: Exception) {
+            // A rate limit or failed session renewal is not an unsupported catalog endpoint.
+            if (error is Agent567Exception.Unauthorized || error is Agent567Exception.Api && error.httpStatus == 429) throw error
+            accountCooldown.checkReady()
+        }
         if (version != tokenRefresher.sessionVersion) throw Agent567Exception.Unauthorized()
-        suspend fun list(key: String) = bareClient.get(config.gatewayBaseUrl.trimEnd('/') + "/v1/models") {
-            header(HttpHeaders.Authorization, "Bearer $key")
-            if (groupName != null) header("X-567-Group", java.net.URLEncoder.encode(groupName.ifEmpty { "default" }, "UTF-8"))
+        suspend fun list(key: String) = accountRequest {
+            bareClient.get(config.gatewayBaseUrl.trimEnd('/') + "/v1/models") {
+                header(HttpHeaders.Authorization, "Bearer $key")
+                if (groupName != null) header("X-567-Group", java.net.URLEncoder.encode(groupName.ifEmpty { "default" }, "UTF-8"))
+            }
         }
         val response = if (!allowProvision) {
             val key = groupCredentials.get(groupName, createIfMissing = false)
@@ -655,65 +742,130 @@ internal class Agent567Api(
     }
 
     suspend fun goModels(activeGroup: String? = null, background: Boolean = false, allowProvision: Boolean = !background): ModelsCatalog {
+        preferences?.publicModels?.restore()
         val modelIds = try { fetchGroupModels(activeGroup, background, allowProvision) }
         catch (e: CancellationException) { throw e }
         catch (e: Exception) {
             if (background) throw e
-            preferences?.getCachedGroupModels(activeGroup, config.serverUrl).orEmpty()
+            val cached = preferences?.getCachedGroupModels(activeGroup, config.serverUrl).orEmpty()
+            if (e is Agent567Exception.Api && e.httpStatus == 429 && cached.isEmpty()) throw e
+            return modelCatalog(cached, activeGroup)
         }
         if (modelIds.isNotEmpty() && modelIds.any { contexts(activeGroup)[it]?.takeIf { entry -> entry.isFresh(System.currentTimeMillis()) }?.metadata?.capacity == null }) {
             refreshContextMetadata(activeGroup, background)
         }
-        val models = modelIds.map { id ->
-            resolveContext(org.agent567.android.core.model.groupCatalogModel(id, activeGroup), activeGroup)
-        }
+        return modelCatalog(modelIds, activeGroup)
+    }
+
+    private fun modelCatalog(modelIds: List<String>, activeGroup: String?): ModelsCatalog {
+        val models = catalogModels(modelIds, activeGroup)
         val provider = ProviderModels(name = activeGroup ?: "567 API", models = models)
         return ModelsCatalog(providers = mapOf("agent567-go" to provider))
     }
 
-    fun resolveContext(model: LlmModel, group: String?, useManual: Boolean = true): LlmModel = resolveModelContext(model,
-        contexts(group)[model.id]?.takeIf { it.isFresh(System.currentTimeMillis()) }?.metadata,
-        if (useManual) preferences?.getModelContextOverride(group, model.id, config.serverUrl) else null)
+    private val transientOutputKinds = ConcurrentHashMap<String, Map<String, GroupModelKind>>()
 
-    private fun contexts(group: String?): Map<String, CachedModelContext> = contextMetadata.computeIfAbsent(group.orEmpty()) {
+    private fun outputKinds(group: String?) = preferences?.cachedOutputKinds(group, config.serverUrl)
+        ?: transientOutputKinds[group.orEmpty()].orEmpty()
+
+    private fun catalogModels(ids: List<String>, group: String?): List<LlmModel> {
+        val kinds = outputKinds(group)
+        return ids.map { id -> resolveContext(groupCatalogModel(id, group, kinds[id]), group) }
+    }
+
+    internal fun cachedGroupModels(group: String) =
+        catalogModels(preferences?.getCachedGroupModels(group, config.serverUrl).orEmpty(), group)
+
+    private fun rememberOutputKinds(root: JsonElement, group: String?, ids: Set<String>? = null) {
+        val previous = outputKinds(group)
+        val next = previous.filterKeys { ids == null || it in ids }.toMutableMap()
+        for (entry in catalogEntries(root).orEmpty()) {
+            val item = entry as? JsonObject ?: continue
+            val id = catalogId(item) ?: continue
+            val kind = item.catalogOutputKind(id)
+            // A secondary /v1/models response may contain only context sizes. It cannot undo a drawing alias.
+            val mapped = (item["modelId"] ?: item["model_id"]) as? JsonPrimitive
+            val remapped = ids != null && mapped?.isString == true && mapped.content.isNotBlank() && mapped.content != id
+            if (kind == GroupModelKind.ImageOnly || remapped || (kind == GroupModelKind.ConversationAndImage && id !in next)) {
+                if (kind == GroupModelKind.Conversation) next.remove(id) else next[id] = kind
+            }
+        }
+        if (previous == next) return
+        if (preferences != null) preferences.cacheOutputKinds(group, config.serverUrl, next)
+        else transientOutputKinds[group.orEmpty()] = next
+    }
+
+    private fun checkConversationModel(model: String, group: String?) {
+        val kind = outputKinds(group)[model]
+        if (kind == GroupModelKind.ImageOnly || resolveContext(groupCatalogModel(model, group, kind), group).outputKind() == GroupModelKind.ImageOnly) {
+            throw Agent567Exception.Protocol("该模型或分组仅用于绘图，请切换对话模型。")
+        }
+    }
+
+    fun resolveContext(model: LlmModel, group: String?, useManual: Boolean = true): LlmModel {
+        val metadata = contexts(group)[model.id]?.takeIf { it.isFresh(System.currentTimeMillis()) }?.metadata
+        val public = preferences?.publicModels
+        val catalog = public?.lookup(metadata?.modelId ?: model.modelId) ?: public?.lookup(model.id)
+        val manual = if (useManual) preferences?.getModelContextOverride(group, model.id, config.serverUrl) else null
+        val resolved = resolveModelContext(model, metadata, manual, catalog)
+        val selected = preferences?.reasoningLevel(group, model.id, config.serverUrl)?.takeIf { it in resolved.reasoningLevels }
+        return resolved.copy(selectedReasoningLevel = selected)
+    }
+
+    private fun contextKey(group: String?) = preferences?.authUserId to group
+
+    private fun contexts(group: String?): Map<String, CachedModelContext> = contextMetadata.computeIfAbsent(contextKey(group)) {
         preferences?.getCachedModelContexts(group, config.serverUrl).orEmpty()
     }
 
-    private fun rememberModelContexts(root: kotlinx.serialization.json.JsonElement, group: String?) {
+    private fun rememberModelContexts(root: JsonElement, group: String?, primary: Boolean = false) {
         val metadata = parseModelContextMetadata(root)
         if (metadata.isEmpty()) return
         val now = System.currentTimeMillis()
-        contextMetadata.compute(group.orEmpty()) { _, previous ->
-            (previous ?: preferences?.getCachedModelContexts(group, config.serverUrl).orEmpty()).filterValues { it.isFresh(now) } + metadata.mapValues { CachedModelContext(it.value, now) }
+        contextMetadata.compute(contextKey(group)) { _, previous ->
+            val cached = (previous ?: preferences?.getCachedModelContexts(group, config.serverUrl).orEmpty()).filterValues { it.isFresh(now) }
+            val merged = metadata.mapValues { (id, item) ->
+                val original = cached[id]?.metadata
+                if (primary || original == null) item else original.withFallback(item)
+            }
+            preferences?.setCachedModelContexts(group, merged, config.serverUrl)
+            cached + merged.mapValues { CachedModelContext(it.value, now) }
         }
-        preferences?.setCachedModelContexts(group, metadata, config.serverUrl)
     }
 
-    private val contextMetadata = ConcurrentHashMap<String, Map<String, CachedModelContext>>()
-    private val contextMetadataRequests = ConcurrentHashMap<String, Long>()
+    private val contextMetadata = ConcurrentHashMap<Pair<Long?, String?>, Map<String, CachedModelContext>>()
+    private val contextMetadataRequests = ConcurrentHashMap<Pair<Long?, String?>, Long>()
 
     private suspend fun refreshContextMetadata(group: String?, background: Boolean) {
+        val version = tokenRefresher.sessionVersion
         val now = System.currentTimeMillis()
         var shouldRequest = false
-        contextMetadataRequests.compute(group.orEmpty()) { _, previous ->
+        contextMetadataRequests.compute(contextKey(group)) { _, previous ->
             if (previous != null && now >= previous && now - previous < MODEL_CONTEXT_CACHE_TTL_MS) previous
             else now.also { shouldRequest = true }
         }
         if (!shouldRequest) return
         try {
             val apiKey = if (background) groupCredentials.existing(group) else ensureApiKeyForGroup(group)
-            if (apiKey.isNullOrBlank()) { contextMetadataRequests.remove(group.orEmpty(), now); return }
-            val response = bareClient.get(config.gatewayBaseUrl.trimEnd('/') + "/v1/models") {
-                header(HttpHeaders.Authorization, "Bearer $apiKey")
-                if (!group.isNullOrBlank()) header("X-567-Group", java.net.URLEncoder.encode(group, "UTF-8"))
-                timeout { requestTimeoutMillis = 8_000; connectTimeoutMillis = 5_000 }
+            if (apiKey.isNullOrBlank()) { contextMetadataRequests.remove(contextKey(group), now); return }
+            val response = accountRequest {
+                bareClient.get(config.gatewayBaseUrl.trimEnd('/') + "/v1/models") {
+                    header(HttpHeaders.Authorization, "Bearer $apiKey")
+                    if (!group.isNullOrBlank()) header("X-567-Group", java.net.URLEncoder.encode(group, "UTF-8"))
+                    timeout { requestTimeoutMillis = 8_000; connectTimeoutMillis = 5_000 }
+                }
             }
-            if (response.status.isSuccess()) rememberModelContexts(Agent567Json.parseToJsonElement(response.bodyAsTextSafe()), group)
+            if (response.status.isSuccess()) {
+                val root = Agent567Json.parseToJsonElement(response.bodyAsTextSafe())
+                if (version != tokenRefresher.sessionVersion) return
+                rememberModelContexts(root, group)
+                rememberOutputKinds(root, group)
+            }
         } catch (error: CancellationException) {
-            contextMetadataRequests.remove(group.orEmpty(), now)
+            contextMetadataRequests.remove(contextKey(group), now)
             throw error
         } catch (_: Exception) {
-            contextMetadataRequests.remove(group.orEmpty(), now)
+            contextMetadataRequests.remove(contextKey(group), now)
         }
     }
 
@@ -722,7 +874,10 @@ internal class Agent567Api(
         { preferences?.serviceIdentity(config.apiBaseUrl) ?: serviceIdentity(config.apiBaseUrl) },
         { tokenRefresher.sessionVersion },
     ) { method, path, body, version ->
-        executeWithAuthRefresh(version) { token ->
+        // Avoid relisting tokens or creating a key while key retrieval is cooling down.
+        keyReadCooldown.checkReady()
+        val keyRead = method == "POST" && path.startsWith("/api/token/") && path.endsWith("/key")
+        executeWithAuthRefresh(version, keyRead = keyRead) { token ->
             bareClient.request("${config.apiBaseUrl.trimEnd('/')}$path") {
                 this.method = HttpMethod.parse(method)
                 header(HttpHeaders.Authorization, "Bearer $token")
@@ -887,8 +1042,12 @@ internal class Agent567Api(
         temperature: Double? = null,
         groupName: String? = null,
         imageGenModel: String? = null,
+        toolExecutor: ChatToolExecutor? = null,
     ): Flow<ChatStreamEvent> =
         channelFlow {
+            preferences?.publicModels?.restore()
+            val modelInfo = resolveContext(groupCatalogModel(model, groupName, outputKinds(groupName)[model]), groupName)
+            val effort = modelInfo.selectedReasoningLevel?.takeIf { modelInfo.reasoning && it in modelInfo.reasoningLevels }
             val inferenceApi = preferences?.getModelInferenceApi(groupName, model, config.serverUrl)
                 ?: InferenceApi.DefaultChat
             val currentServiceIdentity = preferences?.serviceIdentity(config.apiBaseUrl) ?: serviceIdentity(config.apiBaseUrl)
@@ -906,6 +1065,10 @@ internal class Agent567Api(
             } else {
                 messages
             }
+            // ResponsesRequestEncoder preserves signed reasoning items and maps
+            // ChatRole.Tool messages to function_call_output, so the same scoped
+            // mobile workspace tools can run on both supported protocols.
+            val localToolExecutor = toolExecutor.takeUnless { modelInfo.tools == false }
             var sentSignedReasoning = replayTarget != null && hasSignedReasoningForTarget(activeMessages, replayTarget)
             fun buildRequestBody(currentMessages: List<ChatMessage>): String {
                 val wireMessages = ChatRequestEncoder.encodeMessages(currentMessages)
@@ -914,34 +1077,38 @@ internal class Agent567Api(
                     put("messages", kotlinx.serialization.json.JsonArray(wireMessages))
                     put("stream", true)
                     put("stream_options", buildJsonObject { put("include_usage", true) })
+                    if (effort != null) put("reasoning_effort", effort)
                     if (temperature != null) {
                         put("temperature", temperature)
                     }
-                    if (!imageGenModel.isNullOrBlank()) {
+                    if (modelInfo.tools != false && (localToolExecutor != null || !imageGenModel.isNullOrBlank())) {
                         put("tools", kotlinx.serialization.json.buildJsonArray {
-                            add(buildJsonObject {
-                                put("type", "function")
-                                put("function", buildJsonObject {
-                                    put("name", "generate_image")
-                                    put("description", "当用户要求画图、绘制图片、或者基于已有图片进行修改（以图生图、改图、垫图、多图融合创作）时调用该工具。系统具备向视觉模型传入多张参考图的能力。")
-                                    put("parameters", buildJsonObject {
-                                        put("type", "object")
-                                        put("properties", buildJsonObject {
-                                            put("prompt", buildJsonObject {
-                                                put("type", "string")
-                                                put("description", "画面详细描述词。如果是改图或多图融合，请在提示词中详细说明需要保留什么、替换什么、如何融合各参考图元素以及画风细节。")
+                            localToolExecutor?.definitions?.forEach(::add)
+                            if (!imageGenModel.isNullOrBlank()) {
+                                add(buildJsonObject {
+                                    put("type", "function")
+                                    put("function", buildJsonObject {
+                                        put("name", "generate_image")
+                                        put("description", "当用户要求画图、绘制图片、或者基于已有图片进行修改（以图生图、改图、垫图、多图融合创作）时调用该工具。系统具备向视觉模型传入多张参考图的能力。")
+                                        put("parameters", buildJsonObject {
+                                            put("type", "object")
+                                            put("properties", buildJsonObject {
+                                                put("prompt", buildJsonObject {
+                                                    put("type", "string")
+                                                    put("description", "画面详细描述词。如果是改图或多图融合，请在提示词中详细说明需要保留什么、替换什么、如何融合各参考图元素以及画风细节。")
+                                                })
+                                                put("action", buildJsonObject {
+                                                    put("type", "string")
+                                                    put("description", "操作模式：'create' 为从零生成全新图片；'edit' 为在已有单张或多张图片的基础上进行修改或融合。")
+                                                })
                                             })
-                                            put("action", buildJsonObject {
-                                                put("type", "string")
-                                                put("description", "操作模式：'create' 为从零生成全新图片；'edit' 为在已有单张或多张图片的基础上进行修改或融合。")
+                                            put("required", kotlinx.serialization.json.buildJsonArray {
+                                                add(kotlinx.serialization.json.JsonPrimitive("prompt"))
                                             })
-                                        })
-                                        put("required", kotlinx.serialization.json.buildJsonArray {
-                                            add(kotlinx.serialization.json.JsonPrimitive("prompt"))
                                         })
                                     })
                                 })
-                            })
+                            }
                         })
                         put("tool_choice", "auto")
                     }
@@ -955,14 +1122,19 @@ internal class Agent567Api(
             }
             val url = config.gatewayBaseUrl.trimEnd('/') + inferenceApi.path
             try {
+                checkConversationModel(model, groupName)
                 val sessionVersion = tokenRefresher.sessionVersion
                 var token = ensureApiKeyForGroup(groupName)
                 var repair = false
                 var retried = false
                 var signatureRepaired = false
+                val toolRoundLimit = preferences?.toolRoundLimit?.value
+                var toolRound = 0
+                val executedToolCalls = mutableListOf<ChatToolCall>()
                 var body = buildRequestBody(activeMessages)
                 while (true) {
                     if (sessionVersion != tokenRefresher.sessionVersion) throw Agent567Exception.Unauthorized()
+                    checkConversationModel(model, groupName)
                     val secHeaders = org.agent567.android.core.net.SecurityHeaders.generate(
                         deviceId = "mobile-${token.hashCode().toUInt().toString(16)}",
                         extraContext = if (!groupName.isNullOrBlank()) mapOf("X-567-Group" to java.net.URLEncoder.encode(groupName, "UTF-8")) else emptyMap()
@@ -1018,8 +1190,97 @@ internal class Agent567Api(
                     }
                     when (outcome) {
                         is DirectChatOutcome.Complete -> {
+                            val executableToolNames = localToolExecutor?.definitions.orEmpty().mapNotNull { definition ->
+                                ((definition["function"] as? kotlinx.serialization.json.JsonObject)?.get("name") as? kotlinx.serialization.json.JsonPrimitive)?.content
+                            }.toSet()
+                            val localCalls = outcome.toolCalls.filter { it.name in executableToolNames }
+                            val remoteCalls = outcome.toolCalls.filterNot { it.name in executableToolNames }
+                            if (outcome.toolCalls.isNotEmpty() && toolRoundLimit != null && toolRound >= toolRoundLimit) {
+                                send(ChatStreamEvent.State("aborted", detailCode = "local_tool_round_limit",
+                                    detail = "已达到你设置的 $toolRoundLimit 轮工具调用上限。点「继续」可接着处理。"))
+                                return@channelFlow
+                            }
+                            suspend fun publishCall(call: ChatToolCall) {
+                                send(ChatStreamEvent.Tool("call", call.id.substringBefore('|'), call.name, arguments = call.arguments))
+                            }
+                            if (localToolExecutor != null && localCalls.isNotEmpty()) {
+                                toolRound += 1
+                                executedToolCalls.addAll(localCalls)
+                                activeMessages = activeMessages + ChatMessage(
+                                    role = org.agent567.android.core.model.ChatRole.Assistant,
+                                    parts = emptyList(),
+                                    replayState = AssistantReplayState(
+                                        inferenceApi = inferenceApi.wireValue,
+                                        serviceIdentity = currentServiceIdentity,
+                                        groupName = normalizedGroup,
+                                        modelId = model,
+                                        reasoningItems = outcome.reasoningItems,
+                                        toolCalls = localCalls,
+                                    ),
+                                )
+                                for (call in localCalls) {
+                                    publishCall(call)
+                                    val execution = runCatching {
+                                        localToolExecutor.execute(call) { progress ->
+                                            send(ChatStreamEvent.Tool(
+                                                phase = "updated",
+                                                toolCallId = call.id.substringBefore('|'),
+                                                toolName = call.name,
+                                                arguments = call.arguments,
+                                                result = progress.result,
+                                                phaseLabel = progress.displayName,
+                                            ))
+                                        }
+                                    }.getOrElse { error ->
+                                        if (error is CancellationException) throw error
+                                        org.agent567.android.core.chat.ToolExecutionResult(safeLocalToolError(error), call.name)
+                                    }
+                                    send(ChatStreamEvent.Tool(
+                                        phase = "completed",
+                                        toolCallId = call.id.substringBefore('|'),
+                                        toolName = call.name,
+                                        arguments = call.arguments,
+                                        result = execution.result.take(MAX_TOOL_RESULT_CHARS),
+                                        phaseLabel = execution.displayName,
+                                    ))
+                                    activeMessages = activeMessages + ChatMessage(
+                                        role = org.agent567.android.core.model.ChatRole.Tool,
+                                        parts = listOf(org.agent567.android.core.model.ChatContentPart.Text(execution.result.take(MAX_TOOL_RESULT_CHARS))),
+                                        toolCallId = call.id,
+                                    )
+                                }
+                                send(
+                                    ChatStreamEvent.ReplayState(
+                                        AssistantReplayState(
+                                            inferenceApi = inferenceApi.wireValue,
+                                            serviceIdentity = currentServiceIdentity,
+                                            groupName = normalizedGroup,
+                                            modelId = model,
+                                            reasoningItems = outcome.reasoningItems,
+                                            toolCalls = executedToolCalls.toList(),
+                                        ),
+                                    ),
+                                )
+                                if (remoteCalls.isNotEmpty()) {
+                                    remoteCalls.forEach { publishCall(it) }
+                                    send(ChatStreamEvent.Done)
+                                    return@channelFlow
+                                }
+                                val steering = localToolExecutor.takeSteering()
+                                if (steering.isNotEmpty()) {
+                                    activeMessages = activeMessages + steering.map {
+                                        ChatMessage(org.agent567.android.core.model.ChatRole.User, it)
+                                    }
+                                    toolRound = 0
+                                }
+                                body = buildRequestBody(activeMessages)
+                                retried = false
+                                continue
+                            }
+                            remoteCalls.forEach { publishCall(it) }
+                            val replayedToolCalls = (executedToolCalls + outcome.toolCalls).distinctBy { it.id }
                             if (replayTarget != null &&
-                                (outcome.reasoningItems.isNotEmpty() || outcome.toolCalls.isNotEmpty() || signatureRepaired)
+                                (outcome.reasoningItems.isNotEmpty() || replayedToolCalls.isNotEmpty() || signatureRepaired)
                             ) {
                                 send(
                                     ChatStreamEvent.ReplayState(
@@ -1029,7 +1290,7 @@ internal class Agent567Api(
                                             groupName = normalizedGroup,
                                             modelId = model,
                                             reasoningItems = outcome.reasoningItems,
-                                            toolCalls = outcome.toolCalls,
+                                            toolCalls = replayedToolCalls,
                                             signedReasoningReset = signatureRepaired,
                                         ),
                                     ),
@@ -1211,28 +1472,36 @@ internal class Agent567Api(
         }
 }
 
-private fun extractModelIds(root: kotlinx.serialization.json.JsonElement?): List<String> {
-    val dataArr = when (root) {
-        is kotlinx.serialization.json.JsonArray -> root
-        is kotlinx.serialization.json.JsonObject -> {
-            (root["data"] as? kotlinx.serialization.json.JsonArray)
-                ?: (root["models"] as? kotlinx.serialization.json.JsonArray)
-        }
-        else -> null
-    } ?: throw Agent567Exception.Protocol("无法读取分组模型列表")
+private fun catalogEntries(root: JsonElement?) = when (root) {
+    is JsonArray -> root
+    is JsonObject -> root["data"] as? JsonArray ?: root["models"] as? JsonArray
+    else -> null
+}
+
+private fun catalogId(item: JsonObject) = listOf("id", "model", "model_name", "name").firstNotNullOfOrNull {
+    (item[it] as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank)
+}
+
+private fun extractModelIds(root: JsonElement?): List<String> {
+    val dataArr = catalogEntries(root) ?: throw Agent567Exception.Protocol("无法读取分组模型列表")
 
     return dataArr.mapNotNull { item ->
         when (item) {
             is kotlinx.serialization.json.JsonPrimitive -> item.contentOrNull?.takeIf { item.isString && it.isNotBlank() }
-            is kotlinx.serialization.json.JsonObject -> {
-                val id = (item["id"] as? kotlinx.serialization.json.JsonPrimitive)?.content
-                    ?: (item["name"] as? kotlinx.serialization.json.JsonPrimitive)?.content
-                    ?: (item["model"] as? kotlinx.serialization.json.JsonPrimitive)?.content
-                id?.takeIf { it.isNotBlank() }
-            }
+            is JsonObject -> catalogId(item)
             else -> null
         }
     }.also { if (it.size != dataArr.size) throw Agent567Exception.Protocol("模型列表含有无法识别的条目") }.distinct()
+}
+
+private fun safeLocalToolError(error: Throwable): String {
+    val sanitized = (error.message ?: "本地工具执行失败")
+        .replace(Regex("content://[^\\s,;)]+"), "<共享目录>")
+        .replace(Regex("[A-Za-z]:[\\\\/][^\\s,;)]*"), "<本地路径>")
+        .replace(Regex("(?<![A-Za-z0-9])/(?:[A-Za-z0-9._-]+/){1,}[A-Za-z0-9._-]+"), "<本地路径>")
+        .replace(Regex("[\\r\\n\\t]+"), " ")
+        .trim()
+    return sanitized.take(240).ifBlank { "本地工具执行失败" }
 }
 
 

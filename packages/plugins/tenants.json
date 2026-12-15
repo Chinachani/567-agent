@@ -4,9 +4,9 @@
   "profiles": {
     "development": {
       "common": [
-        "vetta-actions",
+        "agent567-actions",
         "preset-agent",
-        "vetta-ui-design",
+        "agent567-ui-design",
         "image-gen",
         "media-viewer",
         "office-viewer",
@@ -16,15 +16,15 @@
         "plugin-workbench",
         "content-creation",
         "browser",
-        "cowart-vetta",
+        "cowart-agent567",
         "open-in-app"
       ]
     },
     "production": {
       "common": [
-        "vetta-actions",
+        "agent567-actions",
         "preset-agent",
-        "vetta-ui-design",
+        "agent567-ui-design",
         "image-gen",
         "media-viewer",
         "office-viewer",
@@ -33,7 +33,7 @@
         "git",
         "plugin-workbench",
         "browser",
-        "cowart-vetta",
+        "cowart-agent567",
         "open-in-app"
       ]
     }

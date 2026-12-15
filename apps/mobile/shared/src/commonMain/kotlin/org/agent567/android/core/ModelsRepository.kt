@@ -8,6 +8,7 @@ import org.agent567.android.core.model.LlmModel
 import org.agent567.android.core.model.ModelsCatalog
 import org.agent567.android.core.model.MAX_IMAGE_PAYLOAD_BYTES
 import org.agent567.android.core.model.groupModelKind
+import org.agent567.android.core.model.outputKind
 
 class ModelsRepository internal constructor(
     private val api: Agent567Api,
@@ -28,7 +29,12 @@ class ModelsRepository internal constructor(
         api.goModels(group, background = true, allowProvision = allowProvision).goModels()
 
     internal fun conversationModels(models: List<LlmModel>): List<LlmModel> =
-        models.filterNot { groupModelKind(it.id) == GroupModelKind.ImageOnly }
+        models.filterNot { it.outputKind() == GroupModelKind.ImageOnly }
+
+    internal fun cachedGroupModels(group: String): List<LlmModel> = api.cachedGroupModels(group)
+
+    internal fun drawingModels(models: List<LlmModel>): List<String> =
+        models.filter { it.outputKind() != GroupModelKind.Conversation }.map { it.id }.distinct()
 
     fun imageModels(ids: List<String>): List<String> =
         ids.distinct().filter { groupModelKind(it) != GroupModelKind.Conversation }

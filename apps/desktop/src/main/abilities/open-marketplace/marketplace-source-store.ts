@@ -14,6 +14,7 @@ import {
 	EXPERT_PRESET_MARKETPLACE_REF,
 	EXPERT_PRESET_MARKETPLACE_REPOSITORY,
 	EXPERT_PRESET_MARKETPLACE_SOURCE_ID,
+	LEGACY_MARKETPLACE_SOURCE_ID,
 	OFFICIAL_MARKETPLACE_NAME,
 	OFFICIAL_MARKETPLACE_REF,
 	OFFICIAL_MARKETPLACE_REPOSITORY,
@@ -26,6 +27,7 @@ const REF_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/;
 interface MarketplaceSourceFile {
 	version: typeof SOURCE_FILE_VERSION;
 	sources: MarketplaceSource[];
+	legacyOfficialRepository?: string;
 }
 
 export interface MarketplaceSourceStoreOptions {
@@ -140,7 +142,10 @@ function createDefaultSources(now: Date): MarketplaceSource[] {
 	const timestamp = now.toISOString();
 	const officialSource: MarketplaceSource = {
 		id: DEFAULT_MARKETPLACE_SOURCE_ID,
-		name: configuredRepository ? repositoryName(normalizedRepository) : OFFICIAL_MARKETPLACE_NAME,
+		name:
+			normalizedRepository.toLowerCase() === OFFICIAL_MARKETPLACE_REPOSITORY.toLowerCase()
+				? OFFICIAL_MARKETPLACE_NAME
+				: repositoryName(normalizedRepository),
 		type: "github",
 		repository: normalizedRepository,
 		archiveUrl:
@@ -174,6 +179,7 @@ export class MarketplaceSourceStore {
 	private readonly filePath: string;
 	private readonly now: () => Date;
 	private readonly defaultSources: MarketplaceSource[];
+	private legacyOfficialRepository?: string;
 
 	constructor(options: MarketplaceSourceStoreOptions = {}) {
 		this.filePath = options.filePath ?? join(getAgent567HomePath(), "open-marketplaces", "sources.json");
@@ -183,13 +189,45 @@ export class MarketplaceSourceStore {
 
 	list(): MarketplaceSource[] {
 		const file = this.readFile();
-		const result = reconcileMarketplaceSources(
-			file?.sources ?? this.defaultSources.map((source) => ({ ...source })),
-			this.defaultSources,
-			this.now,
+		const sources = file?.sources ?? this.defaultSources.map((source) => ({ ...source }));
+		const configured = this.defaultSources.find(
+			(source) => source.builtin && source.id === DEFAULT_MARKETPLACE_SOURCE_ID,
 		);
-		if (!file || result.changed) this.writeFile(result.sources);
+		const previous = sources.find((source) => source.id === LEGACY_MARKETPLACE_SOURCE_ID);
+		const current = sources.find((source) => source.id === DEFAULT_MARKETPLACE_SOURCE_ID);
+		this.legacyOfficialRepository = file?.legacyOfficialRepository;
+		let migrated = false;
+		if (
+			configured &&
+			previous?.builtin &&
+			!current &&
+			previous.repository.toLowerCase() === configured.repository.toLowerCase() &&
+			!sources.some(
+				(item) => item !== previous && item.repository.toLowerCase() === configured.repository.toLowerCase(),
+			)
+		) {
+			// 只有同仓库的内置源可继承原凭据和运行目录，不能按名字或旧 ID 猜测归属。
+			previous.id = DEFAULT_MARKETPLACE_SOURCE_ID;
+			this.legacyOfficialRepository = previous.repository.toLowerCase();
+			migrated = true;
+		}
+		const result = reconcileMarketplaceSources(sources, this.defaultSources, this.now);
+		if (!file || migrated || result.changed) this.writeFile(result.sources);
 		return result.sources;
+	}
+
+	/** Vault owner and MCP directory hashes are stable across a verified source rename. */
+	storageId(source: MarketplaceSource): string {
+		return source.builtin &&
+			source.id === DEFAULT_MARKETPLACE_SOURCE_ID &&
+			this.legacyOfficialRepository === source.repository.toLowerCase()
+			? LEGACY_MARKETPLACE_SOURCE_ID
+			: source.id;
+	}
+
+	resolve(id: string): MarketplaceSource | undefined {
+		const sources = this.list();
+		return sources.find((source) => source.id === id) ?? sources.find((source) => this.storageId(source) === id);
 	}
 
 	add(input: AddMarketplaceSourceInput): MarketplaceSource {
@@ -258,20 +296,45 @@ export class MarketplaceSourceStore {
 
 	private readFile(): MarketplaceSourceFile | null {
 		if (!existsSync(this.filePath)) return null;
-		try {
-			const raw: unknown = JSON.parse(readFileSync(this.filePath, "utf-8"));
-			if (raw == null || typeof raw !== "object" || Array.isArray(raw)) return null;
-			const file = raw as Record<string, unknown>;
-			if (file.version !== SOURCE_FILE_VERSION || !Array.isArray(file.sources)) return null;
-			const sources = file.sources.map(parseSource).filter((source): source is MarketplaceSource => source !== null);
-			return { version: SOURCE_FILE_VERSION, sources };
-		} catch {
-			return null;
+		const raw: unknown = JSON.parse(readFileSync(this.filePath, "utf-8"));
+		if (
+			!raw ||
+			typeof raw !== "object" ||
+			!("version" in raw) ||
+			raw.version !== SOURCE_FILE_VERSION ||
+			!("sources" in raw) ||
+			!Array.isArray(raw.sources)
+		) {
+			throw new Error("Invalid marketplace sources file");
 		}
+		const ids = new Set<string>();
+		const sources = raw.sources.map((item: unknown) => {
+			const source = parseSource(item);
+			if (!source || ids.has(source.id)) throw new Error("Invalid or duplicate marketplace source");
+			ids.add(source.id);
+			return source;
+		});
+		const legacyOfficialRepository =
+			"legacyOfficialRepository" in raw &&
+			typeof raw.legacyOfficialRepository === "string" &&
+			!ids.has(LEGACY_MARKETPLACE_SOURCE_ID) &&
+			sources.some(
+				(source) =>
+					source.builtin &&
+					source.id === DEFAULT_MARKETPLACE_SOURCE_ID &&
+					source.repository.toLowerCase() === raw.legacyOfficialRepository,
+			)
+				? raw.legacyOfficialRepository
+				: undefined;
+		return { version: SOURCE_FILE_VERSION, sources, legacyOfficialRepository };
 	}
 
 	private writeFile(sources: MarketplaceSource[]): void {
 		mkdirSync(dirname(this.filePath), { recursive: true });
-		atomicWriteJSON(this.filePath, { version: SOURCE_FILE_VERSION, sources });
+		atomicWriteJSON(this.filePath, {
+			version: SOURCE_FILE_VERSION,
+			sources,
+			legacyOfficialRepository: this.legacyOfficialRepository,
+		});
 	}
 }

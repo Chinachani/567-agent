@@ -154,7 +154,7 @@ describe("CommandMenuView", () => {
 				items: [
 					item({
 						id: "a1",
-						title: "vetta-testing",
+						title: "agent567-testing",
 						subtitle: "为 OpenVetta 的功能变更、Bug 修复、重构、公共合同和 UI 交互设计、编写或审查测试",
 					}),
 				],
@@ -163,6 +163,7 @@ describe("CommandMenuView", () => {
 		const { container } = render(<CommandMenuView {...props({ groups })} />);
 
 		const [title, subtitle] = Array.from(container.querySelectorAll("[role='option'] > span > span"));
+		expect(screen.getByRole("option").getAttribute("title")).toBe("agent567-testing");
 		// 标题不收缩、只受上限约束；副标题吃掉剩余宽度并自己截断。
 		expect(title.className).toContain("shrink-0");
 		expect(title.className).toContain("max-w-[60%]");
@@ -176,9 +177,12 @@ describe("CommandMenuView", () => {
 		const groups = [group({ items: [item({ id: "p1", title: "alpha" })] })];
 		render(<CommandMenuView {...props({ groups, onActivateItem, onHoverItem })} />);
 
+		const input = screen.getByRole("combobox");
+		input.focus();
 		await userEvent.click(screen.getByRole("option", { name: /alpha/ }));
 		expect(onActivateItem).toHaveBeenCalledWith("p1");
 		expect(onHoverItem).toHaveBeenCalledWith("p1");
+		expect(document.activeElement).toBe(input);
 	});
 
 	it("closes when the backdrop is pressed but not when the panel itself is", async () => {

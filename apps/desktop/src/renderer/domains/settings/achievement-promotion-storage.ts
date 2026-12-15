@@ -1,6 +1,7 @@
+import { readPreference, writePreference } from "@shared/lib/local-preferences";
 import type { Achievement, AchievementId } from "./achievements";
 
-const STORAGE_KEY = "vetta-achievement-highest-seen";
+const STORAGE_KEY = "agent567-achievement-highest-seen";
 
 function findAchievementIndex(achievements: readonly Achievement[], id: string | null): number {
 	if (!id) return -1;
@@ -13,12 +14,13 @@ export function detectAchievementPromotion(
 	currentIndex: number,
 ): AchievementId | null {
 	const setStorageKey = `${STORAGE_KEY}:${setId}`;
-	const storedId = localStorage.getItem(setStorageKey);
+	const storedId = readPreference(setStorageKey);
+	if (storedId === undefined) return null;
 	const storedIndex = findAchievementIndex(achievements, storedId);
 	const currentAchievement = achievements[currentIndex];
 	if (!currentAchievement) return null;
 
-	localStorage.setItem(setStorageKey, currentAchievement.id);
+	writePreference(setStorageKey, currentAchievement.id);
 	if (storedId === null || currentIndex <= storedIndex) return null;
 	return currentAchievement.id;
 }

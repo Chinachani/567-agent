@@ -34,11 +34,20 @@ export interface ModelCallLimitSettingsModel {
 	};
 }
 
-export function ModelCallLimitSettingsView({ model }: { model: ModelCallLimitSettingsModel }): JSX.Element {
+export function ModelCallLimitSettingsView({
+	model,
+	sectionId = "agent-model-call-limit",
+	presets = [50, 100, 200, 500],
+}: {
+	model: ModelCallLimitSettingsModel;
+	sectionId?: string;
+	presets?: readonly number[];
+}): JSX.Element {
 	const { labels, actions } = model;
 	const busy = model.loading || model.saving;
+	const invalidId = `${sectionId}-invalid`;
 	return (
-		<section aria-labelledby="agent-model-call-limit">
+		<section aria-labelledby={sectionId}>
 			<form
 				onSubmit={(event) => {
 					event.preventDefault();
@@ -46,7 +55,7 @@ export function ModelCallLimitSettingsView({ model }: { model: ModelCallLimitSet
 				}}
 				aria-busy={busy}
 			>
-				<SettingSection section={{ id: "agent-model-call-limit" }} title={labels.title}>
+				<SettingSection section={{ id: sectionId }} title={labels.title}>
 					<SettingRow title={labels.limit} description={labels.description}>
 						<Switch
 							aria-label={labels.limit}
@@ -56,18 +65,18 @@ export function ModelCallLimitSettingsView({ model }: { model: ModelCallLimitSet
 						/>
 					</SettingRow>
 					<SettingRow title={labels.maxCalls} description={labels.timing} border={false}>
-						<div className="flex items-center gap-2">
+						<div className="flex flex-wrap items-center gap-2">
 							<InputField
 								aria-label={labels.maxCalls}
 								aria-invalid={model.invalid}
-								aria-describedby={model.invalid ? "model-call-limit-invalid" : undefined}
+								aria-describedby={model.invalid ? invalidId : undefined}
 								inputMode="numeric"
 								value={model.limit}
 								onChange={actions.setLimit}
 								disabled={busy || !model.enabled}
 								className="w-28 tabular-nums aria-invalid:border-destructive aria-invalid:focus-visible:border-destructive"
 							/>
-							{[50, 100, 200, 500].map((value) => (
+							{presets.map((value) => (
 								<Button
 									type="button"
 									key={value}
@@ -84,7 +93,7 @@ export function ModelCallLimitSettingsView({ model }: { model: ModelCallLimitSet
 					<div className="space-y-2 px-4 pb-4 text-[12px] text-muted-foreground">
 						{!model.enabled && <p>{labels.unlimited}</p>}
 						{model.invalid && (
-							<p id="model-call-limit-invalid" role="alert" className="text-destructive">
+							<p id={invalidId} role="alert" className="text-destructive">
 								{labels.invalid}
 							</p>
 						)}

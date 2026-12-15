@@ -1,6 +1,7 @@
 package org.agent567.android.domain.remote
 
 import kotlinx.serialization.Serializable
+import org.agent567.android.domain.device.DesktopDevice
 
 @Serializable
 enum class PairingRoute { Lan, Relay }
@@ -28,6 +29,9 @@ internal class PairedDesktopCredentials(
     val resumeSecret: String,
     val mobileDeviceId: String,
     val bootstrapRoutes: Set<PairingRoute> = emptySet(),
+    val deviceId: String? = null,
+    val deviceName: String? = null,
+    val osLabel: String? = null,
 ) {
     fun targets(): List<PairedDesktopTarget> = buildList {
         fun addRoute(route: PairingRoute, endpoint: PairingInvite) {
@@ -45,12 +49,12 @@ internal class PairedDesktopCredentials(
         }
     }
 
-    fun authenticated(route: PairingRoute): PairedDesktopCredentials {
+    fun authenticated(route: PairingRoute, device: DesktopDevice? = null): PairedDesktopCredentials {
         val remainingRoutes = bootstrapRoutes - route
-        if (remainingRoutes == bootstrapRoutes) return this
         return PairedDesktopCredentials(
             invite.copy(bootstrapSecret = invite.bootstrapSecret.takeIf { remainingRoutes.isNotEmpty() }),
             resumeSecret, mobileDeviceId, remainingRoutes,
+            device?.id ?: deviceId, device?.name ?: deviceName, device?.osLabel ?: osLabel,
         )
     }
 
@@ -61,7 +65,7 @@ internal class PairedDesktopCredentials(
             relayBaseUrl = scanned.relayBaseUrl,
             lanBaseUrl = scanned.lanBaseUrl,
         )
-        return PairedDesktopCredentials(updated, resumeSecret, mobileDeviceId, bootstrapRoutes)
+        return PairedDesktopCredentials(updated, resumeSecret, mobileDeviceId, bootstrapRoutes, deviceId, deviceName, osLabel)
     }
 
     companion object {

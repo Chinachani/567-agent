@@ -5,6 +5,8 @@ export const APP_NAME = "567-agent";
 // Project-local resources always use the branded directory. AGENT567_CONFIG_DIR only changes the home root.
 export const CONFIG_DIR_NAME = ".567agent";
 export const LEGACY_CONFIG_DIR_NAME = ".vetta";
+// Discovery, refresh and write protection must cover the same project skills, in priority order.
+export const PROJECT_SKILL_CONFIG_DIRS = [CONFIG_DIR_NAME, LEGACY_CONFIG_DIR_NAME] as const;
 
 export const ENV_AGENT_DIR = "AGENT567_CODING_AGENT_DIR";
 export const ENV_PACKAGE_DIR = "AGENT567_PACKAGE_DIR";

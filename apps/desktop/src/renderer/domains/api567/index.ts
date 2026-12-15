@@ -1,3 +1,4 @@
+export { AccountCenterDialog } from "./components/AccountCenter";
 export { Api567AccountDialog } from "./components/Api567AccountDialog";
 export { Api567AuthGate } from "./components/Api567AuthGate";
 export { Api567LoginPage } from "./components/Api567LoginPage";

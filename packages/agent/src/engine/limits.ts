@@ -2,7 +2,8 @@ import type { AgentRunLimits } from "./types.js";
 
 export function validateAgentRunLimits(limits: AgentRunLimits): void {
 	if (limits.maxModelCalls !== null) positiveInteger(limits.maxModelCalls, "maxModelCalls");
-	positiveInteger(limits.maxToolCalls, "maxToolCalls");
+	if (limits.maxToolCalls !== null) positiveInteger(limits.maxToolCalls, "maxToolCalls");
+	if (limits.maxToolRounds !== undefined) positiveInteger(limits.maxToolRounds, "maxToolRounds");
 	nonNegativeInteger(limits.maxRecoveryAttempts, "maxRecoveryAttempts");
 	positiveInteger(limits.checkpointTimeoutMs, "checkpointTimeoutMs");
 	if (limits.deadlineMs !== undefined) positiveInteger(limits.deadlineMs, "deadlineMs");

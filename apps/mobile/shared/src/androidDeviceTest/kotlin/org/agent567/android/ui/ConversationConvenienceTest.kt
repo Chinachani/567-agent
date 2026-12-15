@@ -11,7 +11,6 @@ import org.agent567.android.domain.device.*
 import org.agent567.android.domain.session.LocalMessage
 import org.agent567.android.domain.session.MessageStatus
 import org.agent567.android.ui.chat.MessageBubble
-import org.agent567.android.ui.home.HomeScreen
 import org.agent567.android.ui.i18n.Str
 import org.agent567.android.ui.theme.Agent567Theme
 import org.junit.Rule
@@ -36,17 +35,17 @@ class ConversationConvenienceTest {
         rule.onNodeWithText("Earlier prompt").assertIsDisplayed()
     }
 
-    @Test fun homeShowsCurrentDesktopConversationAndRemovesHandoffOnDisconnect() {
+    @Test fun deviceListShowsCurrentDesktopConversationAndRemovesHandoffOnDisconnect() {
         var device by mutableStateOf(DesktopDevice("pc-2", "Work PC", "Linux", "paired", DeviceStatus.Online, activeConversation = DesktopActiveConversation("remote-7", "Current desktop work", "running")))
         var target: Pair<String, String>? = null
         rule.setContent { Agent567Theme(ThemeMode.Dark) {
-            HomeScreen(device, emptyList(), {}, {}, {}, {}, {}, {}, {}, onContinueDesktopSession = { pc, session -> target = pc to session })
+            org.agent567.android.ui.connect.DiscoverConnectScreen(listOf(device), 0, {}, {}, {}, {}, onContinueDesktopSession = { pc, session -> target = pc to session })
         } }
-        rule.onNodeWithText("Current desktop work").performClick()
+        rule.onNodeWithText("Current desktop work", substring = true).performClick()
         assertEquals("pc-2" to "remote-7", target)
         rule.runOnIdle { device = device.copy(activeConversation = device.activeConversation?.copy(status = "waiting")) }
-        rule.onNodeWithText(Str.desktopWaiting).assertIsDisplayed()
+        rule.onNodeWithText(Str.desktopWaiting, substring = true).assertIsDisplayed()
         rule.runOnIdle { device = device.copy(status = DeviceStatus.Offline) }
-        rule.onNodeWithText("Current desktop work").assertDoesNotExist()
+        rule.onNodeWithText("Current desktop work", substring = true).assertDoesNotExist()
     }
 }

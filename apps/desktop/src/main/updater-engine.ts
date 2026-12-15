@@ -97,7 +97,7 @@ export function normalizeReleaseNotes(releaseNotes: UpdateInfo["releaseNotes"]):
 		.filter((note): note is string => typeof note === "string" && note.length > 0)
 		.map(releaseNotesHtmlToMarkdown);
 	if (notes.length === 0) return undefined;
-	// 单个版本：对话框已有版本标题，去掉正文开头的「# Vetta x.y.z」。
+	// 单个版本：对话框已有版本标题，去掉正文开头的「# 567 Agent x.y.z」。
 	// 跨多个版本时各段的标题是区分版本的唯一线索，原样保留。
 	if (notes.length === 1) return stripReleaseNoteHeader(notes[0] ?? "") || undefined;
 	return notes.join("\n\n");

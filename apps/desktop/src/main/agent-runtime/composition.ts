@@ -47,13 +47,8 @@ import {
 	setDesktopSshConnectionResolver,
 } from "@567agent/runtime-desktop";
 import { FileConversationRuntimeSessionFileHistoryReader } from "@567agent/runtime-node/conversation";
-import {
-	createLoopbackSessionAffinityStream,
-	createNodeKnowledgeRuntime,
-	NodeTextFileStorage,
-} from "@567agent/runtime-node/host";
+import { createNodeKnowledgeRuntime, NodeTextFileStorage } from "@567agent/runtime-node/host";
 import { isSshProjectUri } from "@567agent/ssh-transport";
-import { createApi567InferenceStream } from "../567api/inference.js";
 import { getModePrompt } from "../agent-modes/index.js";
 import { createDesktopAgentObservability } from "../agent-observability/composition.js";
 import {
@@ -85,6 +80,7 @@ import { getOrCreateSharedModelRuntime, readDesktopMcpDebug } from "./host-servi
 import { DesktopMcpResourceManager } from "./mcp-resource-manager.js";
 import type { DesktopMcpResourceScope } from "./mcp-resource-scope.js";
 import { createDesktopMcpSupervisor } from "./mcp-supervisor.js";
+import { createDesktopModelStream } from "./model-stream.js";
 import { getDesktopProviderObservationRuntime } from "./provider-observation.js";
 import { createDesktopPromptRuntimeSources } from "./resource-runtime.js";
 import { createRuntimeLifecycleLogPort } from "./runtime-lifecycle-log-port.js";
@@ -134,9 +130,7 @@ export function createDesktopRuntimeComposition(): DesktopRuntimeComposition {
 	const mcpAppHost = getDesktopMcpAppRegistry();
 	const providerObservationRuntime = getDesktopProviderObservationRuntime();
 	const runtimeConfiguration = getDesktopRuntimeConfigurationService();
-	const modelStream = createLoopbackSessionAffinityStream(
-		createApi567InferenceStream(providerObservationRuntime?.streamFn),
-	);
+	const modelStream = createDesktopModelStream(log, providerObservationRuntime?.streamFn);
 	const getDefaultExecutionMode = async () => (await readDesktopConfig()).defaultExecutionMode;
 	const sandboxHostPath = resolveWindowsSandboxHostBinary()?.path;
 	const linuxBubblewrapPath = getAvailableLinuxBubblewrapPath();
@@ -210,10 +204,7 @@ export function createDesktopRuntimeComposition(): DesktopRuntimeComposition {
 				agentRuntime: { runtime: agentRuntime },
 				modelRegistry: modelRuntime,
 				resolveCompactionSettings: () => runtimeConfiguration.readCompactionSettings(),
-				resolveTurnLimits: () => {
-					const limit = runtimeConfiguration.readModelCallLimit();
-					return { maxModelCalls: limit.enabled ? limit.maxCalls : null };
-				},
+				resolveTurnLimits: (scope) => runtimeConfiguration.readTurnLimits(scope),
 				createPromptRuntimeSources: createDesktopPromptRuntimeSources,
 				createPluginRuntime: () => getDesktopCodingAgentPluginRuntimeSource(),
 				// 工作模式注册表归 desktop 所有（ADR-0071 修订）：coding-agent 只保留 core.mode

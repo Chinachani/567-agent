@@ -2,6 +2,7 @@ package org.agent567.android.domain.conversation
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -11,6 +12,8 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.booleanOrNull
@@ -35,10 +38,82 @@ import org.agent567.android.domain.remote.protocol.RemoteResponse
 import kotlin.test.Test
 import kotlin.test.assertTrue
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RelayRemoteConversationGatewayTest {
+    @Test
+    fun modelCatalogHonorsDesktopUnavailableAndLegacyMissingModelChecks() = runTest {
+        val transport = FakeGatewayTransport()
+        val gateway = RelayRemoteConversationGateway(scope = backgroundScope, transportFactory = { transport })
+        assertTrue(gateway.connect("fake-relay"))
+        suspend fun read(current: String?, unavailable: Boolean? = null): RemoteSessionModelCatalog {
+            transport.modelCatalog = buildJsonObject {
+                current?.let { put("currentModelId", it) }
+                unavailable?.let { put("currentModelUnavailable", it) }
+                put("models", buildJsonArray { add(buildJsonObject { put("id", "desktop/chat") }) })
+                put("lastUserMessageId", "message")
+            }
+            return assertNotNull(gateway.readDesktopSessionModels("local", "chat"))
+        }
+
+        assertFalse(read(null).currentModelUnavailable)
+        val available = read("desktop/chat")
+        assertEquals("desktop/chat", available.currentModelId)
+        assertFalse(available.currentModelUnavailable)
+        for (flag in listOf(null, false)) {
+            val missing = read("desktop/removed", flag)
+            assertNull(missing.currentModelId)
+            assertTrue(missing.currentModelUnavailable)
+        }
+        assertTrue(read("desktop/chat", true).currentModelUnavailable)
+        val unavailable = read(null, true)
+        assertTrue(unavailable.currentModelUnavailable)
+        assertEquals(listOf("desktop/chat"), unavailable.models.map { it.id })
+        assertFailsWith<RemoteConversationException> {
+            gateway.stream("local", "desktop-1", "chat", listOf(ChatMessage(ChatRole.User, "retry")), retryPreviousTurn = true)
+                .collect {}
+        }
+        assertEquals(0, transport.promptCount)
+        gateway.disconnect("desktop-1")
+    }
+
+    @Test
+    fun nestedQuestionsOnlyAcceptKnownInteractionTypesAtBothLevels() {
+        val request = buildJsonObject {
+            put("requestId", "request")
+            put("questions", buildJsonArray {
+                add(buildJsonObject {
+                    put("question", "Continue?")
+                    put("options", buildJsonArray {
+                        add(buildJsonObject { put("label", "deny") })
+                        add(buildJsonObject { put("label", "allow_once") })
+                    })
+                })
+            })
+        }
+        fun nested(inner: JsonObject, outerType: String? = null) = buildJsonObject {
+            put("kind", "question")
+            outerType?.let { put("interactionType", it) }
+            put("request", inner)
+        }
+        val sandbox = JsonObject(request + ("interactionType" to JsonPrimitive("sandbox")))
+        assertFalse(assertNotNull(decodeDesktopQuestion(nested(request))).isSandboxApproval)
+        assertTrue(assertNotNull(decodeDesktopQuestion(nested(sandbox))).isSandboxApproval)
+        assertTrue(assertNotNull(decodeDesktopQuestion(nested(request, "sandbox"))).isSandboxApproval)
+        assertNull(decodeDesktopQuestion(nested(request, "unknown")))
+        assertNull(decodeDesktopQuestion(nested(sandbox, "unknown")))
+        for (unknown in listOf(JsonPrimitive("unknown"), JsonPrimitive(""), JsonPrimitive(false), JsonNull, buildJsonObject {})) {
+            val invalid = JsonObject(request + ("interactionType" to unknown))
+            assertNull(decodeDesktopQuestion(invalid))
+            assertNull(decodeDesktopQuestion(nested(invalid)))
+            assertNull(decodeDesktopQuestion(nested(invalid, "sandbox")))
+        }
+    }
+
     @Test fun deviceStatusFramesUpdateCurrentConversationAndDisconnectClearsIt() = runTest {
         val transport = FakeGatewayTransport()
         val gateway = RelayRemoteConversationGateway(scope = backgroundScope, transportFactory = { transport }, now = { 1_000L })
@@ -119,6 +194,33 @@ class RelayRemoteConversationGatewayTest {
         assertEquals(listOf(lan.resume, cloud.resume), targets.takeLast(2))
         assertEquals(1, targets.count { it == cloud.bootstrap })
         assertEquals(DeviceStatus.Online, gateway.devices.value.single().status)
+    }
+
+    @Test
+    fun eventGapWaitsForReplayThenReopensOnlyIfTheGapPersists() = runTest {
+        val transports = mutableListOf<FakeGatewayTransport>()
+        val gateway = RelayRemoteConversationGateway(
+            scope = backgroundScope,
+            transportFactory = { FakeGatewayTransport().also(transports::add) },
+        )
+        gateway.connect("fake-relay")
+        val transport = transports.single()
+        fun status(sequence: Long) = RemoteEvent("status-$sequence", sequence, RemoteEventName.DeviceStatus, payload = buildJsonObject {})
+        transport.push(status(2))
+        runCurrent()
+        assertEquals(DeviceStatus.Connecting, gateway.devices.value.single().status)
+        transport.push(status(1))
+        transport.push(status(2))
+        advanceTimeBy(10_000)
+        runCurrent()
+        assertEquals(1, transports.size)
+        assertEquals(DeviceStatus.Online, gateway.devices.value.single().status)
+        transport.push(status(4))
+        advanceTimeBy(10_000)
+        runCurrent()
+        assertEquals(2, transports.size)
+        assertEquals(DeviceStatus.Online, gateway.devices.value.single().status)
+        gateway.disconnect("desktop-1")
     }
 
     @Test
@@ -315,6 +417,113 @@ class RelayRemoteConversationGatewayTest {
         }
 
     @Test
+    fun delayedHistoryCannotReplaceLiveApprovalAfterObserverReattaches() = runTest {
+        val release = CompletableDeferred<Unit>()
+        val transport = FakeGatewayTransport(historyPage = {
+            release.await()
+            historyWithApproval("old")
+        })
+        val gateway = RelayRemoteConversationGateway(scope = backgroundScope, transportFactory = { transport })
+        gateway.connect("fake-relay")
+        val history = async { gateway.readDesktopSessionHistory("local", "remote") }
+        runCurrent()
+        assertEquals(1, transport.historyRequestCount)
+        transport.push(resolvedInput(1, "old"))
+        runCurrent()
+
+        val updates = mutableListOf<DesktopQuestionUpdate>()
+        backgroundScope.launch { gateway.observeDesktopQuestions("local", "remote").collect { updates += it } }
+        runCurrent()
+        transport.push(RemoteEvent("input-2", 2, RemoteEventName.SessionInput, "remote", approval("new")))
+        runCurrent()
+        assertTrue(assertNotNull(updates.single().pending).isSandboxApproval)
+        release.complete(Unit)
+        assertEquals("history-old", history.await()?.single()?.id)
+        runCurrent()
+        assertEquals(listOf("new"), updates.map { it.pending?.requestId })
+        gateway.disconnect("desktop-1")
+    }
+
+    @Test
+    fun unrelatedResolutionCannotLetAnOldPageOverrideLiveInput() = runTest {
+        val page = CompletableDeferred<JsonObject>()
+        val transport = FakeGatewayTransport(historyPage = { page.await() })
+        val gateway = RelayRemoteConversationGateway(scope = backgroundScope, transportFactory = { transport })
+        gateway.connect("fake-relay")
+        val updates = mutableListOf<DesktopQuestionUpdate>()
+        backgroundScope.launch { gateway.observeDesktopQuestions("local", "remote").collect { updates += it } }
+        val history = async { gateway.readDesktopSessionHistory("local", "remote") }
+        runCurrent()
+        assertEquals(1, transport.historyRequestCount)
+        transport.push(RemoteEvent("input-1", 1, RemoteEventName.SessionInput, "remote", approval("live")))
+        transport.push(resolvedInput(2, "unrelated"))
+        runCurrent()
+        page.complete(historyWithApproval("old"))
+        history.await()
+        runCurrent()
+        assertEquals(listOf("live", "unrelated"), updates.map { it.pending?.requestId ?: it.resolvedRequestId })
+        gateway.disconnect("desktop-1")
+    }
+
+    @Test
+    fun resolutionDuringHistoryReadRejectsOnlyTheResolvedApproval() = runTest {
+        val pages = Channel<JsonObject>(Channel.UNLIMITED)
+        val transport = FakeGatewayTransport(historyPage = { pages.receive() })
+        val gateway = RelayRemoteConversationGateway(scope = backgroundScope, transportFactory = { transport })
+        gateway.connect("fake-relay")
+        val updates = mutableListOf<DesktopQuestionUpdate>()
+        backgroundScope.launch { gateway.observeDesktopQuestions("local", "remote").collect { updates += it } }
+        suspend fun readAcrossResolution(sequence: Long, resolved: String, pending: String) {
+            val history = async { gateway.readDesktopSessionHistory("local", "remote") }
+            runCurrent()
+            transport.push(resolvedInput(sequence, resolved))
+            runCurrent()
+            pages.send(historyWithApproval(pending))
+            history.await()
+            runCurrent()
+        }
+        readAcrossResolution(1, "old", "old")
+        assertEquals(listOf(DesktopQuestionUpdate(resolvedRequestId = "old")), updates)
+        readAcrossResolution(2, "other", "fresh")
+        assertEquals("fresh", updates.last().pending?.requestId)
+        gateway.disconnect("desktop-1")
+    }
+
+    @Test
+    fun lateHistoryDoesNotUndoANewerReadAndOtherSessionsDoNotInvalidateIt() = runTest {
+        val first = CompletableDeferred<Unit>()
+        val second = CompletableDeferred<Unit>()
+        var count = 0
+        val transport = FakeGatewayTransport(historyPage = {
+            if (++count == 1) {
+                first.await()
+                historyWithApproval("old")
+            } else {
+                second.await()
+                historyWithApproval("fresh")
+            }
+        })
+        val gateway = RelayRemoteConversationGateway(scope = backgroundScope, transportFactory = { transport })
+        gateway.connect("fake-relay")
+        val updates = mutableListOf<DesktopQuestionUpdate>()
+        backgroundScope.launch { gateway.observeDesktopQuestions("local", "remote").collect { updates += it } }
+        val older = async { gateway.readDesktopSessionHistory("local", "remote") }
+        runCurrent()
+        val newer = async { gateway.readDesktopSessionHistory("local", "remote") }
+        runCurrent()
+        assertEquals(2, transport.historyRequestCount)
+        transport.push(RemoteEvent("input-1", 1, RemoteEventName.SessionInput, "another", approval("unrelated")))
+        runCurrent()
+        second.complete(Unit)
+        newer.await()
+        first.complete(Unit)
+        older.await()
+        runCurrent()
+        assertEquals(listOf("fresh"), updates.map { it.pending?.requestId })
+        gateway.disconnect("desktop-1")
+    }
+
+    @Test
     fun followsByteBoundedPagesAndLabelsOversizedMessages() = runTest {
         val offsets = mutableListOf<Int>()
         val transport = FakeGatewayTransport(historyPage = { request ->
@@ -394,6 +603,34 @@ class RelayRemoteConversationGatewayTest {
         }
 }
 
+private fun approval(id: String) = buildJsonObject {
+    put("kind", "question")
+    put("requestId", id)
+    put("interactionType", "sandbox")
+    put("questions", buildJsonArray {
+        add(buildJsonObject {
+            put("question", "继续吗？")
+            put("options", buildJsonArray {
+                add(buildJsonObject { put("label", "deny") })
+                add(buildJsonObject { put("label", "allow_once") })
+            })
+        })
+    })
+}
+
+private fun historyWithApproval(id: String) = buildJsonObject {
+    put("pendingQuestion", approval(id))
+    put("messages", buildJsonArray {
+        add(buildJsonObject { put("id", "history-$id"); put("role", "assistant"); put("text", "历史消息") })
+    })
+}
+
+private fun resolvedInput(sequence: Long, id: String) =
+    RemoteEvent("input-$sequence", sequence, RemoteEventName.SessionInput, "remote", buildJsonObject {
+        put("kind", "resolved")
+        put("requestId", id)
+    })
+
 private class FakeGatewayTransport(
     private val connectError: Throwable? = null,
     private val connectGate: CompletableDeferred<Unit>? = null,
@@ -404,9 +641,12 @@ private class FakeGatewayTransport(
     private val conditionalDeleteResult: Boolean = true,
     private val supportedMethods: List<String> = listOf("session.delete.empty"),
     private val firstHistoryTimeouts: Int = 0,
-    private val historyPage: ((RemoteRequest) -> JsonObject)? = null,
+    private val historyPage: (suspend (RemoteRequest) -> JsonObject)? = null,
 ) : RemoteTransport {
     private val channel = Channel<RemoteFrame>(Channel.UNLIMITED)
+    var modelCatalog: JsonObject? = null
+    var promptCount = 0
+        private set
     var historyRequestCount: Int = 0
         private set
     var emptyDeleteRequestCount: Int = 0
@@ -428,6 +668,11 @@ private class FakeGatewayTransport(
                 if (acceptHello) channel.send(RemoteHelloAck(connectionId = frame.connectionId, peerDeviceId = "desktop-1"))
             }
             is RemoteRequest -> {
+                if (frame.method == org.agent567.android.domain.remote.protocol.RemoteRequestMethod.SessionModels) {
+                    channel.send(RemoteResponse(frame.requestId, success = true, payload = modelCatalog))
+                    return
+                }
+                if (frame.method == org.agent567.android.domain.remote.protocol.RemoteRequestMethod.SessionPrompt) promptCount++
                 if (frame.method == org.agent567.android.domain.remote.protocol.RemoteRequestMethod.SessionList) {
                     channel.send(
                         RemoteResponse(

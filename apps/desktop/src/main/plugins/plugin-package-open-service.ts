@@ -1,14 +1,14 @@
 import { extname } from "node:path";
 import type { InstalledPlugin, PluginManifest } from "../../preload/api-types/plugins.js";
-import { LEGACY_PLUGIN_PACKAGE_EXTENSION, VETTA_PLUGIN_PACKAGE_EXTENSION } from "./plugin-package.js";
+import { LEGACY_PLUGIN_PACKAGE_EXTENSION, PLUGIN_PACKAGE_EXTENSION } from "./plugin-archive-format.js";
 
-export function isVettaPluginPackagePath(filePath: string): boolean {
+export function isPluginPackagePath(filePath: string): boolean {
 	const extension = extname(filePath).toLowerCase();
-	return extension === VETTA_PLUGIN_PACKAGE_EXTENSION || extension === LEGACY_PLUGIN_PACKAGE_EXTENSION;
+	return extension === PLUGIN_PACKAGE_EXTENSION || extension === LEGACY_PLUGIN_PACKAGE_EXTENSION;
 }
 
-export function findVettaPluginPackagePath(argv: readonly string[]): string | undefined {
-	return argv.find(isVettaPluginPackagePath);
+export function findPluginPackagePath(argv: readonly string[]): string | undefined {
+	return argv.find(isPluginPackagePath);
 }
 
 export interface PluginPackageOpenDependencies {
@@ -29,14 +29,14 @@ export class PluginPackageOpenService {
 	constructor(private readonly dependencies: PluginPackageOpenDependencies) {}
 
 	enqueue(filePath: string): boolean {
-		if (!isVettaPluginPackagePath(filePath)) return false;
+		if (!isPluginPackagePath(filePath)) return false;
 		this.pending.push(filePath);
 		this.flush();
 		return true;
 	}
 
 	enqueueFromArgv(argv: readonly string[]): boolean {
-		const filePath = findVettaPluginPackagePath(argv);
+		const filePath = findPluginPackagePath(argv);
 		return filePath ? this.enqueue(filePath) : false;
 	}
 

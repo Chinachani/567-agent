@@ -99,8 +99,8 @@ export interface DesktopProjectApi {
 	readMeta(projectDir: string): Promise<Record<string, unknown> | null>;
 	/** Active and archived projects plus the configured workspace root. */
 	list(): Promise<ProjectListSnapshot>;
-	/** Create the directory and register it. `path` defaults to `<workspace>/<name>`. */
-	create(input: { name: string; path?: string }): Promise<ProjectEntrySnapshot>;
+	/** `path` defaults to `<workspace>/<name>`. Use `reject` when the user expects a new, empty folder. */
+	create(input: { name: string; path?: string; ifExists?: "reuse" | "reject" }): Promise<ProjectEntrySnapshot>;
 	/** Register an existing directory, un-archiving it when it was archived before. */
 	open(input: { path: string; name?: string }): Promise<ProjectEntrySnapshot>;
 	/** Change a project's display name; the directory on disk is untouched. */

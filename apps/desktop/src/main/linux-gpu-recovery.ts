@@ -7,6 +7,10 @@ const HISTORY_FILE = "gpu-crash-history.json";
 const WINDOW_MS = 24 * 60 * 60 * 1000;
 const FALLBACK_THRESHOLD = 2;
 
+export function shouldDisableLinuxGpu(userDataPath: string, environment = process.env, now = Date.now()): boolean {
+	return environment.AGENT567_ENABLE_GPU !== "1" || shouldUseLinuxSoftwareRendering(userDataPath, now);
+}
+
 export function shouldUseLinuxSoftwareRendering(userDataPath: string, now = Date.now()): boolean {
 	return readRecentCrashes(userDataPath, now).length >= FALLBACK_THRESHOLD;
 }

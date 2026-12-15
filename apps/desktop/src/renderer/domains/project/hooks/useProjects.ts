@@ -1,5 +1,8 @@
+import { i18n } from "@shared/i18n";
+import { ipcErrorMessage } from "@shared/lib/ipc-error";
 import {
 	automationSessionLinksAtom,
+	confirmDialogAtom,
 	DEFAULT_CONVERSATION_PROJECT_NAME,
 	defaultConversationCwdAtom,
 	defaultImConversationCwdAtom,
@@ -17,6 +20,7 @@ import {
 } from "@shared/store/atoms";
 import { getDefaultStore, useAtomValue, useSetAtom } from "jotai";
 import { useCallback, useEffect, useRef } from "react";
+import { FILE_EXPLORER_ENTRY_EXISTS_ERROR } from "@/preload/file-explorer-entry-name";
 
 /** firstMessage 是否可直接当展示名（排除空串与 coding-agent 占位）。 */
 function isUsableFirstMessage(text: string | undefined): boolean {
@@ -273,7 +277,19 @@ export function useProjectActions() {
 	/** Register all project changes through the main-process service. */
 	const createProject = useCallback(
 		async (name: string): Promise<string> => {
-			const project = await window.agent567.project.create({ name });
+			const project = await window.agent567.project.create({ name, ifExists: "reject" }).catch((cause: unknown) => {
+				const message = ipcErrorMessage(cause);
+				switch (message) {
+					case "PROJECT_PATH_ARCHIVED":
+						throw new Error(i18n.t("project:newProjectDialog.archived"));
+					case "PROJECT_PATH_REGISTERED":
+						throw new Error(i18n.t("project:newProjectDialog.registered"));
+					case FILE_EXPLORER_ENTRY_EXISTS_ERROR:
+						throw new Error(i18n.t("project:newProjectDialog.folderExists"));
+					default:
+						throw new Error(message);
+				}
+			});
 			await refreshProjects();
 			setExpandedProjects((prev) => new Set([...prev, project.path]));
 			return project.path;
@@ -293,9 +309,20 @@ export function useProjectActions() {
 	);
 
 	const openProject = useCallback(async () => {
-		const cwd = await window.agent567.dialog.selectFolder();
-		return cwd ? openProjectPath(cwd) : null;
-	}, [openProjectPath]);
+		try {
+			const cwd = await window.agent567.dialog.selectFolder();
+			return cwd ? await openProjectPath(cwd) : null;
+		} catch (cause) {
+			store.set(confirmDialogAtom, {
+				title: i18n.t("project:addProjectSplash.openFailed"),
+				message: ipcErrorMessage(cause),
+				confirmLabel: i18n.t("common:actions.close"),
+				variant: "danger",
+				onConfirm: () => {},
+			});
+			return null;
+		}
+	}, [openProjectPath, store]);
 
 	const expandProject = useCallback(
 		(cwd: string) => {

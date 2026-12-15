@@ -23,7 +23,7 @@ const registryKeys = [
 ];
 const silentArguments = [
 	"/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOCLOSEAPPLICATIONS",
-	"/NORESTARTAPPLICATIONS", "/SP-", "/NOICONS", "/TASKS=",
+	"/NORESTARTAPPLICATIONS", "/SP-",
 ];
 
 async function powershell(script) {
@@ -94,10 +94,16 @@ export async function verifyInnoInstall({ installerPath, version, diagnosticsDir
 	const folders = JSON.parse(await powershell(`
 		@{ profile = $env:USERPROFILE;
 		   roaming = [Environment]::GetFolderPath('ApplicationData');
-		   local = [Environment]::GetFolderPath('LocalApplicationData') } | ConvertTo-Json -Compress
+		   local = [Environment]::GetFolderPath('LocalApplicationData');
+		   desktop = [Environment]::GetFolderPath('DesktopDirectory');
+		   programs = [Environment]::GetFolderPath('Programs') } | ConvertTo-Json -Compress
 	`));
-	for (const name of ["profile", "roaming", "local"]) {
+	for (const name of ["profile", "roaming", "local", "desktop", "programs"]) {
 		if (!folders[name]) throw new Error(`Windows profile folder unavailable: ${name}`);
+	}
+	const shortcuts = [join(folders.desktop, "567 Agent.lnk"), join(folders.programs, "567 Agent", "567 Agent.lnk")];
+	for (const shortcut of shortcuts) {
+		if (await exists(shortcut)) throw new Error(`Refusing to replace an existing shortcut: ${shortcut}`);
 	}
 	const defaultData = join(folders.profile, ".567agent");
 	const legacyData = join(folders.profile, ".vetta");
@@ -141,11 +147,12 @@ export async function verifyInnoInstall({ installerPath, version, diagnosticsDir
 			}, null, 2));
 		}
 	};
-	const install = async (name, dataRoot, extraArguments = []) => {
+	const install = async (name, dataRoot, { desktopIcon = false, extraArguments = [] } = {}) => {
+		const iconArguments = desktopIcon ? ["/TASKS=desktopicon"] : ["/NOICONS", "/TASKS="];
 		await mkdir(appRoot, { recursive: true });
 		await runInnoInstaller({
 			installerPath,
-			args: [...silentArguments, `/DIR=${appRoot}`, ...(dataRoot ? [`/VETTADATAROOT=${dataRoot}`] : []), ...extraArguments],
+			args: [...silentArguments, ...iconArguments, `/DIR=${appRoot}`, ...(dataRoot ? [`/AGENT567DATAROOT=${dataRoot}`] : []), ...extraArguments],
 			logPath: join(diagnosticsDir, `${name}.log`),
 		});
 	};
@@ -172,10 +179,21 @@ export async function verifyInnoInstall({ installerPath, version, diagnosticsDir
 	let primaryError;
 	try {
 		await runCase("fresh-default-install", async () => {
-			await install("fresh-default-install");
+			await install("fresh-default-install", undefined, { desktopIcon: true });
 			await assertRoot(defaultData);
+			const launcher = join(appRoot, "567-Agent.exe").toLowerCase();
+			for (const shortcut of shortcuts) {
+				assert.ok(await exists(shortcut), `Missing installer shortcut: ${shortcut}`);
+				const link = JSON.parse(await powershell(`
+					$link = (New-Object -ComObject WScript.Shell).CreateShortcut('${shortcut.replaceAll("'", "''")}')
+					@{target = $link.TargetPath; icon = $link.IconLocation} | ConvertTo-Json -Compress
+				`));
+				assert.equal(link.target.toLowerCase(), launcher);
+				assert.equal(link.icon.replace(/,\s*0$/, "").toLowerCase(), launcher);
+			}
 		});
 		await uninstall("fresh-default-install");
+		for (const shortcut of shortcuts) assert.equal(await exists(shortcut), false, `Shortcut left behind: ${shortcut}`);
 		await clearOwnedState();
 
 		const legacyFiles = {
@@ -257,7 +275,7 @@ export async function verifyInnoInstall({ installerPath, version, diagnosticsDir
 			const registered = defaultData.replaceAll("'", "''");
 			await powershell(`$key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Software\\567Agent'); try { $key.SetValue('DataRoot','${registered}') } finally { $key.Dispose() }`);
 			await assert.rejects(install("reject-silent-existing-root", customData), /confirm reuse|确认重新使用/i);
-			await install("reuse-existing-root", customData, ["/AGENT567USEEXISTINGDATA=true"]);
+			await install("reuse-existing-root", customData, { extraArguments: ["/AGENT567USEEXISTINGDATA=true"] });
 			await assertRoot(customData);
 			await assertFiles(customData, currentFiles);
 			await assertFiles(defaultData, currentFiles);

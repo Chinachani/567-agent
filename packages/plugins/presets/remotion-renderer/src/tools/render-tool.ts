@@ -1,5 +1,5 @@
-import type { PluginContext, PluginMediaArtifact } from "@vetta-org/plugin-sdk";
-import { createRemotionRenderDocument, REMOTION_DOCUMENT_MIME_TYPE } from "../render-document";
+import type { PluginContext, PluginMediaArtifact, PluginMediaProviderDescriptor } from "@vetta-org/plugin-sdk";
+import { createRemotionRenderDocument, REMOTION_DOCUMENT_MIME_TYPES } from "../render-document";
 
 interface RenderRemotionInput {
 	compositionId: string;
@@ -10,6 +10,21 @@ interface RenderRemotionInput {
 
 const SCOPE_USE = ["conversation", "project"] as const;
 const PROVIDER_ID = "remotion-renderer:local";
+
+export function selectRenderProvider(providers: readonly PluginMediaProviderDescriptor[]) {
+	const local = providers.find((provider) => provider.id === PROVIDER_ID);
+	for (const provider of local ? [local] : providers) {
+		const mimeType = REMOTION_DOCUMENT_MIME_TYPES.find((type) =>
+			provider.capabilities.some(
+				(capability) =>
+					capability.operation === "compose" &&
+					capability.documentMimeTypes.includes(type) &&
+					capability.outputMimeTypes.includes("video/mp4"),
+			),
+		);
+		if (mimeType) return { id: provider.id, mimeType };
+	}
+}
 
 function joinPath(root: string, relative: string): string {
 	return `${root.replace(/[\\/]+$/, "")}/${relative.replace(/^[\\/]+/, "")}`;
@@ -101,10 +116,10 @@ export function registerRenderTool(ctx: PluginContext): void {
 			}
 
 			const jobId = crypto.randomUUID();
-			const jobsDir = joinPath(session.cwd, ".vetta/remotion/jobs");
+			const jobsDir = joinPath(session.cwd, ".567agent/remotion/jobs");
 			const outDir = joinPath(session.cwd, "out");
-			await ensureDirectory(ctx, joinPath(session.cwd, ".vetta"));
-			await ensureDirectory(ctx, joinPath(session.cwd, ".vetta/remotion"));
+			await ensureDirectory(ctx, joinPath(session.cwd, ".567agent"));
+			await ensureDirectory(ctx, joinPath(session.cwd, ".567agent/remotion"));
 			await ensureDirectory(ctx, jobsDir);
 			await ensureDirectory(ctx, outDir);
 			const documentPath = joinPath(jobsDir, `${jobId}.json`);
@@ -121,17 +136,7 @@ export function registerRenderTool(ctx: PluginContext): void {
 
 			let artifact: PluginMediaArtifact | undefined;
 			try {
-				const providers = await ctx.media.listProviders();
-				const provider =
-					providers.find((candidate) => candidate.id === PROVIDER_ID) ??
-					providers.find((candidate) =>
-						candidate.capabilities.some(
-							(capability) =>
-								capability.operation === "compose" &&
-								capability.documentMimeTypes.includes(REMOTION_DOCUMENT_MIME_TYPE) &&
-								capability.outputMimeTypes.includes("video/mp4"),
-						),
-					);
+				const provider = selectRenderProvider(await ctx.media.listProviders());
 				if (!provider) throw new Error("The local Remotion media provider is unavailable");
 				const submitted = await ctx.media.submit({
 					operation: "compose",
@@ -140,7 +145,7 @@ export function registerRenderTool(ctx: PluginContext): void {
 						{
 							id: jobId,
 							kind: "document",
-							mimeType: REMOTION_DOCUMENT_MIME_TYPE,
+							mimeType: provider.mimeType,
 							source: { type: "workspace-file", path: documentPath },
 						},
 					],

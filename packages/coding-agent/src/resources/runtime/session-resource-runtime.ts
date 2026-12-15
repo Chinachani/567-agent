@@ -4,7 +4,7 @@ import {
 	type EventBus,
 	type LoadExtensionsResult,
 } from "../../extensions/index.js";
-import { CONFIG_DIR_NAME, LEGACY_CONFIG_DIR_NAME } from "../../identity.js";
+import { CONFIG_DIR_NAME, LEGACY_CONFIG_DIR_NAME, PROJECT_SKILL_CONFIG_DIRS } from "../../identity.js";
 import type { Theme } from "../../theme/index.js";
 import type { ResourceDiagnostic } from "../contracts/diagnostics.js";
 import type {
@@ -300,8 +300,9 @@ class DefaultSessionResourceRuntime implements SessionResourceRuntime {
 			? resourcePaths
 			: this.merge(
 					[
-						pathPort.resolve(this.options.cwd, CONFIG_DIR_NAME, "skills"),
-						pathPort.resolve(this.options.cwd, LEGACY_CONFIG_DIR_NAME, "skills"),
+						...PROJECT_SKILL_CONFIG_DIRS.map((directory) =>
+							pathPort.resolve(this.options.cwd, directory, "skills"),
+						),
 						pathPort.join(this.options.agentDir, "skills"),
 					],
 					resourcePaths,

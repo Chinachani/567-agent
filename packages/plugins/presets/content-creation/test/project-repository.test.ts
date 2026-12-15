@@ -50,6 +50,7 @@ function createStorage() {
 		putBlob: async () => ({ id: "blob", url: "blob:test", mimeType: "application/octet-stream" }),
 		putBlobFromFile: async (input) => ({ id: input.id ?? "blob", url: "blob:test", mimeType: input.mimeType }),
 		readBlob: async () => null,
+		deleteBlob: async () => undefined,
 		getBlobRef: async () => null,
 	};
 	return { files, storage };
@@ -68,7 +69,7 @@ describe("PluginContentProjectRepository", () => {
 		expect(harness.files.has("C:\\project\\content-creation.json")).toBe(true);
 		const visible = JSON.parse(harness.files.get("C:\\project\\content-creation.json") ?? "") as Record<string, unknown>;
 		expect(visible).toMatchObject({
-			format: "vetta.content-workflow",
+			format: "agent567.content-workflow",
 			projectId: project.projectId,
 			schemaVersion: 6,
 			workflow: { title: "Untitled content workflow", objective: "", deliverables: [] },

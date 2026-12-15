@@ -17,7 +17,7 @@
 
 ## 当前边界
 
-- Android `applicationId`：`com.api567.agent`；Kotlin namespace：`org.vetta.android`。
+- Android 正式版包名为 `com.api567.agent`，真机测试版为 `com.api567.agent.test`，调试版为 `com.api567.agent.debug`。Kotlin namespace 为 `org.agent567.android`。参见[构建和安装](../../../apps/mobile/README.md#开发)。
 - Desktop 远程画面使用独立 WebRTC，Cloudflare Worker 只负责配对和信令转发，不承载屏幕像素或输入数据。
 - Desktop 和 Android 都需要互联网访问；同一 Wi-Fi 适合首轮排障，但不能替代跨 NAT 验证。
 - 远程输入默认关闭，并受 Desktop 操作系统权限和本地能力检测限制。

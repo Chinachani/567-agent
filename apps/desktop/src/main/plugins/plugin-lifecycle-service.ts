@@ -6,6 +6,7 @@ import type {
 import type { InstalledPlugin, PluginInstallOptions, PluginPermission } from "../../preload/api-types/plugins.js";
 import type { AbilityInstallLogInput, AbilityLifecycleLogContext } from "../abilities/ability-lifecycle-log.js";
 import type { PluginActionService } from "./plugin-action-service.js";
+import { pluginArchiveKind } from "./plugin-archive-format.js";
 
 export interface PluginLifecycleDependencies {
 	listPlugins(): InstalledPlugin[];
@@ -292,13 +293,6 @@ function installMode(options: PluginInstallOptions | undefined, fallback: "manua
 	return fallback;
 }
 
-function artifactKind(value: string): "vettapkg" | "legacy-zip" | "remote-archive" {
-	const lower = value.toLowerCase();
-	if (lower.endsWith(".567plugin") || lower.endsWith(".vettapkg")) return "vettapkg";
-	if (lower.endsWith(".zip")) return "legacy-zip";
-	return "remote-archive";
-}
-
 function pluginArchiveInstallContext(options: PluginInstallOptions | undefined): AbilityInstallLogInput {
 	return {
 		abilityType: "plugin",
@@ -319,7 +313,7 @@ function pluginPathInstallContext(path: string, options: PluginInstallOptions | 
 		...(options?.expectedId ? { abilityId: options.expectedId } : {}),
 		...(options?.expectedVersion ? { version: options.expectedVersion } : {}),
 		installMode: installMode(options, "manual-package"),
-		artifactKind: options?.source === "npm" ? "npm-package" : artifactKind(artifactName),
+		artifactKind: options?.source === "npm" ? "npm-package" : pluginArchiveKind(artifactName),
 		artifactName,
 		...(options?.expectedSha256 ? { artifactSha256: options.expectedSha256 } : {}),
 		...(options?.npm?.packageName ? { npmPackage: options.npm.packageName } : {}),
@@ -334,7 +328,7 @@ function pluginUrlInstallContext(url: string, options: PluginInstallOptions | un
 		...(options?.expectedId ? { abilityId: options.expectedId } : {}),
 		...(options?.expectedVersion ? { version: options.expectedVersion } : {}),
 		installMode: installMode(options, "plugin-api"),
-		artifactKind: artifactKind(artifactName),
+		artifactKind: pluginArchiveKind(artifactName),
 		...(artifactName ? { artifactName } : {}),
 		artifactUrl: parsed.origin + parsed.pathname,
 		...(options?.expectedSha256 ? { artifactSha256: options.expectedSha256 } : {}),

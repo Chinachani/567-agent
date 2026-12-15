@@ -1,7 +1,8 @@
 import { api567StatusAtom } from "@domains/api567";
 import type { ModelsConfigData } from "@preload/api.js";
+import { isDrawingModelKey } from "@shared/lib/chat-model";
 import { waitForCommittedPaint } from "@shared/lib/committed-paint";
-import { confirmDialogAtom } from "@shared/store/atoms";
+import { confirmDialogAtom, remoteProvidersAtom } from "@shared/store/atoms";
 import { localModelsConfigAtom, modelCatalog } from "@shared/store/model-catalog";
 import { showToast } from "@shared/store/toast-atoms";
 import { useAtomValue, useSetAtom } from "jotai";
@@ -49,7 +50,7 @@ export interface FetchedModelsState {
 	error?: string;
 }
 
-type ModelsConfigUpdate = ModelsConfigData | ((current: ModelsConfigData) => ModelsConfigData);
+type ModelsConfigUpdate = ModelsConfigData | ((current: ModelsConfigData) => ModelsConfigData | null);
 
 export interface ModelsSettingsModel {
 	config: ModelsConfigData | null;
@@ -161,6 +162,7 @@ export function useModelsSettingsModel(): ModelsSettingsModel {
 	const modelSyncPendingRef = useRef(false);
 	// 与所有模型选择器共用同一份本地配置：这里保存后，已挂载的 popover 立刻同步。
 	const config = useAtomValue(localModelsConfigAtom);
+	const remoteProviders = useAtomValue(remoteProvidersAtom);
 	const api567Status = useAtomValue(api567StatusAtom);
 	const [expandedProvider, setExpandedProvider] = useState<string | null>(null);
 	const [addingProvider, setAddingProvider] = useState(false);
@@ -212,7 +214,10 @@ export function useModelsSettingsModel(): ModelsSettingsModel {
 			try {
 				const resolved =
 					typeof newConfig === "function" ? newConfig(await window.agent567.models.get()) : newConfig;
-				await window.agent567.models.set(resolved);
+				if (!resolved) return false;
+				const invalidDefault =
+					resolved.defaultModel && isDrawingModelKey(resolved.defaultModel, resolved, remoteProviders);
+				await window.agent567.models.set(invalidDefault ? { ...resolved, defaultModel: undefined } : resolved);
 				await modelCatalog.revalidate({ force: true, sources: ["local"] });
 				return true;
 			} catch {
@@ -223,7 +228,7 @@ export function useModelsSettingsModel(): ModelsSettingsModel {
 				setSaving(false);
 			}
 		},
-		[t],
+		[remoteProviders, t],
 	);
 
 	const validModelForm = useCallback(
@@ -490,12 +495,13 @@ export function useModelsSettingsModel(): ModelsSettingsModel {
 			let nextDefault: string | undefined;
 			const saved = await saveConfig((current) => {
 				nextDefault = toggle && current.defaultModel === modelKey ? undefined : (modelKey ?? undefined);
+				if (nextDefault && isDrawingModelKey(nextDefault, current, remoteProviders)) return null;
 				return { ...current, defaultModel: nextDefault };
 			});
 			if (!saved) return;
 			recordSettingsUsage({ tab: "models", action: nextDefault ? "selected" : "reset", target: "default-model" });
 		},
-		[saveConfig],
+		[remoteProviders, saveConfig],
 	);
 
 	const startEditModel = useCallback(

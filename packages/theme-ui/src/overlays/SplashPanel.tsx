@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from "motion/react";
-import { useRef, type JSX, type ReactNode } from "react";
+import { useRef, type JSX, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { ThemeSurface } from "../appearance/ThemeSurface";
 import "./command-menu.css";
@@ -19,6 +19,7 @@ import { cn, OVERLAY_BACKDROP_CLASS, PANEL_SHADOW_CLASS } from "@vetta-org/ui/ut
 
 export interface SplashPanelProps {
 	readonly open: boolean;
+	readonly dialogRef?: RefObject<HTMLDivElement | null>;
 	readonly onClose: () => void;
 	/** 无障碍名称（对话框的 aria-label）。 */
 	readonly label: string;
@@ -33,6 +34,7 @@ export interface SplashPanelProps {
 
 export function SplashPanel({
 	open,
+	dialogRef,
 	onClose,
 	label,
 	header,
@@ -58,10 +60,13 @@ export function SplashPanel({
 						OVERLAY_BACKDROP_CLASS,
 					)}
 					onMouseDown={(event) => {
-						if (event.target === overlayRef.current) onClose();
+						if (event.target !== overlayRef.current) return;
+						event.preventDefault();
+						onClose();
 					}}
 				>
 					<motion.div
+						ref={dialogRef}
 						role="dialog"
 						aria-modal="true"
 						aria-label={label}
@@ -71,7 +76,10 @@ export function SplashPanel({
 						transition={{ duration: 0.16, ease: [0.25, 0.1, 0.25, 1] }}
 						style={{ width: `min(${width}, calc(100vw - 32px))` }}
 						// 不用边框线，靠柔和的大半径投影把面板托起来（与 Dialog 共用 PANEL_SHADOW_CLASS）。
-						className={cn("command-menu-sheen relative flex flex-col rounded-2xl bg-popover", PANEL_SHADOW_CLASS)}
+						className={cn(
+							"command-menu-sheen relative flex max-h-[84vh] flex-col rounded-2xl bg-popover",
+							PANEL_SHADOW_CLASS,
+						)}
 					>
 						<ThemeSurface slot="root.commandMenu.panel" />
 						<div className="relative z-10 flex min-h-0 flex-col">

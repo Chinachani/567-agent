@@ -15,7 +15,10 @@ import type {
 	AgentPluginSystemPromptInvocation,
 	AgentPluginToolInvocation,
 } from "@567agent/coding-agent/plugin-runtime";
-import { CODING_AGENT_MODEL_CALL_LIMIT_CONFIGURATION_ID } from "@567agent/coding-agent/settings";
+import {
+	CODING_AGENT_MODEL_CALL_LIMIT_CONFIGURATION_ID,
+	CODING_AGENT_TOOL_ROUND_LIMIT_CONFIGURATION,
+} from "@567agent/coding-agent/settings";
 import { RuntimeHost } from "@567agent/runtime-core";
 import { DesktopRuntimeBackendPool } from "@567agent/runtime-desktop";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -202,6 +205,72 @@ describe("Desktop RuntimeHost capabilities", () => {
 		const history = JSON.stringify(runtime.getFullHistory(created.sessionId));
 		expect(history).toContain("saved artifact");
 		expect(history).toContain("finished after continuing");
+	});
+
+	it("pauses before an extra batch, preserves completed work and gives the next question a fresh limit", async () => {
+		const cwd = await temporaryDirectory("desktop-tool-rounds-workspace-");
+		const sessionDir = await temporaryDirectory("desktop-tool-rounds-sessions-");
+		const settings: Record<string, unknown> = {};
+		const configuration = new DesktopRuntimeConfigurationService({
+			readAgentSettings: () => settings,
+			updateAgentSettings: (mutate) => mutate(settings),
+			logger: { info: vi.fn(), warn: vi.fn() },
+		});
+		disposers.push(() => configuration.close());
+		await configuration.set(CODING_AGENT_TOOL_ROUND_LIMIT_CONFIGURATION.id, { enabled: true, maxRounds: 1 });
+		const call = (title: string) => ({
+			type: "toolCall" as const,
+			id: title,
+			name: "plugin_artifact",
+			arguments: { title },
+		});
+		const responses = [
+			assistantMessage([call("first"), call("second")], "toolUse"),
+			assistantMessage([{ type: "text", text: "partial summary" }, call("blocked")], "toolUse"),
+			assistantMessage([call("third")], "toolUse"),
+			assistantText("finished after continuing"),
+		];
+		const executed: unknown[] = [];
+		const pool = new DesktopRuntimeBackendPool({
+			compositionDefaults: {
+				activation: { mode: "explicit", toolNames: ["plugin_artifact"] },
+				modelRegistry: modelRegistry(),
+				initialModel: MODEL,
+				initialThinkingLevel: "off",
+				resolveSystemPromptOptions: () => ({ customPrompt: "Base prompt", scenario: "conversation" }),
+				resolveTurnLimits: (scope) => configuration.readTurnLimits(scope),
+				createPluginRuntime: () => ({
+					readAgentPlugins: () => ({ toolContributions: pluginConfiguration().toolContributions }),
+					subscribe: () => () => {},
+					invokeTool: async ({ input }) => {
+						executed.push(input);
+						return { value: { text: "saved artifact" }, effects: [] };
+					},
+				}),
+				streamFn: () => {
+					const response = responses.shift();
+					if (!response) throw new Error("Unexpected extra model call");
+					return new RecordedAssistantStream(response);
+				},
+			},
+		});
+		const runtime = new RuntimeHost({ sessionBackend: pool, getDefaultExecutionMode: () => "full-access" });
+		registerDisposal(runtime, pool);
+		const created = await runtime.createSession({
+			cwd,
+			sessionDir,
+			agent: createCodingAgentRuntimeSessionSelection({ scenario: "conversation" }),
+			executionMode: "full-access",
+		});
+		await runtime.prompt(created.sessionId, { text: "make artifacts" }).catch(() => undefined);
+		const history = JSON.stringify(runtime.getFullHistory(created.sessionId));
+		expect(history).toContain("Agent run ended with status: max_tool_rounds");
+		expect(history).toContain("saved artifact");
+		expect(history).toContain("partial summary");
+		expect(history).not.toContain("blocked");
+		await runtime.prompt(created.sessionId, { text: "continue" });
+		expect(executed).toEqual([{ title: "first" }, { title: "second" }, { title: "third" }]);
+		expect(JSON.stringify(runtime.getFullHistory(created.sessionId))).toContain("finished after continuing");
 	});
 
 	it("applies live user-question handler removal without rebuilding the Desktop session", async () => {

@@ -179,7 +179,7 @@ export function FloatingChangeMenu({
 	return createPortal(
 		<div
 			ref={ref}
-			data-vetta-plugin-root="git"
+			data-agent567-plugin-root="git"
 			// Marks this as part of the tree's own menu surface, so the library does not
 			// treat clicks inside it as an outside click.
 			data-file-tree-context-menu-root="true"

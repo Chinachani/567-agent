@@ -2,6 +2,7 @@ package org.agent567.android.domain.session
 
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.flowOf
 
 data class TaskMessageHeader(val id: String, val role: org.agent567.android.core.model.ChatRole, val status: MessageStatus,
     val createdAtEpochMs: Long, val processingDurationMs: Long?)
@@ -18,6 +19,8 @@ interface SessionStore {
     suspend fun refresh() = Unit
 
     suspend fun hasDraft(sessionId: String): Boolean = false
+
+    fun observeDraftPreviews(owner: String): Flow<Map<String, SessionDraftPreview>> = flowOf(emptyMap())
 
     suspend fun getDraft(sessionId: String, owner: String): SessionDraft = SessionDraft()
 
@@ -42,13 +45,34 @@ interface SessionStore {
         remoteDeviceId: String? = null,
         remoteSessionId: String? = null,
         remoteSessionCreatedOnMobile: Boolean = false,
+        workspaceProjectId: String? = null,
+        assistantOwnerId: Long? = null,
+        createAdditionalAssistant: Boolean = false,
     ): ChatSession
 
+    fun selectedAssistant(ownerId: Long): ChatSession?
+
+    fun selectAssistant(ownerId: Long, sessionId: String)
+
+    suspend fun renameAssistant(ownerId: Long, sessionId: String, title: String)
+
     suspend fun updateSession(session: ChatSession)
+
+    /** Changes only the conversation's project binding while preserving other session metadata. */
+    suspend fun bindWorkspaceProject(sessionId: String, projectId: String?) {
+        val session = getSession(sessionId) ?: return
+        updateSession(session.copy(workspaceProjectId = projectId, workspaceBindingInitialized = true))
+    }
 
     suspend fun deleteSession(id: String)
 
     suspend fun upsertMessage(message: LocalMessage)
+
+    /** Publish both new rows together and return the user message with file-backed images. */
+    suspend fun appendTurn(user: LocalMessage, assistant: LocalMessage): LocalMessage
+
+    /** Patch only the matching question on the latest assistant row. Null clears a resolved request. */
+    suspend fun updatePendingQuestion(sessionId: String, requestId: String, question: PendingQuestion?)
 
     /** Finalize only the existing active row; a deleted/terminal reply cannot be resurrected. */
     suspend fun finishStreamingMessage(message: LocalMessage)
@@ -75,6 +99,8 @@ interface SessionStore {
     suspend fun importMigrationData(serialized: String): Int
 
     companion object {
+        /** Owner-scoped composer storage before a conversation has an ID. */
+        const val NEW_CHAT_DRAFT = "new-chat"
         const val DEFAULT_TITLE = "新对话"
     }
 }

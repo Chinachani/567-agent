@@ -4,7 +4,21 @@
  * 单独放在 shared 是为了让「只想拼一个 URL」的模块不必 import 主进程的协议实现——
  * 那条链会把 electron 的 `app` 一路拖进来，测试里直接炸。
  */
-export const FILE_PROTOCOL_SCHEME = "vetta-file";
+import { FILE_SCHEMES, isLocalResourceUrl } from "./resource-protocols.js";
+
+export const FILE_PROTOCOL_SCHEME = FILE_SCHEMES[0];
+
+export function localPathFromFileUrl(source: string): string | null {
+	try {
+		const url = new URL(source);
+		if (!isLocalResourceUrl(url, FILE_SCHEMES)) return null;
+		const path = decodeURIComponent(url.pathname);
+		// Windows 形态 "/C:/..." → "C:/..."
+		return /^\/[A-Za-z]:\//.test(path) ? path.slice(1) : path || null;
+	} catch {
+		return null;
+	}
+}
 
 /**
  * 把本地绝对路径映射成可直接作 `<img>`/`<iframe>` src 的 URL。

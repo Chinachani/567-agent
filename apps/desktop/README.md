@@ -75,6 +75,8 @@ MCP supports global/project scope, SSE and read-only discovery of project `.mcp.
 
 ## Models and extension surfaces
 
+Desktop connects missing 567 API groups in the background after login, on a stale startup, and on manual group refresh. Successful group syncs are reused for ten minutes on the same account and route, including across restarts. Repeated manual refreshes within five seconds share the last successful result. The site token's model list determines what is available. Disconnecting a group is local to the signed-in session on this computer. Select Connect to restore it, or revoke the shared token on the site.
+
 Model configuration keeps the 567 API / preset / local provider tabs and their independent parameter lists. A shared default-model selector above them supports reasoning levels, search and favorites. New conversations and windows use the configured default rather than the last model selected in another conversation. Image-generation catalogs remain separate from chat model choices.
 
 Plugin SDK 0.3.10 / Plugin API 2.9 provide header actions, bottom panels, authorized terminal entry points, shared ModelPicker, filesystem filtering/watch and user-confirmed save-as. See the [plugin manual](../../docs/plugin/README.md) for permission and compatibility contracts. Public SDK version changes do not publish npm packages automatically.
@@ -321,7 +323,7 @@ bun run dist:opensource -- --target dir
 bun run test:e2e:packaged
 ```
 
-Runtime sets `AGENT567_E2E=1`, `AGENT567_CONFIG_DIR=.vetta-e2e`, and isolates Chromium profile under `.wdio-electron-user-data`.
+Runtime sets `AGENT567_E2E=1`, `AGENT567_CONFIG_DIR=.567agent-e2e`, and isolates Chromium profile under `.wdio-electron-user-data`.
 When a user explicitly requests agent-driven UI verification, use repo-root `verify:ui:*` (Playwright); UI changes alone do not trigger it. This WebdriverIO suite targets formal E2E / CI.
 
 Current `e2e/smoke.e2e.ts` batch-1 covers boot only: main-process ready/version, main window `index.html`, config/userData isolation, and a `dialog` mock probe. It does not cover login, chat, or other product flows.

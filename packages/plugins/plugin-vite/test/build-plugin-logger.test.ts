@@ -41,7 +41,7 @@ describe("plugin logger production binding", () => {
 
 		const output = await readJavaScriptOutput(join(rootDir, "dist"));
 		expect(output).toContain('{id:"logger-fixture",version:"1.2.3"}');
-		expect(output).toContain('from"vetta-host://plugin-sdk"');
+		expect(output).toContain('from"agent567-host://plugin-sdk"');
 		expect(output).not.toContain("Plugin logger is not bound");
 	});
 });

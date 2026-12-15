@@ -12,6 +12,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.channelFlow
@@ -24,11 +25,14 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
@@ -50,6 +54,9 @@ import org.agent567.android.core.model.ChatStreamEvent
 import org.agent567.android.core.model.ChatRole
 import org.agent567.android.core.model.RemoteGeneratedImageRef
 import org.agent567.android.core.model.LlmModel
+import org.agent567.android.core.model.GroupModelKind
+import org.agent567.android.core.model.catalogOutputKind
+import org.agent567.android.core.model.isImageOnlyGroup
 import org.agent567.android.core.model.TokenUsage
 import org.agent567.android.ui.i18n.Str
 import org.agent567.android.domain.device.ConnectChannel
@@ -75,8 +82,26 @@ import org.agent567.android.domain.conversation.RemoteSessionModelCatalog
 import org.agent567.android.domain.session.MessageStatus
 
 private val RECONNECT_DELAYS_MS = listOf(1_000L, 2_000L, 5_000L, 10_000L, 30_000L)
+private const val EVENT_REPLAY_WAIT_MS = 5_000L
 private const val PROMPT_ATTACHMENT_MAX_COUNT = 10
 private const val PROMPT_ATTACHMENT_MAX_TOTAL_BYTES = 48 * 1024 * 1024
+
+// History responses have no event cursor. Keep ordering information only while a page is in flight.
+private class QuestionPageRead(val connection: RemoteConnection, val sessionId: String) {
+    private var liveRequestId: String? = null
+    private val resolvedIds = mutableSetOf<String>()
+
+    fun observe(update: DesktopQuestionUpdate) {
+        update.pending?.let { liveRequestId = it.requestId }
+        update.resolvedRequestId?.let { id ->
+            resolvedIds += id
+            if (liveRequestId == id) liveRequestId = null
+        }
+    }
+
+    fun accepts(requestId: String?): Boolean =
+        liveRequestId == null && (requestId == null || requestId !in resolvedIds)
+}
 
 class RelayRemoteConversationGateway(
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
@@ -100,7 +125,15 @@ class RelayRemoteConversationGateway(
     private var connectionTarget: String? = null
     private val eventCursors = MutableStateFlow<Map<String, RemoteEventCursor>>(emptyMap())
     private val remoteSessionIds = mutableMapOf<String, String>()
+    private val questionUpdates = MutableSharedFlow<Pair<String, DesktopQuestionUpdate>>()
+    private val questionMutex = Mutex()
+    private val questionPages = mutableListOf<QuestionPageRead>()
     private var migrationTransferCounter = 0L
+
+    override fun observeDesktopQuestions(localSessionId: String, remoteSessionId: String) =
+        questionUpdates.mapNotNull { (sessionId, update) ->
+            update.takeIf { sessionId == (remoteSessionIds[localSessionId] ?: remoteSessionId) }
+        }
 
     override val devices: StateFlow<List<DesktopDevice>> = _devices
 
@@ -225,6 +258,7 @@ class RelayRemoteConversationGateway(
                     host = url,
                     status = DeviceStatus.Online,
                     channel = ConnectChannel.Remote,
+                    temporary = mobileDeviceId == null,
                     latencyMs = next.snapshot().lastRttMs?.toIntOrNull(),
                     connectedDuration = org.agent567.android.ui.formatting.formatElapsedDuration(now() - connectedAtEpochMs),
                     activeConversation = diagnostics?.activeConversation,
@@ -705,11 +739,29 @@ class RelayRemoteConversationGateway(
             sessionId = sessionId,
             timeoutMs = if (offset == 0) REMOTE_HISTORY_PROBE_TIMEOUT_MS else REMOTE_HISTORY_PAGE_TIMEOUT_MS,
         ) as? JsonObject ?: throw RemoteConversationException("电脑没有返回会话记录")
-        return try {
-            request()
-        } catch (error: RemoteRequestException) {
-            if (!retryFirstPageTimeout || error.remoteError.code != RemoteErrorCode.RequestTimeout) throw error
-            request()
+        val read = QuestionPageRead(active, sessionId)
+        questionMutex.withLock { questionPages.add(read) }
+        try {
+            val page = try {
+                request()
+            } catch (error: RemoteRequestException) {
+                if (!retryFirstPageTimeout || error.remoteError.code != RemoteErrorCode.RequestTimeout) throw error
+                request()
+            }
+            val raw = page["pendingQuestion"] ?: return page
+            val pending = decodeDesktopQuestion(raw)
+            if (pending == null && raw != JsonNull) return page
+            questionMutex.withLock {
+                val index = questionPages.indexOf(read)
+                if (connection !== active || index < 0 || !read.accepts(pending?.requestId)) return@withLock
+                // A later read that actually returned a snapshot supersedes older outstanding pages.
+                val older = questionPages.subList(0, index)
+                older.removeAll { it.connection === active && it.sessionId == sessionId }
+                questionUpdates.emit(sessionId to DesktopQuestionUpdate(pending))
+            }
+            return page
+        } finally {
+            withContext(NonCancellable) { questionMutex.withLock { questionPages.remove(read) } }
         }
     }
 
@@ -737,15 +789,28 @@ class RelayRemoteConversationGateway(
         return remoteId to parseModelCatalog(response["modelCatalog"])
     }
 
+    private suspend fun openModelSession(
+        localSessionId: String,
+        remoteSessionId: String,
+    ): Pair<RemoteConnection, String>? {
+        val active = connection ?: return null
+        if (active.state.value != RemoteConnectionState.Online) return null
+        val opened = active.request(method = RemoteRequestMethod.SessionOpen, sessionId = remoteSessionId)
+        if (connection !== active) return null
+        val resolvedId = (opened as? JsonObject)?.get("sessionId")?.jsonPrimitive?.contentOrNull ?: remoteSessionId
+        remoteSessionIds[localSessionId] = resolvedId
+        return active to resolvedId
+    }
+
     override suspend fun readDesktopSessionModels(
         localSessionId: String,
         remoteSessionId: String,
     ): RemoteSessionModelCatalog? {
-        val active = connection ?: return null
-        if (active.state.value != RemoteConnectionState.Online) return null
-        val opened = active.request(method = RemoteRequestMethod.SessionOpen, sessionId = remoteSessionId)
-        val resolvedId = (opened as? JsonObject)?.get("sessionId")?.jsonPrimitive?.contentOrNull ?: remoteSessionId
-        remoteSessionIds[localSessionId] = resolvedId
+        val (active, resolvedId) = openModelSession(localSessionId, remoteSessionId) ?: return null
+        return readModelCatalog(active, resolvedId)
+    }
+
+    private suspend fun readModelCatalog(active: RemoteConnection, resolvedId: String): RemoteSessionModelCatalog? {
         val modelPayload = try {
             active.request(
                 method = RemoteRequestMethod.SessionModels,
@@ -756,6 +821,7 @@ class RelayRemoteConversationGateway(
             if (error.remoteError.code == RemoteErrorCode.RequestTimeout) return null
             throw error
         }
+        if (connection !== active) return null
         return parseModelCatalog(modelPayload)
     }
 
@@ -763,21 +829,50 @@ class RelayRemoteConversationGateway(
         localSessionId: String,
         remoteSessionId: String,
         modelId: String,
+    ): RemoteSessionModelCatalog? = selectModel(localSessionId, remoteSessionId, modelId, null)
+
+    override suspend fun selectDesktopReasoning(
+        localSessionId: String,
+        remoteSessionId: String,
+        modelKey: String,
+        reasoningLevel: String?,
+    ): RemoteSessionModelCatalog? = selectModel(localSessionId, remoteSessionId, modelKey, JsonPrimitive(reasoningLevel))
+
+    private suspend fun selectModel(
+        localSessionId: String,
+        remoteSessionId: String,
+        modelKey: String,
+        level: JsonPrimitive?,
     ): RemoteSessionModelCatalog? {
-        val active = connection ?: return null
-        if (active.state.value != RemoteConnectionState.Online) return null
-        val opened = active.request(method = RemoteRequestMethod.SessionOpen, sessionId = remoteSessionId)
-        val resolvedId = (opened as? JsonObject)?.get("sessionId")?.jsonPrimitive?.contentOrNull ?: remoteSessionId
-        remoteSessionIds[localSessionId] = resolvedId
-        val payload = buildJsonObject { put("modelKey", modelId) }
-        return parseModelCatalog(
-            active.request(
-                method = RemoteRequestMethod.SessionModelSelect,
-                payload = payload,
-                sessionId = resolvedId,
-                timeoutMs = REMOTE_PROTOCOL_FALLBACK_TIMEOUT_MS,
-            ),
+        val (active, resolvedId) = openModelSession(localSessionId, remoteSessionId) ?: return null
+        // Older desktops accept session.model.select but silently ignore reasoningLevel.
+        // Kotlin null omits the field, while JsonNull explicitly restores the default.
+        if (level != null) {
+            val catalog = readModelCatalog(active, resolvedId) ?: return null
+            if (!catalog.supportsReasoningSelection) return null
+            val model = catalog.models.singleOrNull { it.id == modelKey } ?: return null
+            val choice = level.contentOrNull
+            if (choice != null && (!model.reasoning || choice !in model.reasoningLevels)) return null
+        }
+        val receipt = active.request(
+            method = RemoteRequestMethod.SessionModelSelect,
+            payload = buildJsonObject {
+                put("modelKey", modelKey)
+                if (level != null) put("reasoningLevel", level)
+            },
+            sessionId = resolvedId,
+            timeoutMs = REMOTE_PROTOCOL_FALLBACK_TIMEOUT_MS,
         )
+        if (connection !== active) return null
+        val result = parseModelCatalog(receipt)
+        if (level == null) return result
+        if (!result.supportsReasoningSelection || result.currentModelUnavailable || result.currentModelId != modelKey) return null
+        val applied = (receipt as? JsonObject)?.get("currentReasoningLevel") ?: return null
+        if (applied == level) return result
+        // On reset the desktop may return the effective preset instead of a null override.
+        if (level != JsonNull) return null
+        val model = result.models.singleOrNull { it.id == modelKey } ?: return null
+        return result.takeIf { applied == JsonPrimitive(model.defaultReasoningLevel ?: "off") }
     }
 
     private suspend fun sessionExtensionRequest(localSessionId: String, remoteSessionId: String, name: String, payload: JsonObject? = null): JsonObject? {
@@ -962,6 +1057,20 @@ class RelayRemoteConversationGateway(
             next.events.collect { envelope ->
                 if (connection !== next || generation != connectionGeneration) return@collect
                 val event = (envelope as? RemoteConnectionEvent.EventReceived)?.event ?: return@collect
+                if (event.name == RemoteEventName.SessionInput && reconnectEnabled) {
+                    val sessionId = event.sessionId ?: return@collect
+                    val payload = event.payload as? JsonObject ?: return@collect
+                    val update = if (payload.stringValue("kind") == "resolved") {
+                        DesktopQuestionUpdate(resolvedRequestId = payload.stringValue("requestId") ?: return@collect)
+                    } else DesktopQuestionUpdate(pending = decodeDesktopQuestion(payload) ?: return@collect)
+                    questionMutex.withLock {
+                        if (connection !== next || generation != connectionGeneration) return@withLock
+                        questionPages.forEach { read ->
+                            if (read.connection === next && read.sessionId == sessionId) read.observe(update)
+                        }
+                        questionUpdates.emit(sessionId to update)
+                    }
+                }
                 if (event.name == RemoteEventName.DeviceStatus) {
                     val active = (event.payload as? JsonObject)?.get("activeConversation").toActiveConversation()
                     _devices.update { devices -> devices.map { it.copy(activeConversation = active) } }
@@ -984,17 +1093,33 @@ class RelayRemoteConversationGateway(
                         RemoteConnectionState.Failed,
                         -> DeviceStatus.Offline
                     }
-                val recovering = reconnectEnabled && (state == RemoteConnectionState.Reconnecting || state == RemoteConnectionState.Failed)
-                _devices.updateStatus(if (recovering) DeviceStatus.Connecting else status)
-                if (reconnectEnabled && (state == RemoteConnectionState.Reconnecting || state == RemoteConnectionState.Failed)) {
-                    scheduleReconnect(target, generation)
+                // A candidate is not the active route until its handshake and pairing have completed.
+                if (!reconnectEnabled) return@collect
+                val retry = state == RemoteConnectionState.Reconnecting || state == RemoteConnectionState.Failed
+                _devices.updateStatus(if (retry) DeviceStatus.Connecting else status)
+                if (retry) scheduleReconnect(target, generation)
+                if (state == RemoteConnectionState.Recovering) {
+                    // An idle desktop may have no more events to repair the gap. Only reopen the
+                    // transport if replay or turn recovery hasn't already restored this connection.
+                    val resumed = withTimeoutOrNull(EVENT_REPLAY_WAIT_MS) {
+                        next.state.first { it != RemoteConnectionState.Recovering }
+                    }
+                    if (resumed == null && connection === next && next.state.value == RemoteConnectionState.Recovering) {
+                        scheduleReconnect(target, generation)
+                    }
                 }
             }
         }
     }
 
     override fun retryConnection(): Boolean {
-        if (connection?.state?.value == RemoteConnectionState.Online) return true
+        val state = connection?.state?.value ?: return false
+        if (state == RemoteConnectionState.Online) return true
+        if (state == RemoteConnectionState.Closed || state == RemoteConnectionState.Failed ||
+            state == RemoteConnectionState.Reconnecting) {
+            val target = connectionTarget?.takeIf { it in activeTargets } ?: return false
+            scheduleReconnect(target, connectionGeneration)
+        }
         if (reconnectJob?.isActive != true) return false
         reconnectWake.trySend(Unit)
         return true
@@ -1016,6 +1141,7 @@ class RelayRemoteConversationGateway(
                 val delayMs = RECONNECT_DELAYS_MS[delayIndex.coerceAtMost(RECONNECT_DELAYS_MS.lastIndex)]
                 withTimeoutOrNull(delayMs) { reconnectWake.receive() }
                 if (generation != connectionGeneration || target !in activeTargets) return@launch
+                if (connection?.state?.value == RemoteConnectionState.Online) return@launch
                 val previous = connection
                 runCatching { previous?.close() }
                 rememberEventCursor(previous, connectionTarget)
@@ -1159,6 +1285,7 @@ class RelayRemoteConversationGateway(
                             if (error.remoteError.code != RemoteErrorCode.RequestTimeout) throw error
                             throw RemoteConversationException("当前电脑端版本不支持安全重试，请更新电脑端后再试")
                         }
+                        if (latestCatalog.currentModelUnavailable) throw RemoteConversationException("请先切换可用的电脑对话模型，再重试。")
                         retryTargetMessageId = latestCatalog.lastUserMessageId
                         if (retryTargetMessageId == null) {
                             throw RemoteConversationException("电脑端没有提供可校验的重试目标，请更新电脑端后再试")
@@ -1380,7 +1507,7 @@ class RelayRemoteConversationGateway(
                     remoteSessionId = sessionId,
                     text = snapshot.stringValue("text").orEmpty(),
                     tools = (snapshot["tools"] as? JsonArray).orEmpty().mapNotNull { decodeConversationEvent(RemoteEventName.SessionTool, it) as? ChatStreamEvent.Tool },
-                    input = decodeConversationEvent(RemoteEventName.SessionInput, snapshot["input"]) as? ChatStreamEvent.UserInputRequired,
+                    input = decodeDesktopQuestion(snapshot["pendingQuestion"] ?: snapshot["input"]),
                     state = state,
                     usage = decodeConversationEvent(RemoteEventName.SessionState, snapshot["usage"]) as? ChatStreamEvent.State,
                 ))
@@ -1564,11 +1691,15 @@ class RelayRemoteConversationGateway(
                 }
             })
         }
-        active.request(
+        val resolved = remoteSessionIds[localSessionId] ?: remoteSessionId ?: throw RemoteConversationException("请重新打开这段电脑会话。")
+        val receipt = active.request(
             method = RemoteRequestMethod.SessionRespond,
             payload = payload,
-            sessionId = remoteSessionId ?: remoteSessionIds[localSessionId],
-        )
+            sessionId = resolved,
+        ) as? JsonObject
+        if (receipt?.get("responded") != JsonPrimitive(true)) {
+            throw RemoteConversationException("电脑未接受这次选择，请重新打开会话核对。")
+        }
     }
 
     private suspend fun waitUntilOnline(connection: RemoteConnection) {
@@ -1629,36 +1760,90 @@ class RelayRemoteConversationGateway(
     }
 }
 
-private fun parseModelCatalog(element: JsonElement?): RemoteSessionModelCatalog {
+private fun JsonElement?.catalogString(): String? =
+    (this as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
+
+private fun JsonElement?.catalogBoolean(): Boolean? =
+    (this as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull
+
+internal fun parseModelCatalog(element: JsonElement?): RemoteSessionModelCatalog {
     val root = element as? JsonObject ?: return RemoteSessionModelCatalog(currentModelId = null, models = emptyList())
     val currentModelId = root["currentModelId"]?.jsonPrimitive?.contentOrNull
     val models = (root["models"] as? JsonArray).orEmpty().mapNotNull { value ->
         val model = value as? JsonObject ?: return@mapNotNull null
         val id = model["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
         val modelId = model["modelId"]?.jsonPrimitive?.contentOrNull ?: id.substringAfter('/', id)
-        val providerName = model["providerName"]?.jsonPrimitive?.contentOrNull ?: id.substringBefore('/', "Desktop")
-        val input = (model["input"] as? JsonArray).orEmpty().mapNotNull { it.jsonPrimitive.contentOrNull }
-        val reasoningLevels = (model["reasoningLevels"] as? JsonArray).orEmpty().mapNotNull { it.jsonPrimitive.contentOrNull }
+        val providerId = id.substringBefore('/', "Desktop")
+        val providerName = model.stringValue("providerName")?.takeIf(String::isNotBlank) ?: providerId
+        val groupName = model.stringValue("groupName")?.takeIf(String::isNotBlank)
+            ?: if (providerId.startsWith("567api_") && providerName in listOf(providerId, "567 API", "567api")) {
+                providerId.removePrefix("567api_")
+            } else providerName
+        if (isImageOnlyGroup(providerId) || isImageOnlyGroup(groupName) || isImageOnlyGroup(providerName) ||
+            model.catalogOutputKind(id.substringAfter('/')) == GroupModelKind.ImageOnly
+        ) return@mapNotNull null
+        val input = (model["input"] as? JsonArray).orEmpty().mapNotNull { it.catalogString() }
+        val reasoningLevels = (model["reasoningLevels"] as? JsonArray).orEmpty().mapNotNull { it.catalogString() }
         LlmModel(
             id = id,
             modelId = modelId,
             name = model["name"]?.jsonPrimitive?.contentOrNull ?: modelId,
             providerName = providerName,
-            reasoning = model["reasoning"]?.jsonPrimitive?.booleanOrNull ?: false,
+            groupName = groupName,
+            reasoning = model["reasoning"].catalogBoolean() ?: false,
             input = input,
-            contextWindow = model["contextWindow"]?.jsonPrimitive?.longOrNull,
-            contextWindowSource = model["contextWindowSource"]?.jsonPrimitive?.contentOrNull ?: "unknown",
-            maxTokens = model["maxTokens"]?.jsonPrimitive?.longOrNull,
+            tools = model["tools"].catalogBoolean(),
+            contextWindow = (model["contextWindow"] as? JsonPrimitive)?.longOrNull,
+            contextWindowSource = model["contextWindowSource"].catalogString() ?: "unknown",
+            maxTokens = (model["maxTokens"] as? JsonPrimitive)?.longOrNull,
             reasoningLevels = reasoningLevels,
-            defaultReasoningLevel = model["defaultReasoningLevel"]?.jsonPrimitive?.contentOrNull,
+            defaultReasoningLevel = model["defaultReasoningLevel"].catalogString(),
         )
     }
+    val selected = currentModelId?.takeIf { key -> models.any { it.id == key } }
     return RemoteSessionModelCatalog(
-        currentModelId = currentModelId,
+        currentModelId = selected,
+        currentModelUnavailable = root["currentModelUnavailable"] == JsonPrimitive(true) ||
+            (currentModelId != null && selected == null),
+        currentReasoningLevel = root["currentReasoningLevel"].catalogString(),
+        supportsReasoningSelection = root["supportsReasoningSelection"].catalogBoolean() == true,
         models = models,
         lastUserMessageId = root["lastUserMessageId"]?.jsonPrimitive?.contentOrNull,
         serviceRoute = root["serviceRoute"]?.jsonPrimitive?.contentOrNull,
     )
+}
+
+internal fun decodeDesktopQuestion(element: JsonElement?): ChatStreamEvent.UserInputRequired? {
+    val envelope = element as? JsonObject ?: return null
+    val request = (envelope["request"] ?: envelope) as? JsonObject ?: return null
+    if (envelope["kind"]?.let { it != JsonPrimitive("question") } == true) return null
+    if (request["kind"]?.let { it != JsonPrimitive("question") } == true) return null
+    val requestId = request.stringValue("requestId")?.takeIf(String::isNotBlank) ?: return null
+    val outerType = envelope["interactionType"]
+    val innerType = request["interactionType"]
+    if (outerType != null && innerType != null && outerType != innerType) return null
+    val sandbox = when (innerType ?: outerType) {
+        null -> false
+        JsonPrimitive("sandbox") -> true
+        else -> return null
+    }
+    val questions = (request["questions"] as? JsonArray).orEmpty().map { item ->
+        val question = item as? JsonObject ?: return null
+        val text = question.stringValue("question")?.takeIf(String::isNotBlank) ?: return null
+        val options = (question["options"] as? JsonArray).orEmpty().map { raw ->
+            val option = raw as? JsonObject ?: return null
+            val label = option.stringValue("label")?.takeIf(String::isNotBlank) ?: return null
+            ChatQuestionOption(label, option.stringValue("description").orEmpty())
+        }
+        if (options.distinctBy { it.label }.size != options.size) return null
+        ChatQuestion(text, question.stringValue("header").orEmpty(), options, question["multiSelect"]?.jsonPrimitive?.booleanOrNull ?: false)
+    }
+    if (questions.isEmpty() || questions.distinctBy { it.question }.size != questions.size) return null
+    if (sandbox) {
+        val question = questions.singleOrNull() ?: return null
+        if (question.multiSelect || question.options.map { it.label }.toSet() != setOf("deny", "allow_once")) return null
+    }
+    return ChatStreamEvent.UserInputRequired(requestId, questions, sandbox)
 }
 
 private fun decodeConversationEvent(name: RemoteEventName, payload: JsonElement?): ChatStreamEvent? {
@@ -1689,20 +1874,7 @@ private fun decodeConversationEvent(name: RemoteEventName, payload: JsonElement?
                 images = images,
             )
 		}
-		RemoteEventName.SessionInput -> {
-			if (objectValue.stringValue("kind") != "question") return null
-			val requestId = objectValue.stringValue("requestId") ?: return null
-			val questions = (objectValue["questions"] as? JsonArray).orEmpty().mapNotNull { item ->
-				val question = item as? JsonObject ?: return@mapNotNull null
-				val options = (question["options"] as? JsonArray).orEmpty().mapNotNull { raw ->
-					val option = raw as? JsonObject ?: return@mapNotNull null
-					val label = option.stringValue("label") ?: return@mapNotNull null
-					ChatQuestionOption(label, option.stringValue("description").orEmpty())
-				}
-				ChatQuestion(question.stringValue("question") ?: return@mapNotNull null, question.stringValue("header").orEmpty(), options, question["multiSelect"]?.jsonPrimitive?.booleanOrNull ?: false)
-			}
-			ChatStreamEvent.UserInputRequired(requestId, questions)
-		}
+        RemoteEventName.SessionInput -> decodeDesktopQuestion(objectValue)
         RemoteEventName.SessionState -> {
             val state = objectValue.stringValue("state") ?: "unknown"
             ChatStreamEvent.State(
@@ -1723,7 +1895,7 @@ private fun decodeConversationEvent(name: RemoteEventName, payload: JsonElement?
 	}
 }
 
-private fun JsonObject.stringValue(key: String): String? = get(key)?.jsonPrimitive?.contentOrNull
+private fun JsonObject.stringValue(key: String): String? = (get(key) as? JsonPrimitive)?.contentOrNull
 private fun JsonObject.longValue(key: String): Long? = get(key)?.jsonPrimitive?.longOrNull
 private fun JsonObject.intValue(key: String): Int? = get(key)?.jsonPrimitive?.intOrNull
 

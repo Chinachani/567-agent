@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile, copyFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile, copyFile, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
@@ -49,11 +49,13 @@ export async function generateCompatPackages(repoRoot = root, selected = Object.
 		}
 		const bin = {};
 		for (const [command, originalPath] of Object.entries(original.bin ?? {})) {
-			const stem = `bin/${command}`;
-			bin[command] = `./dist/${stem}.js`;
+			const canonical = command.replace(/^vetta-/, "567-");
+			bin[canonical] = `./dist/bin/${canonical}.js`;
+			bin[command] = bin[canonical];
 			// Resolve the public root first; package exports forbid deep imports.
 			const launch = `#!/usr/bin/env node\nimport { dirname, resolve } from "node:path";\nimport { fileURLToPath, pathToFileURL } from "node:url";\nconst entry = fileURLToPath(import.meta.resolve("${original.name}"));\nawait import(pathToFileURL(resolve(dirname(entry), "${originalPath.replace("./dist/", "")}")).href);\n`;
 			await save(join(targetDir, `${bin[command]}`), launch);
+			if (canonical !== command) await rm(join(targetDir, `dist/bin/${command}.js`), { force: true });
 		}
 		const manifest = {
 			name: `@567agent/${name}`, version: original.version, type: "module",

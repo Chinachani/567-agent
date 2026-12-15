@@ -14,9 +14,9 @@ Infer the target from the request. If it is ambiguous, ask the user to choose be
 | Target | Skill directory | Required registration |
 | --- | --- | --- |
 | Global 567 Agent product skill | `~/.567agent/skills/<skill-name>/` | Update `~/.567agent/skills-manifest.json`. |
-| Project skill | `<project-root>/.vetta/skills/<skill-name>/` | No global manifest entry; project discovery is directory-based. |
+| Project skill | `<project-root>/.567agent/skills/<skill-name>/` | No global manifest entry; project discovery is directory-based. |
 | Plugin skill | `<plugin-root>/agent/skills/<skill-name>/` | Update `plugin.json` under `agent.skillPaths`. |
-| Built-in Desktop skill | `<vetta-mono>/packages/skill-presets/<skill-name>/` | Update `<vetta-mono>/packages/skill-presets/skills-manifest.json`. |
+| Built-in Desktop skill | `<567-agent>/packages/skill-presets/<skill-name>/` | Update `<567-agent>/packages/skill-presets/skills-manifest.json`. |
 
 Do not place a global product Skill only in `~/.567agent/agent/skills`; that directory is Agent-compatible but does not provide the 567 Agent product registration metadata required by the Skills UI.
 

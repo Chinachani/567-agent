@@ -6,7 +6,7 @@ This is a living glossary. Each term is a deliberately-chosen canonical name for
 
 ### 官方网站（site）
 
-Vetta 面向未登录访客的多页公开门户，首期只承载产品介绍、站点演示、客户端下载、套餐展示和登录入口；内容为门户自有展示内容，不对接后台套餐、支付、身份或发布数据。首期不承载账号中心、真实支付购买、真实安装包下载或客户端 SSO 授权完成态。
+567 Agent 面向未登录访客的多页公开门户，首期只承载产品介绍、站点演示、客户端下载、套餐展示和登录入口；内容为门户自有展示内容，不对接后台套餐、支付、身份或发布数据。首期不承载账号中心、真实支付购买、真实安装包下载或客户端 SSO 授权完成态。
 _Avoid_: 把首期官方网站称为「用户前台系统」或「完整商业门户」——这会误导为已包含账号、支付、订阅管理全链路。
 
 ### Google 登录
@@ -66,7 +66,7 @@ A user-attached file or directory reference carried alongside a chat prompt. Sha
 
 ### conversation cwd
 
-`~/.vetta/conversation`，desktop 中虚拟注入的「对话」项目的**项目根 cwd**（常量 `DEFAULT_CONVERSATION_CWD`，`apps/desktop/src/main/ipc/fs.ts`）。session jsonl 文件集中落在 `<conversation cwd>/.vetta/sessions/`。
+`~/.567agent/conversation`，desktop 中虚拟注入的「对话」项目的**项目根 cwd**（常量 `DEFAULT_CONVERSATION_CWD`，`apps/desktop/src/main/config/desktop-config-store.ts`）。session jsonl 文件集中落在 `<conversation cwd>/.567agent/sessions/`。
 
 **项目根 cwd ≠ session 运行 cwd。** ADR-0007 起，「对话」下新建的每个 session 拿到自己的 [[session 产物子目录]] (`<conversation cwd>/<sessionId>/`) 作为运行 cwd，agent 产物落在那里，避免不同 session 在根目录互相窜味。读 session.cwd 而不是项目 cwd 才能拿到 agent 当时的真实工作目录。fs IPC 沙箱边界仍是项目根整体，不按 session 收紧——隔离的是状态不是权限。
 
@@ -74,7 +74,7 @@ A user-attached file or directory reference carried alongside a chat prompt. Sha
 
 ### session 产物子目录
 
-「对话」项目下每个**新建** session 在 main 进程 eager `mkdir` 出来的独立工作目录：`~/.vetta/conversation/<sessionId>/`。session 的运行 cwd 指向这里，agent 工具默认写入 `./` 时落入本目录，自然按 session 隔离。
+「对话」项目下每个**新建** session 在 main 进程 eager `mkdir` 出来的独立工作目录：`~/.567agent/conversation/<sessionId>/`。session 的运行 cwd 指向这里，agent 工具默认写入 `./` 时落入本目录，自然按 session 隔离。
 
 命名刻意用不可变 `sessionId` 而非 session title slug——session 可重命名而产物内的相对引用不可控，stability 优先。Finder 不可读由 UI"在 Finder 中打开本 session 产物目录"入口补偿。
 
@@ -84,13 +84,13 @@ ADR-0007 之前创建的老 session 不迁移，cwd 保留为 [[conversation cwd
 
 ### im-gateway cwd
 
-`~/.vetta/im-gateway/conversation/`，im-gateway 所有 IM 渠道（wechat / feishu / ilink ...）共用的工作目录。session 文件落在 `<im-gateway cwd>/.vetta/sessions/`，agent 生成的产物（html/py/md 等）落在 cwd 根。路由 key 仍是 `(im_user, chatID)`（继承自 ADR-0004），单一 cwd 内靠 sessions 文件名区分不同 IM 会话。
+`~/.567agent/im-gateway/conversation/`，im-gateway 所有 IM 渠道（wechat / feishu / ilink ...）共用的工作目录。session 文件落在 `<im-gateway cwd>/.567agent/sessions/`，agent 生成的产物（html/py/md 等）落在 cwd 根。路由 key 仍是 `(im_user, chatID)`（继承自 ADR-0004），单一 cwd 内靠 sessions 文件名区分不同 IM 会话。
 
 与 [[conversation cwd]] 物理分离：桌面「对话」与 IM 入口的 session / 产物互不可见，desktop sidebar 不再展示 IM session（ADR-0005 推翻了 ADR-0004 的混合展示形态）。
 
 ### im-gateway inbox
 
-`~/.vetta/im-gateway/conversation/<YYYY-MM-DD>/`，im-gateway 把 IM 入站的图片/文件**原样字节**落盘到此（按本地日期分目录），文件名形如 `<msgId>-<原文件名或 ext>`。落盘后由 router（`router.go`，不是 bridge）在 prompt 文本头部为每个 `Attachment.URL` prepend 一行 `@<abspath>`，agent 通过 Read 工具自行读取（图片走 `resizeImageBuffer` 自动缩放）。落盘 + `Attachment` 填充是**各 transport 自己的职责**；router 的 `@<abspath>` 拼接是平台无关的，任何 transport 只要填好 `Attachment.URL` 就自动接入。
+`~/.567agent/im-gateway/conversation/<YYYY-MM-DD>/`，im-gateway 把 IM 入站的图片/文件**原样字节**落盘到此（按本地日期分目录），文件名形如 `<msgId>-<原文件名或 ext>`。落盘后由 router（`router.go`，不是 bridge）在 prompt 文本头部为每个 `Attachment.URL` prepend 一行 `@<abspath>`，agent 通过 Read 工具自行读取（图片走 `resizeImageBuffer` 自动缩放）。落盘 + `Attachment` 填充是**各 transport 自己的职责**；router 的 `@<abspath>` 拼接是平台无关的，任何 transport 只要填好 `Attachment.URL` 就自动接入。
 
 「原样字节」的获取方式按平台而异：wechat 需先 CDN 下载再 AES-128-ECB 解密（见 ADR-0006）；feishu 走鉴权后的 `Im.MessageResource.Get`（image_key/file_key + Type），SDK 直接回放明文流，**无解密步骤**。
 
@@ -117,7 +117,7 @@ agent ↔ host 之间的反向 RPC 通道，扩自 coding-agent 的 RPC 协议�
 
 ### drop overlay (of ChatPage)
 
-A full-`ChatPage` overlay rendered while an OS-level drag carrying `Files` (or an internal drag carrying the `application/vetta-path` MIME) is hovering. Provides the visual affordance "release to reference"; on drop, each dragged item becomes a `mentionedFile` (or an `attachedImage` for image MIME). Triggers regardless of whether a session is currently active — items dropped on `NewSessionPage` stay in `mentionedFilesAtom` and are picked up by the next `sendPrompt`. Internal drags from File Explorer are detected via the `application/vetta-path` MIME and bypass `webUtils.getPathForFile`, reading the path directly from the dataTransfer payload.
+A full-`ChatPage` overlay rendered while an OS-level drag carrying `Files` (or an internal drag carrying the `application/agent567-path` MIME) is hovering. Provides the visual affordance "release to reference"; on drop, each dragged item becomes a `mentionedFile` (or an `attachedImage` for image MIME). Triggers regardless of whether a session is currently active — items dropped on `NewSessionPage` stay in `mentionedFilesAtom` and are picked up by the next `sendPrompt`. Internal drags from File Explorer are detected via the `application/agent567-path` MIME and bypass `webUtils.getPathForFile`, reading the path directly from the dataTransfer payload.
 
 ### memory-mode
 
@@ -206,7 +206,7 @@ im-gateway 一个 IM 会话（路由 key `(userID, chatID)`）从**首条消息*
 
 ### 源重定向（source redirection）
 
-在 bash tool spawn 子进程的瞬间注入临时环境变量，把包管理器指向国内可达镜像、并把 [[托管运行时]] 的 bin 前置进 PATH 的机制。复用既有的 `getShellEnv()`（已把 `~/.vetta/agent/bin` 前置）这一注入点扩展。
+在 bash tool spawn 子进程的瞬间注入临时环境变量，把包管理器指向国内可达镜像、并把 [[托管运行时]] 的 bin 前置进 PATH 的机制。复用既有的 `getShellEnv()`（已把 `~/.567agent/agent/bin` 前置）这一注入点扩展。
 
 只解决「官方源不可达」，**不解决「需要现场编译」**。典型注入项：`npm_config_registry`、`npm_config_prefix`（全局包落私有目录、与运行时版本解耦、不污染系统）、`npm_config_cache`，以及 pip 侧的 index/trusted-host。
 
@@ -256,7 +256,7 @@ desktop 经由 OS 原生通知中心（macOS / Windows）向用户推送的、AP
 
 ### 个性化（personalization）
 
-一个**全局、跨所有项目/session** 的系统提示词追加能力，入口在 desktop 设置页「Agent配置」最上方。由两部分组成：一个 [[人设]] 单选 + 一段 [[自定义指令]] 自由文本。配置写入 `~/.vetta/agent/settings.json` 的 `personalization` 块（`{ personaId, customPrompt }`），与 [[image budget]] 的 `maxRecentImages` 同文件不同字段。
+一个**全局、跨所有项目/session** 的系统提示词追加能力，入口在 desktop 设置页「Agent配置」最上方。由两部分组成：一个 [[人设]] 单选 + 一段 [[自定义指令]] 自由文本。配置写入 `~/.567agent/agent/settings.json` 的 `personalization` 块（`{ personaId, customPrompt }`），与 [[image budget]] 的 `maxRecentImages` 同文件不同字段。
 
 生效走 [[个性化懒重建]]：点「应用」只落盘、不触发任何 session 重建；每个 session 在**下一个 user prompt** 时按需检测并重建系统提示词。语义刻意复刻 MCP 的懒重建（mcp.json 写盘不 fan-out，prompt 入口 diff-reload）。
 
@@ -338,7 +338,7 @@ desktop 的一项[[实验性功能]]（`experimental.promptPrediction`，**缺�
 
 生成走 auto-title 同款模式：独立的轻量 LLM 调用（`completeSimple`，会话当前模型），取最近 2-3 轮对话文本（截断）为上下文，**不**进主对话历史、不由主回答顺带输出。条数由 LLM 自行决定 **0-3 条**——语境无明显走向时返回 0、即不出任何 UI；失败同样静默降级。
 
-呈现为两处：MessageList 下方垂直排列的[[建议 bubble]]；首条建议同时作为 InputBar placeholder——输入框为空时回车即按该建议发送。placeholder 加可识别前缀（↵ 图标 / 提示词）以区别于默认提示文本「向 Vetta 提问…」，让用户明白回车即发这条。生成期间（1-3 秒）**静默等待**：不显示加载骨架，bubble 就绪后才淡入；未就绪时 placeholder 保持默认提示。
+呈现为两处：MessageList 下方垂直排列的[[建议 bubble]]；首条建议同时作为 InputBar placeholder——输入框为空时回车即按该建议发送。placeholder 加可识别前缀（↵ 图标 / 提示词）以区别于默认提示文本「向 567 Agent 提问…」，让用户明白回车即发这条。生成期间（1-3 秒）**静默等待**：不显示加载骨架，bubble 就绪后才淡入；未就绪时 placeholder 保持默认提示。
 
 生命周期：**内存态、按会话（runtimeId）隔离**，仿 `pendingQuestionsAtom` 的 Record 形态。该会话发出下一个 prompt 即清空；切会话保留、切回仍显示；用户打字不隐藏 bubble；不持久化，重启即失。**丢弃过期结果**：异步生成回填时校验「触发时所属会话仍未发新 prompt / 未开新轮」，否则丢弃，避免上一轮建议错落到新轮下面（不引入 abort 信号，仅在回填点判定）。
 
@@ -367,7 +367,7 @@ _Avoid_: 把服务端推送的应用内消息叫「系统通知」。
 
 模型的分类标签，一个模型可打多个。**独立受管实体**（id + 名称），与现有自由文本 `ProviderModel.tags`（"free,fast,vision" 展示标签）完全分离，模型与分组多对多（中间表）。在「模型设置」页有「模型分组」配置入口预设 n 个分组，模型设置中给模型多选打 tag。
 
-**通用概念，不与 Go 强绑定**：分组本身是独立特性，[[档位]]关联若干分组 tag 决定可用模型只是当前**第一个消费者**；未来可能有其他业务按分组处理。建模时保持解耦——分组实体不依赖订阅，订阅单向引用分组。当前仅约束 Go 可用范围，[[Vetta Zen / 按需付费]] 仍暴露所有启用模型、与分组无关。
+**通用概念，不与 Go 强绑定**：分组本身是独立特性，[[档位]]关联若干分组 tag 决定可用模型只是当前**第一个消费者**；未来可能有其他业务按分组处理。建模时保持解耦——分组实体不依赖订阅，订阅单向引用分组。当前仅约束 Go 可用范围，按需付费服务 仍暴露所有启用模型、与分组无关。
 
 ### 推理档位（reasoning level）
 
@@ -413,9 +413,9 @@ _Avoid_: 当成「装机量/独立安装数」——它是原始下载次数，�
 
 ### 通用 Agent Skill 作用域（generic agent skill scope）
 
-Vetta 之外的、跨 Agent 通用的 Skill 存放约定：全局 `~/.agents/skills/` 与项目级 `<cwd>/.agents/skills/`。与 Vetta **专属作用域**（全局 `~/.vetta/agent/skills/`、项目级 `<cwd>/.vetta/skills/`）并列，是「适配通用 Agent Skill」能力把别的 Agent 写好的 skill 原样纳入 Vetta 发现范围的入口。
+567 Agent 之外的、跨 Agent 通用的 Skill 存放约定：全局 `~/.agents/skills/` 与项目级 `<cwd>/.agents/skills/`。与 567 Agent **专属作用域**（全局 `~/.567agent/agent/skills/`、项目级 `<cwd>/.567agent/skills/`）并列，是「适配通用 Agent Skill」能力把别的 Agent 写好的 skill 原样纳入 567 Agent 发现范围的入口。
 
-发现规则刻意**只认子目录 `SKILL.md`**（不认根目录散装 `.md`），严格对齐业界 Agent Skill 约定——这正是「通用」的含义；根目录散装 `.md` 是 Vetta 专属作用域的特例，不带进通用目录。
+发现规则刻意**只认子目录 `SKILL.md`**（不认根目录散装 `.md`），严格对齐业界 Agent Skill 约定——这正是「通用」的含义；根目录散装 `.md` 是 567 Agent 专属作用域的特例，不带进通用目录。
 
 来源标记上与专属作用域区分：从此处加载的 skill 打 `source = "agents-user"`（全局）或 `"agents-project"`（项目级），区别于专属的 `"user"`/`"project"`，使 [[skills-manifest]] / desktop 列表能识别其为「通用、无平台托管」从而**只读呈现**（不可在[[技能市场]]卸载/启停/版本管理）。
 
@@ -434,7 +434,7 @@ _Avoid_: 把音频预览的「拖拽」理解为往预览面板拖文件——�
 
 ### 可信插件（trusted plugin）
 
-Vetta 桌面插件的信任定位：**一方/可信 + 策展分发**——插件由官方或合作方编写、经审核后上架，继续跑在 renderer 进程内、经 Module Federation 共享宿主 React 单例（见 `plugin-host-shim`）。因此插件 SDK 暴露的 API 是「**策展过的能力出口 + 权限门控**」（ergonomic + `PluginPermission` 校验），刻意**不**追求 iframe/worker 沙箱与异步消息桥——那是「不可信第三方」模型才需要的，当前明确不走。新增对话类 API 时按此前提设计：可同步、可直接传 React 组件实例、可读宿主 store。
+567 Agent 桌面插件的信任定位：**一方/可信 + 策展分发**——插件由官方或合作方编写、经审核后上架，继续跑在 renderer 进程内、经 Module Federation 共享宿主 React 单例（见 `plugin-host-shim`）。因此插件 SDK 暴露的 API 是「**策展过的能力出口 + 权限门控**」（ergonomic + `PluginPermission` 校验），刻意**不**追求 iframe/worker 沙箱与异步消息桥——那是「不可信第三方」模型才需要的，当前明确不走。新增对话类 API 时按此前提设计：可同步、可直接传 React 组件实例、可读宿主 store。
 
 ### 文件预览插槽（file preview slot）
 
@@ -468,11 +468,11 @@ _Avoid_: 把它当成第三个"自动渲染"插槽——全局 slot 与文件预
 
 _Avoid_: 把设备边框当像素级真机渲染——逻辑分辨率 + 整体 scale 适配面板宽度，是 UI 形态仿真不是真机仿真。
 
-### 静态文件协议（vetta-file://）
+### 静态文件协议（agent567-file://）
 
-desktop 主进程注册的通用静态文件协议：`vetta-file://local/<绝对路径>`，**pathname 承载路径**（区别于 [[媒体流协议]] 的 query 参数形态），故 HTML 内的相对资源（css/js/图片）能按目录正确解析；mime 按扩展名映射常见 web 资源，路径校验复用预览沙箱（项目根/主目录内可读）。动机：iframe `srcDoc` 无法加载相对资源，凡需「整页带资源地预览项目内 HTML」走本协议。见 ADR-0027。
+desktop 主进程注册的通用静态文件协议：`agent567-file://local/<绝对路径>`，**pathname 承载路径**（区别于 [[媒体流协议]] 的 query 参数形态），故 HTML 内的相对资源（css/js/图片）能按目录正确解析；mime 按扩展名映射常见 web 资源，路径校验复用预览沙箱（项目根/主目录内可读）。动机：iframe `srcDoc` 无法加载相对资源，凡需「整页带资源地预览项目内 HTML」走本协议。见 ADR-0027。
 
-_Avoid_: 与 [[媒体流协议]] 混用——vetta-media 专责音视频 Range 流，vetta-file 专责静态整文件，不合并。
+_Avoid_: 与 [[媒体流协议]] 混用——agent567-media 专责音视频 Range 流，agent567-file 专责静态整文件，不合并。
 
 ### 对话插件 API（conversation plugin API）
 
@@ -480,7 +480,7 @@ _Avoid_: 与 [[媒体流协议]] 混用——vetta-media 专责音视频 Range �
 
 **读状态（hook 为主 + 事件补非 React）**：宿主从 `@vetta-org/plugin-sdk` 导出 hook —— `useActiveConversation()`（→ id/cwd/title/model/isStreaming）、`useConversationMessages()`（→ ChatMessage[]）等，hook 内部读宿主默认 store 的 `activeSessionAtom` / `chatMessagesAtom` / `isStreamingAtom`、自动 rerender。落地靠：宿主在 `installPluginHostShim` 时把 jotai store/atoms/actions 注入 plugin-sdk 的内部 bridge，Module Federation 令宿主与插件共享同一份 pluginSdk 实例，故注入对插件 hook 可见（plugin-sdk 不反向依赖 desktop）。权限：`agent.session.read`。
 
-**事件（实时、细粒度）**：`ctx.conversation.on(event, cb)`，是 `window.vetta.session.subscribe` 生命周期流策展成的插件友好事件，刻意做到「agent 每次调用都有事件、可实时反应」——成员：`turn-start` / `turn-end`（agent_end，携 stopReason）/ `message-added` / `message-updated`(delta) / `tool-call-start` / `tool-call-end` / `conversation-changed`(活动 session 切换)。权限：`agent.session.read`。
+**事件（实时、细粒度）**：`ctx.conversation.on(event, cb)`，是 `window.agent567.session.subscribe` 生命周期流策展成的插件友好事件，刻意做到「agent 每次调用都有事件、可实时反应」——成员：`turn-start` / `turn-end`（agent_end，携 stopReason）/ `message-added` / `message-updated`(delta) / `tool-call-start` / `tool-call-end` / `conversation-changed`(活动 session 切换)。权限：`agent.session.read`。
 
 **写/驾驶**：`ctx.conversation.sendPrompt(text)`（复用 session.prompt IPC，往活动会话发一轮）、`insertText(text)`（纯 renderer 改 InputBar atom，填而不发，供「建议 prompt」类插件）、`abort()`（复用 session.abort）。权限：`agent.session.write`。
 
@@ -490,11 +490,11 @@ _Avoid_: 与 [[媒体流协议]] 混用——vetta-media 专责音视频 Range �
 
 [[可信插件]] 通过 `plugin.json` 的 `agent.mcpServers`（相对路径 `.mcp.json` 或内联 map）+ 权限 `agent.mcp.control` 贡献自带 MCP server。作为 **第三配置源** 进入会话 `McpManager`，与用户全局 / 项目 `mcp.json` **并列且不回写**用户文件。运行时名为 `plugin-<pluginId>-<localName>`（kebab、无 `_`）。生命周期绑定插件启停：禁用/卸载 reconcile 拆除进程。见 ADR-0040、`docs/plugin/mcp.md`。
 
-_Avoid_: 把插件 MCP 写入 `~/.vetta/agent/mcp.json`——卸载与版本切换会脏化用户配置。
+_Avoid_: 把插件 MCP 写入 `~/.567agent/agent/mcp.json`——卸载与版本切换会脏化用户配置。
 
 ### 系统插件（system plugin）
 
-随 App 一起发布、**用户不可删除/修改**的[[可信插件]]，与用户自行安装的插件（`source: "archive" | "remote"`）相对，来源标记 `source: "system"`。物理上从**只读位置直服**——打包后在 `process.resourcesPath/system-plugins/<id>/`，dev 下在 `packages/plugins/presets/<id>/`——`vetta-plugin://` 解析按 source 选 base 目录，**不**拷进 `~/.vetta`、**不**写进 `plugins-manifest.json`（该文件只存用户态：用户插件记录 + 用户对系统插件的偏好覆盖）。`listPlugins()` 时由运行时发现并与用户插件合并呈现。因随 App 发布，版本跟随 App，不走用户插件的安装更新流。
+随 App 一起发布、**用户不可删除/修改**的[[可信插件]]，与用户自行安装的插件（`source: "archive" | "remote"`）相对，来源标记 `source: "system"`。物理上从**只读位置直服**——打包后在 `process.resourcesPath/system-plugins/<id>/`，dev 下在 `packages/plugins/presets/<id>/`——`agent567-plugin://` 解析按 source 选 base 目录，**不**拷进 `~/.567agent`、**不**写进 `plugins-manifest.json`（该文件只存用户态：用户插件记录 + 用户对系统插件的偏好覆盖）。`listPlugins()` 时由运行时发现并与用户插件合并呈现。因随 App 发布，版本跟随 App，不走用户插件的安装更新流。
 
 ### 预置插件（preset plugin）
 
@@ -525,7 +525,7 @@ _Avoid_: 把引导词与 NewSessionPage 的[[技能管理字段|技能]]混为�
 
 ### 媒体流协议（media streaming protocol）
 
-desktop 主进程注册的自定义 protocol（`vetta-media://`），把校验过的本地媒体路径映射为支持 Range 的流式 URL，供 `<audio>`（未来含 `<video>`）直接作 `src`。与既有预览的 `readFile` IPC + base64 全量加载**并存**：图片/pdf/docx 等小文件维持旧路径，只有音视频走本协议。见 ADR-0021。
+desktop 主进程注册的自定义 protocol（`agent567-media://`），把校验过的本地媒体路径映射为支持 Range 的流式 URL，供 `<audio>`（未来含 `<video>`）直接作 `src`。与既有预览的 `readFile` IPC + base64 全量加载**并存**：图片/pdf/docx 等小文件维持旧路径，只有音视频走本协议。见 ADR-0021。
 
 _Avoid_: 把音频也塞进 readFile base64 路径——无损音频可达百 MB，全量 IPC 会阻塞且内存翻倍。
 
@@ -569,7 +569,7 @@ _Avoid_: 把音频也塞进 readFile base64 路径——无损音频可达百 MB
 
 ### 主进程图像服务（Image Service）
 
-desktop 主进程的图像 IPC 服务：读[[插件设置]]拿 endpoint/模型/key，调用 OpenAI `/v1/images`（生成 / 编辑），把图像字节按 session 落盘，返回引用 id + `vetta-media://` URL。两条入口共用它：生成走 coding-agent 内置 image tool（薄包装转调，tool 通过 host 注入拿到该服务句柄，因 coding-agent 不能依赖 desktop）；[[图改图]]面板编辑走插件经 SDK 直调。是「一份实现、两条入口」的单一真相源。
+desktop 主进程的图像 IPC 服务：读[[插件设置]]拿 endpoint/模型/key，调用 OpenAI `/v1/images`（生成 / 编辑），把图像字节按 session 落盘，返回引用 id + `agent567-media://` URL。两条入口共用它：生成走 coding-agent 内置 image tool（薄包装转调，tool 通过 host 注入拿到该服务句柄，因 coding-agent 不能依赖 desktop）；[[图改图]]面板编辑走插件经 SDK 直调。是「一份实现、两条入口」的单一真相源。
 
 ### 卡片描述符（card descriptor）
 
@@ -609,7 +609,7 @@ desktop 一个**全局快捷键唤出的独立悬浮窗**（frameless、alwaysOn
 
 面板由上到下两块：一个**纯文本输入框**（v1 不支持 [[mentionedFile]] / [[attachedImage]] / `/skill`，复杂带附件任务回主窗做）+ 一个[[最近会话面板]]列表。输入框打字 + Enter 在「对话」scope（[[conversation cwd]]）**新建一个 session 并运行**，复用「对话」默认模型与 `defaultExecutionMode`（面板无模型选择器）。
 
-默认**不启用**：触发选择与发送后行为都在设置页「快捷键设置」里，配置写 main 进程 desktop config（`~/.vetta/config.json`，与 `notificationsEnabled`/`experimental` 同处），**不**走既有 `vetta-shortcuts` localStorage——因触发监听在 main 进程、读不到 renderer localStorage。见 [[快捷面板触发器]]。
+默认**不启用**：触发选择与发送后行为都在设置页「快捷键设置」里，配置写 main 进程 desktop config（`~/.567agent/desktop-config.json`，与 `notificationsEnabled`/`experimental` 同处），**不**走既有 `agent567-shortcuts` localStorage——因触发监听在 main 进程、读不到 renderer localStorage。见 [[快捷面板触发器]]。
 
 ### 快捷面板触发器（Quick Panel trigger）
 
@@ -692,33 +692,26 @@ _Avoid_: 把工作流称作「后台任务」（那是 background-tasks 标签�
 
 ### 能力安装台账
 
-`~/.vetta/abilities.json`，desktop 侧记录「装了哪些 [[Ability（能力）]]、什么版本」的**单一索引**，键为 `<type>:<slug>`。
+`~/.567agent/abilities.json`，desktop 侧记录「装了哪些 [[Ability（能力）]]、什么版本」的**单一索引**，键为 `<type>:<slug>`。
 
 它**只是索引，不是安装位置**：skill / plugin 的产物与 mcp 的配置仍分别落在各自既有位置，台账不复制内容。存在的理由是统一「已安装 / 版本 / 是否可更新」的判定——在它之前这三件事分别来自 skill 目录下的 manifest、`plugins-manifest.json`、以及「`mcp.json` 里有没有这个 key」，其中 mcp 连版本都没有，导致 admin 改了市场 MCP 的 config 后存量用户永远收不到更新。
 
 [[bundle（能力套装）]] **不进台账**：它的安装态、启用态、可更新态全部由成员派生，因此不存在台账与实际状态漂移的可能。
 
-### .vetd（Vetta Design 文件）
+### .567d（设计工作目录）
 
-「Vetta UI Design」系统插件的设计文档格式，同一扩展名下有**两种形态**，靠文件头嗅探区分：
+`agent567-ui-design` 为每份新设计创建一个 `x.567d/` 目录。`design.json` 记录 `567-design` 类型、画布视口和画框布局。`frames/`、`components/`、`assets/`、`theme.css` 和 `package.json` 与清单一起保存，移动设计时可以整体移动该目录。
 
-- **工作态**：`x.vetd` 是 JSON 清单（画布视口、frame 布局、theme 引用），frame 源码与 theme.css 是同级 [[旁挂目录（.vetd.d）]] 里的真实文件。本地编辑的唯一形态——agent 直接用文件工具改源码，热更新靠 [[共享引擎（design engine）]] 的 vite HMR。
-- **打包态**：zip 自包含单文件（清单 + 源码 + 构建产物 dist 快照），**只读快照**，仅用于导出分享与预览；要编辑必须先「导入」解包成工作态。
+画廊识别项目根目录的 `.567d/` 和旧 `.vetd/`。早期的 `x.vetd` 清单文件与 `x.vetd.d/` 源码目录会合并成 `x.vetd/`，保留原有引用。清单已经复制到源码目录且原文件已移除时，下一次刷新可以继续完成改名。
 
-_Avoid_: 把打包态当第二个工作格式（在 zip 上直接编辑）；把工作态清单里内嵌源码。
+### 设计分享包（.567design）
 
-### 旁挂目录（.vetd.d）
-
-工作态 [[.vetd（Vetta Design 文件）]] 旁与之命名约定绑定的目录（`x.vetd` ↔ `x.vetd.d/`），存放设计的**纯源码**：各 [[Frame（设计画框）]] 的 TSX 文件与共享 `theme.css`（Tailwind v4 `@theme` 令牌，即统一色彩系统）。**不含 node_modules、不含构建配置**——依赖与工具链属于 [[共享引擎（design engine）]]。它是 agent 编辑的落点；与清单脱钩（单独移动其一）是已知代价，靠命名约定与导出命令缓解。
+从画布或画廊导出时，插件构建设计快照，再通过「另存为」写出 `x-share.567design`。分享包包含设计清单、源码和预览产物，符合大小限制时可携带版本历史。导入器验证归档路径和清单，再创建可编辑的 `.567d/` 工作副本。旧 `.vetdz` 和 `.vetd` ZIP 也使用这条路径。
 
 ### Frame（设计画框）
 
-画布上一个可自由摆放、拖拽改尺寸的设计视口，源码形态是 [[旁挂目录（.vetd.d）]] 里的一个 TSX 文件（React 组件），由 [[共享引擎（design engine）]] 编译后以 iframe 呈现。选中 frame 或其内部 DOM 可 attach 给 agent 定向修改；agent 正在改某 frame 时该 frame 呈「修改中」态。
-
-**所有权分界（frame meta）**：tsx 具名导出 `export const frame = { width, height, title }` 由 agent/设计者拥有，**meta 是声明，清单是现状**——meta 宽高在 frame 首次被发现时作为初始值进清单；用户拖拽改尺寸只写清单、不回写 tsx；agent 后续改 meta 则清单跟随（最后写者胜）；attach 载荷始终给清单当前尺寸。画布位置只存清单，由插件独占写入（watch 到新 frame 文件即读 meta、自动摆位补清单）。agent 不写清单、不设专用写入 tool（frame 增删改全走原生文件工具），专用 tool 只有骨架创建（vetd_create）、视觉反馈（vetd_screenshot）与构建状态查询（vetd_status）。
-_Avoid_: 叫「页面」「artboard」；把 frame 理解为静态 HTML 文件（早期设想，已被工程路线取代）；让 agent 直改 x.vetd 清单。
+`frames/` 中的 TSX 文件描述可以在画布上独立定位和调整尺寸的视口。下划线开头的文件用于共享布局。画框源码中的 `frame` 元数据提供初始宽高和标题。用户拖动或调整尺寸后，插件将当前状态写入 `design.json`。选中画框或其内部元素时，附给 Agent 的信息包含当前尺寸。Agent 编辑源码，插件维护布局清单。
 
 ### 共享引擎（design engine）
 
-「Vetta UI Design」插件托管的**单一** vite + React + Tailwind v4 模板工程：锁死版本、预装 node_modules（随插件预置或首启一次性下载），内含 @iconify/tailwind4 与 JSX 源码插桩（dev 注入 `data-source` 文件:行号，生产构建不注入）。每个打开的 .vetd 由引擎挂载其 [[旁挂目录（.vetd.d)]] 源码起一个 vite dev server（依赖宿主长驻进程 SDK 与托管 Node 运行时），画布 iframe 指向 localhost 获得 HMR。设计文档自身永不携带依赖与工具链。
-_Avoid_: 每个 .vetd 各自一套 node_modules / 各自 npm install。
+设计引擎为当前设计挂载 Vite、React 与 Tailwind，提供画框预览、源码定位和热更新。每份设计可以通过自己的 `package.json` 声明额外依赖。预览、截图和导出共享引擎，前台画布关闭后仍有任务使用的引擎会保留到任务结束。导出临时目录为 `.567d-build/`。详见 [设计画廊](docs/desktop/design-gallery.md)。

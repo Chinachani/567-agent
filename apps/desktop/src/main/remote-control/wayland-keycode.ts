@@ -74,3 +74,24 @@ const namedCodes: Record<string, number> = {
 	MetaLeft: 125,
 	MetaRight: 126,
 };
+
+// Short confirmed Latin words should also work in terminals where Ctrl+V is quoted-insert.
+// Keep multiline drafts and non-Latin candidates on the explicit paste path.
+export function waylandTypingKeys(text: string): Array<[number, number]> | undefined {
+	if (!/^[A-Za-z0-9 ]{1,32}$/.test(text) || text.includes("\n")) return undefined;
+	const events: Array<[number, number]> = [];
+	for (const character of text) {
+		const code =
+			character === " "
+				? namedCodes.Space
+				: /[0-9]/.test(character)
+					? waylandKeycode(`Digit${character}`)
+					: letterCodes[character.toUpperCase()];
+		if (code === undefined) return undefined;
+		const shifted = /[A-Z]/.test(character);
+		if (shifted) events.push([namedCodes.ShiftLeft, 1]);
+		events.push([code, 1], [code, 0]);
+		if (shifted) events.push([namedCodes.ShiftLeft, 0]);
+	}
+	return events;
+}

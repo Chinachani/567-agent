@@ -19,7 +19,8 @@
 		"directory": "packages/npm-compat/plugin-cli"
 	},
 	"bin": {
-		"vetta-plugin-cli": "./dist/bin/vetta-plugin-cli.js"
+		"567-plugin-cli": "./dist/bin/567-plugin-cli.js",
+		"vetta-plugin-cli": "./dist/bin/567-plugin-cli.js"
 	},
 	"files": [
 		"dist",

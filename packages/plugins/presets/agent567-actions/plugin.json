@@ -1,0 +1,16 @@
+{
+	"id": "agent567-actions",
+	"name": "%plugin.name%",
+	"icon": "icon.png",
+	"version": "0.1.2",
+	"pluginApiVersion": "^2.0.0",
+	"entry": "dist/mf-manifest.json",
+	"moduleFederation": {
+		"remoteName": "agent567_actions",
+		"expose": "./plugin"
+	},
+	"permissions": ["app.actions.register", "app.actionHandler.execute"],
+	"description": "%plugin.description%",
+	"author": "567 Agent",
+	"defaultLocale": "zh"
+}

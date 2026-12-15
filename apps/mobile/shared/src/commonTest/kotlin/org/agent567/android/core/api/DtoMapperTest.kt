@@ -72,6 +72,5 @@ class DtoMapperTest {
         assertEquals("567_token_xyz", session.refreshToken)
         assertEquals("Test User", session.user.nickname)
         assertEquals(5000000L, session.user.quota)
-        assertEquals(10.0, session.user.quotaUsd)
     }
 }

@@ -912,9 +912,17 @@
 					"hint": "This run reached its model-call limit. Send another message to continue.",
 					"action": "Adjust call limit"
 				},
+				"tool_round_limit": {
+					"title": "Tool calls paused",
+					"hint": "This request reached its tool round limit. Choose Continue to start a new turn with the existing results."
+				},
 				"persistence": {
 					"title": "Session state could not be saved",
 					"hint": "Reopen the session and check its history before continuing. If this keeps happening, copy the details for support."
+				},
+				"non_stream_response": {
+					"title": "The service returned a non-streaming response",
+					"hint": "The app requested a stream but the JSON response contained no stream events. Check streaming settings on the model or gateway before retrying."
 				},
 				"empty_response": {
 					"title": "The model returned an empty response",
@@ -1203,6 +1211,10 @@
 		"skillButtonTitle": "Skills"
 	},
 	"slashPanel": {
+		"directImage": {
+			"label": "Direct image",
+			"description": "Skip the chat model, use the configured image model, and open the canvas"
+		},
 		"compaction": {
 			"label": "Compact context",
 			"description": "Compact this chat's context ({{percent}}% used)",
@@ -1532,7 +1544,7 @@
 			"thinking": "The model is processing context.",
 			"responding": "Receiving model output.",
 			"waiting": "The request is active; no displayable output has arrived yet.",
-			"failed": "Existing results are kept. Review this reply’s error before continuing from history.",
+			"failed": "This turn was saved. Review and resolve the error first.",
 			"stopped": "Existing results are kept. The task will not resume or run again automatically.",
 			"paused": "Progress is kept. Review completed actions before resuming.",
 			"blocked": "Review the goal and reply error, resolve the blocker, then resume.",
@@ -1543,6 +1555,15 @@
 		"tool": "Current tool: {{name}}",
 		"retry": "Retry {{attempt}} / {{max}}; keeping the existing task.",
 		"continue": "Continue from history",
+		"resumeAction": "Continue",
+		"retryAction": "Retry",
+		"retryPending": "Retrying…",
+		"confirmRetry": "Confirm retry",
+		"retryTitle": "Retry this turn?",
+		"retryBody": "Retrying from saved history may repeat earlier steps and incur model costs. Check any external actions first. Your draft will be kept.",
+		"partialBody": "Send a follow-up asking the model to use existing results, quoting the end of the interrupted reply if available. Your history and draft will be kept. Model costs may apply and existing tool permissions remain active. Check any uncertain external actions first.",
+		"continueText": "Continue where you left off and provide only the remaining content. Use existing tool results and verify uncertain actions before proceeding to avoid repeating them. The following quote from your previous reply only marks the stopping point: {{excerpt}}",
+		"continueTools": "Continue where you left off, using existing tool results. Complete only the remaining steps. Verify uncertain actions before proceeding to avoid repeating them.",
 		"elapsed": "Running for {{duration}}",
 		"resuming": "Resuming…",
 		"stop": "Stop",

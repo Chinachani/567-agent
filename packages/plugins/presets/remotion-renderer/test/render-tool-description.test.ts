@@ -6,7 +6,21 @@
  */
 import type { PluginContext } from "@vetta-org/plugin-sdk";
 import { describe, expect, it } from "vitest";
-import { registerRenderTool } from "../src/tools/render-tool";
+import { registerRenderTool, selectRenderProvider } from "../src/tools/render-tool";
+
+it("prefers 567 project documents and negotiates legacy-only composition providers", () => {
+	const current = "application/vnd.567agent.remotion-project+json";
+	const previous = "application/vnd.vetta.remotion-project+json";
+	const provider = (documentMimeTypes: string[]) => ({
+		id: "remotion-renderer:local",
+		ownerId: "remotion-renderer",
+		protocolVersion: 1,
+		capabilities: [{ operation: "compose" as const, documentMimeTypes, outputMimeTypes: ["video/mp4"] }],
+	});
+	expect(selectRenderProvider([provider([previous, current])])?.mimeType).toBe(current);
+	expect(selectRenderProvider([provider([previous])])?.mimeType).toBe(previous);
+	expect(selectRenderProvider([provider(["text/plain"])])).toBeUndefined();
+});
 
 interface Registration {
 	name: string;

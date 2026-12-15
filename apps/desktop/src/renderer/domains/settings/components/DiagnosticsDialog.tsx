@@ -4,6 +4,13 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useDiagnosticsReport } from "./useDiagnosticsReport";
 
+const operationLabels = {
+	check: { pending: "diagnostics.working", failed: "diagnostics.failed" },
+	repair: { pending: "diagnostics.working", failed: "diagnostics.failed" },
+	export: { pending: "diagnostics.exporting", failed: "diagnostics.exportFailed" },
+	locate: { pending: "diagnostics.locating", failed: "diagnostics.locateFailed" },
+} as const;
+
 export function DiagnosticsDialog({
 	open,
 	onOpenChange,
@@ -13,26 +20,27 @@ export function DiagnosticsDialog({
 }): JSX.Element {
 	const { t } = useTranslation("settings");
 	const model = useDiagnosticsReport(open);
-	const [includeLogs, setIncludeLogs] = useState(false);
+	const logs = model.exported?.logs;
 	const [confirm, setConfirm] = useState(false);
+	const exportMessage = !logs
+		? t("diagnostics.summaryReady")
+		: logs.files || logs.entries
+			? t("diagnostics.logsReady", { files: logs.files, entries: logs.entries })
+			: t("diagnostics.empty");
 	return (
-		<Dialog open={open} onOpenChange={onOpenChange}>
-			<DialogContent className="h-[min(80dvh,760px)] min-w-0 max-w-[min(44rem,calc(100%-2rem))] grid-rows-[auto_minmax(0,1fr)_auto] overflow-hidden">
+		<Dialog
+			open={open}
+			onOpenChange={(next) => {
+				setConfirm(false);
+				onOpenChange(next);
+			}}
+		>
+			<DialogContent className="h-[min(80dvh,760px)] min-w-0 max-w-[min(44rem,calc(100%-2rem))] grid-rows-[auto_minmax(5rem,1fr)_auto] overflow-y-auto">
 				<DialogHeader>
 					<DialogTitle>{t("diagnostics.title")}</DialogTitle>
 					<DialogDescription>{t("diagnostics.description")}</DialogDescription>
 				</DialogHeader>
 				<div className="min-h-0 min-w-0 space-y-4 overflow-y-auto overscroll-contain [overflow-wrap:anywhere] [scrollbar-gutter:stable]">
-					{model.busy && (
-						<p role="status" className="text-[12px] text-muted-foreground">
-							{t("diagnostics.working")}
-						</p>
-					)}
-					{model.error && (
-						<p role="alert" className="text-[12px] text-destructive">
-							{t("diagnostics.failed")}
-						</p>
-					)}
 					<div className="divide-y divide-border/40 rounded-xl border border-border/50 px-4">
 						{model.report?.checks.map((check) => (
 							<div key={check.id} className="py-3">
@@ -66,19 +74,6 @@ export function DiagnosticsDialog({
 							</pre>
 						</details>
 					)}
-					<label className="flex items-start gap-2 text-[12px]">
-						<input
-							type="checkbox"
-							checked={includeLogs}
-							onChange={(event) => setIncludeLogs(event.target.checked)}
-						/>
-						<span>
-							{t("diagnostics.includeLogs")}
-							<span className="mt-1 block text-[11px] text-muted-foreground">{t("diagnostics.privacy")}</span>
-						</span>
-					</label>
-				</div>
-				<div className="shrink-0 space-y-3 border-t border-border/40 pt-3">
 					{confirm && (
 						<div className="space-y-2 rounded-xl border border-border/50 bg-muted/40 p-3">
 							<p className="text-[12px]">{t("diagnostics.repairConfirm")}</p>
@@ -89,7 +84,7 @@ export function DiagnosticsDialog({
 									disabled={model.busy}
 									onClick={() => {
 										setConfirm(false);
-										void model.run(true);
+										void model.perform("repair");
 									}}
 								>
 									{t("diagnostics.confirmRepair")}
@@ -101,19 +96,51 @@ export function DiagnosticsDialog({
 						</div>
 					)}
 					<div className="flex flex-wrap justify-end gap-2">
-						<Button size="sm" variant="ghost" disabled={model.busy} onClick={() => void model.run()}>
+						<Button size="sm" variant="ghost" disabled={model.busy} onClick={() => void model.perform("check")}>
 							{t("diagnostics.refresh")}
 						</Button>
 						<Button size="sm" variant="outline" disabled={model.busy} onClick={() => setConfirm(true)}>
 							{t("diagnostics.repair")}
 						</Button>
+					</div>
+				</div>
+				<div className="min-w-0 space-y-2 border-t border-border/40 pt-3 text-[12px]">
+					{model.operation && <p role="status">{t(operationLabels[model.operation].pending)}</p>}
+					{model.error && (
+						<p role="alert" className="text-destructive">
+							{t(operationLabels[model.error].failed)}
+						</p>
+					)}
+					{model.exported && (
+						<div role="status">
+							<p>{exportMessage}</p>
+							{logs && logs.unavailable > 0 && <p>{t("diagnostics.partial")}</p>}
+							<p className="max-h-16 select-text overflow-y-auto break-all text-muted-foreground">
+								{model.exported.zipPath}
+							</p>
+						</div>
+					)}
+					<p className="text-muted-foreground">{t("diagnostics.privacy")}</p>
+					<div className="flex flex-wrap items-center justify-end gap-2">
+						<Button
+							size="sm"
+							className="mr-auto"
+							variant="ghost"
+							disabled={model.busy}
+							onClick={() => void model.perform("locate")}
+						>
+							{t("diagnostics.locate")}
+						</Button>
+						<Button size="sm" variant="outline" disabled={model.busy} onClick={() => void model.perform("export")}>
+							{t("diagnostics.export")}
+						</Button>
 						<Button
 							size="sm"
 							variant="primary"
-							disabled={model.busy || !model.report}
-							onClick={() => void model.exportBundle(includeLogs)}
+							disabled={model.busy}
+							onClick={() => void model.perform("export", true)}
 						>
-							{t("diagnostics.export")}
+							{t("diagnostics.includeLogs")}
 						</Button>
 					</div>
 				</div>

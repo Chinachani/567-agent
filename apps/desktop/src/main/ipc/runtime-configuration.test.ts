@@ -1,4 +1,7 @@
-import { CODING_AGENT_MODEL_CALL_LIMIT_CONFIGURATION_ID } from "@567agent/coding-agent/settings";
+import {
+	CODING_AGENT_MODEL_CALL_LIMIT_CONFIGURATION_ID,
+	CODING_AGENT_TOOL_ROUND_LIMIT_CONFIGURATION,
+} from "@567agent/coding-agent/settings";
 import type { IpcRenderer, WebContents } from "electron";
 import { beforeEach, expect, it, vi } from "vitest";
 import { createRuntimeConfigurationApi } from "../../preload/apis/runtime-configuration.js";
@@ -62,6 +65,10 @@ it("guards runtime settings and carries model-call edits through preload, persis
 			)?.value,
 		).toEqual({ enabled: false, maxCalls: 350 });
 		await expect(api.set(CODING_AGENT_MODEL_CALL_LIMIT_CONFIGURATION_ID, { maxCalls: 0 })).rejects.toThrow();
+		const toolLimitId = CODING_AGENT_TOOL_ROUND_LIMIT_CONFIGURATION.id;
+		await api.set(toolLimitId, { enabled: true, maxRounds: 3 });
+		await expect(api.set(toolLimitId, { maxRounds: 0 })).rejects.toThrow();
+		expect(document).toMatchObject({ toolRoundLimit: { enabled: true, maxRounds: 3 } });
 		expect(document.custom).toBe("keep");
 	} finally {
 		dispose();

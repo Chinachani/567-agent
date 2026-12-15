@@ -28,7 +28,7 @@ export interface ClaudeHookDiscoveryResult {
 	diagnostics: HookDiagnostic[];
 }
 
-/** Events Vetta host can fire and this profile can load. */
+/** Events 567 Agent host can fire and this profile can load. */
 const SUPPORTED_EVENT_NAMES: readonly HookEventName[] = [
 	"SessionStart",
 	"SessionEnd",
@@ -188,7 +188,7 @@ function appendDocument(
 		if (!SUPPORTED_EVENT_SET.has(eventName)) {
 			diagnostics.push({
 				code: "unsupported_event",
-				message: `unsupported Claude hook event ${JSON.stringify(eventName)} in this Vetta profile (${CLAUDE_CODE_HOOK_PROFILE_ID})`,
+				message: `unsupported Claude hook event ${JSON.stringify(eventName)} in this 567 Agent profile (${CLAUDE_CODE_HOOK_PROFILE_ID})`,
 				sourcePath,
 			});
 			continue;

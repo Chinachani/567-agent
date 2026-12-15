@@ -56,7 +56,7 @@ describe("vettaPluginFederation production build", () => {
 		const sources = await Promise.all(
 			assets.filter((file) => file.endsWith(".js")).map((file) => readFile(join(rootDir, "dist", "assets", file), "utf8")),
 		);
-		expect(sources.join("\n")).toContain("vetta-host://ui");
+		expect(sources.join("\n")).toContain("agent567-host://ui");
 	});
 
 	it(

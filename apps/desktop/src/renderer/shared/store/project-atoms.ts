@@ -1,4 +1,5 @@
 import type { RuntimeSessionAccess } from "@567agent/runtime-core";
+import { readPreference, WORKSPACE_PATH_STORAGE_KEY, writePreference } from "@shared/lib/local-preferences";
 import { isSubPath, pathBasename } from "@shared/lib/utils";
 import { atom } from "jotai";
 import { SCHEDULE_SESSION_MARKER } from "../../../shared/scheduled-session";
@@ -105,7 +106,7 @@ export const expandedProjectsAtom = atom<Set<string>>(new Set<string>());
 export const sessionsMapAtom = atom<Map<string, SessionInfo[]>>(new Map<string, SessionInfo[]>());
 export const sessionLoadingCwdsAtom = atom<Set<string>>(new Set<string>());
 
-const SIDEBAR_SESSION_PINS_STORAGE_KEY = "vetta-sidebar-session-pins";
+const SIDEBAR_SESSION_PINS_STORAGE_KEY = "agent567-sidebar-session-pins";
 const SIDEBAR_SESSION_PINS_SCHEMA_VERSION = 1;
 
 interface StoredSidebarSessionPins {
@@ -135,7 +136,7 @@ export function parseSidebarSessionPins(value: unknown): Map<string, number> {
 
 function loadSidebarSessionPins(): Map<string, number> {
 	try {
-		const raw = localStorage.getItem(SIDEBAR_SESSION_PINS_STORAGE_KEY);
+		const raw = readPreference(SIDEBAR_SESSION_PINS_STORAGE_KEY);
 		return raw ? parseSidebarSessionPins(JSON.parse(raw) as unknown) : new Map();
 	} catch {
 		return new Map();
@@ -147,11 +148,7 @@ function persistSidebarSessionPins(pins: PinnedSessionPaths): void {
 		schemaVersion: SIDEBAR_SESSION_PINS_SCHEMA_VERSION,
 		pins: Array.from(pins, ([path, pinnedAt]) => ({ path, pinnedAt })),
 	};
-	try {
-		localStorage.setItem(SIDEBAR_SESSION_PINS_STORAGE_KEY, JSON.stringify(stored));
-	} catch {
-		// 隐私模式或配额不足时保留当前内存态；置顶只是本机 UI 偏好。
-	}
+	writePreference(SIDEBAR_SESSION_PINS_STORAGE_KEY, JSON.stringify(stored));
 }
 
 export function updatePinnedSessionPaths(
@@ -185,12 +182,12 @@ export const removePinnedSessionsAtom = atom(null, (get, set, paths: Iterable<st
 	set(pinnedSessionPathsAtom, next);
 });
 
-export const SIDEBAR_WIDTH_STORAGE_KEY = "vetta-sidebar-width";
+export const SIDEBAR_WIDTH_STORAGE_KEY = "agent567-sidebar-width";
 export const SIDEBAR_WIDTH_DEFAULT = 220;
 /** 与 useSidebarModel.MIN_WIDTH 保持一致 */
 export const SIDEBAR_WIDTH_MIN = 180;
 const readSidebarWidth = (): number => {
-	const raw = localStorage.getItem(SIDEBAR_WIDTH_STORAGE_KEY);
+	const raw = readPreference(SIDEBAR_WIDTH_STORAGE_KEY);
 	if (raw == null) return SIDEBAR_WIDTH_DEFAULT;
 	const n = Number(raw);
 	if (!Number.isFinite(n) || n <= 0) return SIDEBAR_WIDTH_DEFAULT;
@@ -224,7 +221,7 @@ export function conversationFilterSource(filter: DefaultConversationFilter): Def
 	return filter === "claw" ? "claw" : "conversation";
 }
 
-const DEFAULT_CONVERSATION_FILTER_STORAGE_KEY = "vetta-default-conversation-filter";
+const DEFAULT_CONVERSATION_FILTER_STORAGE_KEY = "agent567-default-conversation-filter";
 const DEFAULT_CONVERSATION_FILTER_SCHEMA_VERSION = 1;
 
 interface StoredDefaultConversationFilter {
@@ -246,7 +243,7 @@ export function parseDefaultConversationFilter(value: unknown): DefaultConversat
 
 function loadDefaultConversationFilter(): DefaultConversationFilter {
 	try {
-		const raw = localStorage.getItem(DEFAULT_CONVERSATION_FILTER_STORAGE_KEY);
+		const raw = readPreference(DEFAULT_CONVERSATION_FILTER_STORAGE_KEY);
 		return raw ? parseDefaultConversationFilter(JSON.parse(raw) as unknown) : "conversation";
 	} catch {
 		return "conversation";
@@ -258,11 +255,7 @@ function persistDefaultConversationFilter(filter: DefaultConversationFilter): vo
 		schemaVersion: DEFAULT_CONVERSATION_FILTER_SCHEMA_VERSION,
 		filter,
 	};
-	try {
-		localStorage.setItem(DEFAULT_CONVERSATION_FILTER_STORAGE_KEY, JSON.stringify(stored));
-	} catch {
-		// 隐私模式或配额不足时保留当前内存态；筛选档位只是本机 UI 偏好。
-	}
+	writePreference(DEFAULT_CONVERSATION_FILTER_STORAGE_KEY, JSON.stringify(stored));
 }
 
 const defaultConversationFilterStateAtom = atom<DefaultConversationFilter>(loadDefaultConversationFilter());
@@ -277,7 +270,7 @@ export const defaultConversationFilterAtom = atom(
 export const sidebarCollapsedAtom = atom<boolean>(false);
 
 const DEFAULT_WORKSPACE = "~/.567agent/workspace";
-const storedWorkspacePath = localStorage.getItem("vetta-workspace-path");
+const storedWorkspacePath = readPreference(WORKSPACE_PATH_STORAGE_KEY);
 export const workspacePathAtom = atom<string>(
 	storedWorkspacePath === "~/.567agent/workspace" ? DEFAULT_WORKSPACE : storedWorkspacePath || DEFAULT_WORKSPACE,
 );

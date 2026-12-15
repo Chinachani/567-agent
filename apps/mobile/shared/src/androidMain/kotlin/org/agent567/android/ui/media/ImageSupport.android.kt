@@ -259,45 +259,34 @@ actual fun rememberImageSaver(): (MessageImage, (Boolean, String) -> Unit) -> Un
 private fun saveMessageImageToGallery(context: Context, image: MessageImage): Pair<Boolean, String> {
     return try {
         val mimeType = image.mimeType.takeIf { it.startsWith("image/") } ?: "image/png"
-        val suppliedName = image.fileName.orEmpty()
-            .substringAfterLast('/')
-            .substringAfterLast('\\')
-            .filterNot { it.isISOControl() }
-        val baseName = suppliedName.substringBeforeLast('.', suppliedName)
-            .trim('.', ' ')
-            .take(80)
-            .ifBlank { "567_Agent_${System.currentTimeMillis()}" }
-        // Derive the suffix from the payload MIME type; user supplied filenames
-        // may have a stale extension (notably HEIC images renamed as JPEG).
-        val filename = "$baseName.${mimeType.fileExtension()}"
+        val filename = galleryImageName(image, System.currentTimeMillis())
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, filename)
                 put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
-                put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/567Agent")
+                put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/$GALLERY_DIRECTORY")
             }
             val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
             if (uri == null) {
                 false to "无法创建相册图片"
             } else {
-                val saved = openImageStream(image)?.use { input ->
-                    context.contentResolver.openOutputStream(uri)?.use { output -> input.copyTo(output) }
-                } != null
-                if (!saved) context.contentResolver.delete(uri, null, null)
-                if (saved) true to "图片已保存至系统相册" else false to "保存失败，请重试"
+                var saved = false
+                try {
+                    saved = openImageStream(image)?.use { input ->
+                        context.contentResolver.openOutputStream(uri)?.use { output -> input.copyTo(output) }
+                    } != null
+                    if (saved) true to "图片已保存至系统相册" else false to "保存失败，请重试"
+                } finally {
+                    if (!saved) context.contentResolver.delete(uri, null, null)
+                }
             }
         } else {
             val imagesDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
-            val appDir = File(imagesDir, "567Agent").apply { if (!exists()) mkdirs() }
-            val file = File(appDir, filename)
-            val saved = openImageStream(image)?.use { input -> file.outputStream().use { output -> input.copyTo(output) } } != null
-            if (saved) {
-                android.media.MediaScannerConnection.scanFile(context, arrayOf(file.absolutePath), arrayOf(mimeType), null)
-                true to "图片已保存至系统相册"
-            } else {
-                file.delete()
-                false to "保存失败，请重试"
-            }
+            val appDir = File(imagesDir, GALLERY_DIRECTORY)
+            val file = openImageStream(image)?.use { writeGalleryImage(appDir, filename, it) }
+                ?: return false to "保存失败，请重试"
+            android.media.MediaScannerConnection.scanFile(context, arrayOf(file.absolutePath), arrayOf(mimeType), null)
+            true to "图片已保存至系统相册"
         }
     } catch (error: Exception) {
         false to "保存异常: ${error.message}"
@@ -333,15 +322,3 @@ private fun InputStream.readUpTo(maxBytes: Int): ByteArray {
 }
 
 private const val MAX_MESSAGE_IMAGE_BASE64_CHARS = 16 * 1024 * 1024 + 16
-
-private fun String.fileExtension(): String = when (lowercase()) {
-    "image/jpeg", "image/jpg" -> "jpg"
-    "image/webp" -> "webp"
-    "image/gif" -> "gif"
-    "image/heic" -> "heic"
-    "image/heif" -> "heif"
-    "image/avif" -> "avif"
-    "image/heic-sequence" -> "heic"
-    "image/heif-sequence" -> "heif"
-    else -> "png"
-}

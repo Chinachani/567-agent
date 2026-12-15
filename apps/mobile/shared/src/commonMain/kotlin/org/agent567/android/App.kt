@@ -19,6 +19,11 @@ fun App(
     onNotificationHandled: () -> Unit = {},
     sharedContent: org.agent567.android.domain.session.SharedDraftContent? = null,
     onSharedTextHandled: (String) -> Unit = {},
+    pendingWorkspaceDirectoryUri: String? = null,
+    onWorkspaceDirectoryHandled: (String) -> Unit = {},
+    onRequestWorkspaceDirectory: () -> Unit = {},
+    onCopyTermuxCommand: (String) -> Unit = {},
+    onOpenTermux: () -> Unit = {},
 ) {
     CompositionLocalProvider(LocalAppContainer provides container) {
         RootApp(
@@ -30,6 +35,11 @@ fun App(
             onNotificationHandled = onNotificationHandled,
             sharedContent = sharedContent,
             onSharedTextHandled = onSharedTextHandled,
+            pendingWorkspaceDirectoryUri = pendingWorkspaceDirectoryUri,
+            onWorkspaceDirectoryHandled = onWorkspaceDirectoryHandled,
+            onRequestWorkspaceDirectory = onRequestWorkspaceDirectory,
+            onCopyTermuxCommand = onCopyTermuxCommand,
+            onOpenTermux = onOpenTermux,
         )
     }
 }

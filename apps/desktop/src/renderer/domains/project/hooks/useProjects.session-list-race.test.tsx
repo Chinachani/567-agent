@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { sessionsMapAtom, type SessionInfo } from "@shared/store/atoms";
+import { i18n, initI18n } from "@shared/i18n";
+import { confirmDialogAtom, sessionsMapAtom, type SessionInfo } from "@shared/store/atoms";
 import { act, renderHook } from "@testing-library/react";
 import { getDefaultStore } from "jotai";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -17,14 +18,37 @@ const session: SessionInfo & { access: NonNullable<SessionInfo["access"]> } = {
 
 beforeEach(() => {
 	getDefaultStore().set(sessionsMapAtom, new Map());
+	getDefaultStore().set(confirmDialogAtom, null);
 	Object.defineProperty(window, "vetta", {
 		configurable: true,
 		value: {
 			im: { onSessionChanged: vi.fn() },
 			session: { onSessionsChanged: vi.fn(), listSessions: vi.fn(async () => [] as SessionInfo[]) },
 			config: { onProjectsChanged: vi.fn() },
+			dialog: { selectFolder: vi.fn(async () => cwd) },
+			project: { open: vi.fn(), create: vi.fn() },
 		},
 	});
+});
+
+it("requires a fresh folder and shows an actionable explanation for archived projects", async () => {
+	initI18n();
+	const { result } = renderHook(() => useProjectActions());
+	vi.mocked(window.agent567.project.create).mockRejectedValueOnce(
+		new Error("Error invoking remote method 'vetta:projects:create': Error: PROJECT_PATH_ARCHIVED"),
+	);
+	await expect(result.current.createProject("demo")).rejects.toThrow(i18n.t("project:newProjectDialog.archived"));
+	expect(window.agent567.project.create).toHaveBeenCalledWith({ name: "demo", ifExists: "reject" });
+});
+
+it("reports an open failure to all project entry points while a cancelled picker stays quiet", async () => {
+	const { result } = renderHook(() => useProjectActions());
+	vi.mocked(window.agent567.dialog.selectFolder).mockResolvedValueOnce(null);
+	await expect(result.current.openProject()).resolves.toBeNull();
+	expect(getDefaultStore().get(confirmDialogAtom)).toBeNull();
+	vi.mocked(window.agent567.project.open).mockRejectedValueOnce(new Error("folder unavailable"));
+	await expect(result.current.openProject()).resolves.toBeNull();
+	expect(getDefaultStore().get(confirmDialogAtom)?.message).toContain("folder unavailable");
 });
 
 afterEach(() => {

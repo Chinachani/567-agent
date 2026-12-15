@@ -17,6 +17,56 @@ afterEach(() => {
 	vi.restoreAllMocks();
 });
 
+it("keeps a new pairing when an older status read finishes late", async () => {
+	initI18n();
+	await i18n.changeLanguage("zh");
+	const idle = { status: "idle", autoShareScreen: false, inputEnabled: false, inputSupported: true } as const;
+	const connected = { ...idle, status: "connected", pairingId: "phone" } as const;
+	let finishInitialRead!: (state: RemotePairingState) => void;
+	const initialRead = new Promise<RemotePairingState>((resolve) => {
+		finishInitialRead = resolve;
+	});
+	const getState = vi.fn(async () => connected as RemotePairingState).mockReturnValueOnce(initialRead);
+	Object.defineProperty(window, "agent567", {
+		configurable: true,
+		value: { remotePairing: { getState, create: async () => connected } },
+	});
+	const user = userEvent.setup();
+	render(<RemotePairingSettings />);
+	expect(screen.getByText("默认公共中继").closest("details")?.open).toBe(false);
+	await user.click(screen.getByRole("button", { name: "生成二维码" }));
+	await screen.findByText("已连接");
+	await act(async () => finishInitialRead(idle));
+	expect(screen.getByText("已连接")).toBeTruthy();
+	expect(screen.getByRole("button", { name: "刷新二维码" })).toBeTruthy();
+});
+
+it("keeps the connection usable when IPC returns a failed preference change", async () => {
+	initI18n();
+	await i18n.changeLanguage("zh");
+	const connected = { status: "connected", pairingId: "phone", autoShareScreen: false, inputEnabled: false, inputSupported: true } as const;
+	const rejected = { ...connected, status: "error", errorCode: "operation_failed" } as const;
+	Object.defineProperty(window, "agent567", {
+		configurable: true,
+		value: { remotePairing: {
+			getState: async () => connected,
+			setInputEnabled: async () => rejected,
+			setAutoShareScreen: async () => rejected,
+		} },
+	});
+	const user = userEvent.setup();
+	render(<RemotePairingSettings />);
+	await screen.findByText("已连接");
+	const input = screen.getByRole("switch", { name: "允许远程输入" });
+	await user.click(input);
+	expect((await screen.findByRole("alert")).textContent).toContain("远程输入尚未获准");
+	await user.click(screen.getByRole("switch", { name: "自动共享屏幕" }));
+	expect(await screen.findByText(/自动共享设置未能保存/)).toBeTruthy();
+	expect(screen.getByText("已连接")).toBeTruthy();
+	expect(input.getAttribute("aria-checked")).toBe("false");
+	expect((input as HTMLButtonElement).disabled).toBe(false);
+});
+
 it("shows why remote input is unavailable and reports QR rendering errors", async () => {
 	initI18n();
 	await i18n.changeLanguage("en");
@@ -139,6 +189,7 @@ it("keeps the edited relay URL while users revoke the old pairing and generate a
 	});
 	const user = userEvent.setup();
 	render(<RemotePairingSettings />);
+	await user.click(screen.getByText("Relay settings"));
 	const relayInput = await screen.findByDisplayValue(pairing.relayBaseUrl!);
 	await user.clear(relayInput);
 	await user.type(relayInput, customRelay);
@@ -146,10 +197,15 @@ it("keeps the edited relay URL while users revoke the old pairing and generate a
 	expect((await screen.findByRole("alert")).textContent).toContain("Revoke the existing pairing");
 	expect(screen.getByDisplayValue(customRelay)).toBe(relayInput);
 	expect(localStorage.getItem("567.remote.relay_url")).toBeNull();
+	await user.click(screen.getByRole("button", { name: "Keep current relay" }));
+	expect(screen.getByDisplayValue("https://old-relay.example.invalid")).toBe(relayInput);
+	await user.clear(relayInput);
+	await user.type(relayInput, customRelay);
 	await user.click(screen.getByRole("button", { name: "Revoke pairing" }));
-	const generate = await screen.findByRole("button", { name: "Generate QR code" });
+	await screen.findByRole("button", { name: "Generate QR code" });
 	expect(screen.queryByRole("alert")).toBeNull();
-	await user.click(generate);
+	await user.click(relayInput);
+	await user.keyboard("{Enter}");
 	await waitFor(() => expect(localStorage.getItem("567.remote.relay_url")).toBe(customRelay));
 	expect(create).toHaveBeenLastCalledWith(customRelay);
 });

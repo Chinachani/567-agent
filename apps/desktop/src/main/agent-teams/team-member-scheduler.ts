@@ -1,8 +1,8 @@
-import { TeamOperationQueue } from "./team-operation-queue.js";
+import { KeyedOperationQueue } from "../keyed-operation-queue.js";
 
 /** A member owns one execution lane, independent of every other member's lane. */
 export class TeamMemberScheduler {
-	private readonly lanes = new TeamOperationQueue();
+	private readonly lanes = new KeyedOperationQueue();
 	private readonly pendingByTeam = new Map<string, number>();
 	private readonly waits = new Map<string, Map<string, number>>();
 

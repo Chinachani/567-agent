@@ -3,7 +3,7 @@ import type { RemoteInputMessage } from "@567agent/remote-desktop";
 import { type ClientInterface, Message, type MessageBus, sessionBus, Variant } from "dbus-next";
 import { getAppLogger } from "../logger.js";
 import type { RemoteCaptureTarget, SystemInputAdapter } from "./system-input.js";
-import { waylandKeycode } from "./wayland-keycode.js";
+import { waylandKeycode, waylandTypingKeys } from "./wayland-keycode.js";
 
 const destination = "org.freedesktop.portal.Desktop";
 const path = "/org/freedesktop/portal/desktop";
@@ -222,7 +222,10 @@ export function createWaylandInputAdapter(
 					if (current !== state) throw new Error("Remote input was revoked");
 					state.portal = portal;
 					notify(true);
-					log.info("Wayland input permission granted");
+					log.info("Wayland input permission granted", {
+						monitorRequested: Boolean(captureTarget),
+						pointerMode: state.absolute ? "absolute" : "relative",
+					});
 				})(),
 			).catch((error: unknown) => {
 				if (current === state) disable();
@@ -383,16 +386,19 @@ async function inject(
 		const code = waylandKeycode(message.code);
 		if (code !== undefined) await portal.NotifyKeyboardKeycode(session, {}, code, message.action === "down" ? 1 : 0);
 	} else if (message.type === "text") {
-		if (!writeText) throw new Error("Remote text paste is unavailable");
-		// Unicode keysyms are not consistently supported by compositors or input methods.
-		// Only explicitly submitted text is written; the user's clipboard is never read.
-		writeText(message.text);
-		for (const [code, state] of [
-			[29, 1],
-			[47, 1],
-			[47, 0],
-			[29, 0],
-		]) {
+		let events = waylandTypingKeys(message.text);
+		if (!events) {
+			if (!writeText) throw new Error("Remote text paste is unavailable");
+			// Unicode keysyms are not consistently supported by compositors or input methods.
+			writeText(message.text);
+			events = [
+				[29, 1],
+				[47, 1],
+				[47, 0],
+				[29, 0],
+			];
+		}
+		for (const [code, state] of events) {
 			if (!active()) return;
 			await portal.NotifyKeyboardKeycode(session, {}, code, state);
 		}
@@ -443,25 +449,25 @@ function matchPortalMonitor(value: unknown, target: RemoteCaptureTarget): Portal
 	const [id, properties]: unknown[] = stream;
 	if (!Number.isSafeInteger(id) || Number(id) <= 0 || !properties || typeof properties !== "object") return undefined;
 	const props = properties as Record<string, unknown>;
+	// Older portals omit optional identifying fields. Only a monitor-only request on
+	// a single-display desktop is unambiguous without them. Never infer the size.
 	const position = props.position instanceof Variant ? props.position.value : undefined;
 	const size = props.size instanceof Variant ? props.size.value : undefined;
 	const type = props.source_type instanceof Variant ? props.source_type.value : undefined;
-	if (type !== 1 || !Array.isArray(position) || !Array.isArray(size) || position.length !== 2 || size.length !== 2)
-		return undefined;
-	const [portalX, portalY] = position;
+	if (type !== 1 && !(target.soleMonitor && !("source_type" in props))) return undefined;
+	if (!Array.isArray(size) || size.length !== 2) return undefined;
 	const [portalWidth, portalHeight] = size;
-	if (
-		![portalX, portalY, portalWidth, portalHeight].every(
-			(entry) => (Number.isSafeInteger(entry) && entry > 0) || entry === 0,
-		)
-	)
-		return undefined;
+	if (![portalWidth, portalHeight].every((entry) => Number.isSafeInteger(entry) && entry > 0)) return undefined;
 	const scaleX = portalWidth / target.width;
 	const scaleY = portalHeight / target.height;
 	if (!Number.isFinite(scaleX) || !Number.isFinite(scaleY) || scaleX <= 0 || scaleY <= 0) return undefined;
 	// Uniform compositor scaling is expected. Keep the tolerance tight enough to
 	// reject a different monitor while accepting integer logical/physical ratios.
 	if (Math.abs(scaleX - scaleY) > 0.01 || scaleX < 0.5 || scaleX > 4) return undefined;
-	if (Math.abs(portalX - target.x * scaleX) > 1 || Math.abs(portalY - target.y * scaleY) > 1) return undefined;
+	if ("position" in props) {
+		if (!Array.isArray(position) || position.length !== 2 || !position.every(Number.isSafeInteger)) return undefined;
+		const [portalX, portalY] = position;
+		if (Math.abs(portalX - target.x * scaleX) > 1 || Math.abs(portalY - target.y * scaleY) > 1) return undefined;
+	} else if (!target.soleMonitor) return undefined;
 	return { stream: Number(id), width: portalWidth, height: portalHeight };
 }

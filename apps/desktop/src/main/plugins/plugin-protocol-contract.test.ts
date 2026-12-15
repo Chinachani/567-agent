@@ -6,7 +6,7 @@ import * as vettaUi from "../../../../../packages/ui/src/index.js";
 
 const protocolSource = readFileSync(new URL("./plugin-protocol.ts", import.meta.url), "utf8");
 
-describe("vetta-host plugin-sdk protocol", () => {
+describe("agent567-host plugin-sdk protocol", () => {
 	it("forwards every public runtime export", () => {
 		const forwardedExports = protocolSource
 			.split(/\r?\n/u)
@@ -18,7 +18,7 @@ describe("vetta-host plugin-sdk protocol", () => {
 	});
 });
 
-describe("vetta-host ui protocol", () => {
+describe("agent567-host ui protocol", () => {
 	it("forwards every public runtime export", () => {
 		const forwardedExports = protocolSource
 			.split(/\r?\n/u)
@@ -30,7 +30,7 @@ describe("vetta-host ui protocol", () => {
 	});
 });
 
-describe("vetta-host theme-ui plugin protocol", () => {
+describe("agent567-host theme-ui plugin protocol", () => {
 	it("forwards every public runtime export", () => {
 		const forwardedExports = protocolSource
 			.split(/\r?\n/u)

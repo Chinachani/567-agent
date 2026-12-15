@@ -1,4 +1,6 @@
+import { win32 } from "node:path";
 import type { SessionHistoryInfo } from "@567agent/runtime-core";
+import { PROJECT_STATE_DIRECTORY } from "../../config/project-state-paths.js";
 import {
 	DesktopConversationError,
 	type DesktopConversationService,
@@ -17,6 +19,7 @@ import {
 	waitConversationInputSchema,
 } from "./schemas.js";
 
+const EXAMPLE_SESSION_PATH = win32.join("C:\\project", PROJECT_STATE_DIRECTORY, "sessions", "session.jsonl");
 const DEFAULT_TIMEOUT_MS = 10 * 60 * 1_000;
 
 function validateInput(
@@ -157,7 +160,7 @@ export function createConversationDebugDefinitions(service: DesktopConversationS
 				{
 					description: "Continue a persistent conversation",
 					input: {
-						sessionPath: "C:\\project\\.vetta\\sessions\\session.jsonl",
+						sessionPath: EXAMPLE_SESSION_PATH,
 						prompt: "Now run the verification.",
 					},
 				},
@@ -202,7 +205,7 @@ export function createConversationDebugDefinitions(service: DesktopConversationS
 			examples: [
 				{
 					description: "Compact an existing conversation",
-					input: { sessionPath: "C:\\project\\.vetta\\sessions\\session.jsonl" },
+					input: { sessionPath: EXAMPLE_SESSION_PATH },
 				},
 			],
 			validateInput: (input) => validateInput(compactConversationInputSchema, input),

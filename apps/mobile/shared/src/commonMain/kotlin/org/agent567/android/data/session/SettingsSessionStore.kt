@@ -98,12 +98,32 @@ class SettingsSessionStore(
 
     override suspend fun hasDraft(sessionId: String): Boolean = withStorageLock { drafts.hasDraft(sessionId) }
 
+    override fun observeDraftPreviews(owner: String) = flow {
+        withStorageLock { drafts.initializePreviews(_sessions.value) }
+        emitAll(drafts.observePreviews(owner))
+    }
+
     override suspend fun getDraft(sessionId: String, owner: String): org.agent567.android.domain.session.SessionDraft =
-        withStorageLock { drafts.read(sessionId, owner) }
+        withStorageLock {
+            val draft = drafts.read(sessionId, owner)
+            if (draft.queue.isEmpty()) return@withStorageLock draft
+            // The process may have stopped after the message commit and before the draft flush.
+            val committed = buildSet {
+                for (message in messageFlow(sessionId).value) {
+                    add(message.id)
+                    addAll(message.insertedInputIds)
+                }
+            }
+            draft.copy(queue = draft.queue.filterNot { it.id in committed })
+        }
 
     override suspend fun saveDraft(sessionId: String, owner: String, draft: org.agent567.android.domain.session.SessionDraft) {
         withStorageLock {
-            if (_sessions.value.any { it.id == sessionId }) drafts.write(sessionId, owner, draft)
+            val session = _sessions.value.firstOrNull { it.id == sessionId }
+            if (sessionId == SessionStore.NEW_CHAT_DRAFT || session != null) {
+                val listable = session?.origin == ConversationOrigin.Cloud && session.assistantOwnerId == null
+                drafts.write(sessionId, owner, draft, listable)
+            }
         }
     }
 
@@ -114,6 +134,31 @@ class SettingsSessionStore(
         flowLru[sessionId]?.value?.map { it.taskHeader() } ?: readStoredTaskHeaders(sessionId)
     }
 
+    private fun assistantKey(ownerId: Long) = "agent567.session.assistant.selected.$ownerId"
+
+    override fun selectedAssistant(ownerId: Long): ChatSession? {
+        val selectedId = storage.getStringOrNull(assistantKey(ownerId))
+        val sessions = _sessions.value
+        return sessions.firstOrNull { it.id == selectedId && it.assistantOwnerId == ownerId }
+            ?: sessions.firstOrNull { it.assistantOwnerId == ownerId }
+    }
+
+    override fun selectAssistant(ownerId: Long, sessionId: String) {
+        require(_sessions.value.any { it.id == sessionId && it.assistantOwnerId == ownerId })
+        storage[assistantKey(ownerId)] = sessionId
+    }
+
+    override suspend fun renameAssistant(ownerId: Long, sessionId: String, title: String) {
+        withStorageLock {
+            require(title.isNotBlank())
+            val sessions = loadSessionsRaw().toMutableList()
+            val index = sessions.indexOfFirst { it.id == sessionId && it.assistantOwnerId == ownerId }
+            require(index >= 0)
+            sessions[index] = sessions[index].copy(title = title.trim(), titleManuallyEdited = true)
+            persistSessions(sessions)
+        }
+    }
+
     override suspend fun createSession(
         title: String,
         modelId: String?,
@@ -122,13 +167,25 @@ class SettingsSessionStore(
         remoteDeviceId: String?,
         remoteSessionId: String?,
         remoteSessionCreatedOnMobile: Boolean,
+        workspaceProjectId: String?,
+        assistantOwnerId: Long?,
+        createAdditionalAssistant: Boolean,
     ): ChatSession =
         withStorageLock {
+            val existing = loadSessionsRaw()
+            require(!createAdditionalAssistant || (assistantOwnerId != null && title.isNotBlank()))
+            if (assistantOwnerId != null) {
+                require(origin == ConversationOrigin.Cloud && remoteDeviceId == null && remoteSessionId == null)
+                if (!createAdditionalAssistant) {
+                    selectedAssistant(assistantOwnerId)?.let { return@withStorageLock it }
+                }
+            }
             val now = nowEpochMs()
             val session =
                 ChatSession(
                     id = newId(),
-                    title = title,
+                    title = if (createAdditionalAssistant) title.trim() else title,
+                    titleManuallyEdited = createAdditionalAssistant,
                     modelId = modelId,
                     modelName = modelName,
                     createdAtEpochMs = now,
@@ -137,17 +194,38 @@ class SettingsSessionStore(
                     remoteDeviceId = remoteDeviceId,
                     remoteSessionId = remoteSessionId,
                     remoteSessionCreatedOnMobile = remoteSessionCreatedOnMobile,
+                    workspaceProjectId = workspaceProjectId,
+                    assistantOwnerId = assistantOwnerId,
                 )
-            val next = (loadSessionsRaw() + session.toDto()).sortedByDescending { it.updatedAtEpochMs }
-            persistSessions(next)
-            messageFlow(session.id).value = emptyList()
-            persistMessages(session.id, emptyList())
+            val next = (existing + session.toDto()).sortedByDescending { it.updatedAtEpochMs }
+            persistMessageIndex(session.id, emptyList())
+            try {
+                persistSessions(next)
+            } catch (error: Throwable) {
+                storage.remove(messageIndexKey(session.id))
+                throw error
+            }
             session
         }
 
     override suspend fun updateSession(session: ChatSession) {
         withStorageLock {
-            val raw = loadSessionsRaw().map { if (it.id == session.id) session.toDto() else it }
+            val raw = loadSessionsRaw().map { stored ->
+                if (stored.id != session.id) return@map stored
+                val next = session.toDto()
+                if (stored.assistantOwnerId != null && stored.titleManuallyEdited) {
+                    next.copy(title = stored.title, titleManuallyEdited = true)
+                } else next
+            }
+            persistSessions(raw.sortedByDescending { it.updatedAtEpochMs })
+        }
+    }
+
+    override suspend fun bindWorkspaceProject(sessionId: String, projectId: String?) {
+        withStorageLock {
+            val raw = loadSessionsRaw().map { dto ->
+                if (dto.id == sessionId) dto.copy(workspaceProjectId = projectId, workspaceBindingInitialized = true) else dto
+            }
             persistSessions(raw.sortedByDescending { it.updatedAtEpochMs })
         }
     }
@@ -155,8 +233,14 @@ class SettingsSessionStore(
     override suspend fun deleteSession(id: String) {
         withStorageLock {
             drafts.delete(id)
+            if (id == SessionStore.NEW_CHAT_DRAFT) return@withStorageLock
             val messages = flowLru[id]?.value ?: loadMessages(id)
-            persistSessions(loadSessionsRaw().filterNot { it.id == id })
+            val sessions = loadSessionsRaw()
+            val owner = sessions.firstOrNull { it.id == id }?.assistantOwnerId
+            persistSessions(sessions.filterNot { it.id == id })
+            if (owner != null && storage.getStringOrNull(assistantKey(owner)) == id) {
+                storage.remove(assistantKey(owner))
+            }
             storage.remove(messagesKey(id))
             val messageIds = loadMessageIndex(id)
             messageIds.forEach { storage.remove(messageKey(id, it)) }
@@ -170,6 +254,66 @@ class SettingsSessionStore(
     }
 
     override suspend fun upsertMessage(message: LocalMessage) = withStorageLock { upsertMessageLocked(message) }
+
+    override suspend fun appendTurn(user: LocalMessage, assistant: LocalMessage): LocalMessage =
+        withStorageLock {
+            val id = user.sessionId
+            require(assistant.sessionId == id && assistant.id != user.id)
+            require(user.role == ChatRole.User && assistant.role == ChatRole.Assistant && assistant.status == MessageStatus.Streaming)
+            check(_sessions.value.any { it.id == id })
+            val flow = messageFlow(id)
+            val existing = flow.value
+            check(existing.none { it.id == user.id || it.id == assistant.id })
+            val writtenImages = mutableListOf<String>()
+            val savedUser: LocalMessage
+            val sorted: List<LocalMessage>
+            // Only publish the new index after both records exist. A failed second write
+            // must not leave a lone user message that will be repeated on retry.
+            try {
+                savedUser = normalizeMessageForPersistence(user, writtenImages)
+                val reply = normalizeMessageForPersistence(assistant, writtenImages)
+                sorted = (existing + savedUser + reply).sortedBy { it.createdAtEpochMs }
+                persistMessageRecord(savedUser)
+                persistMessageRecord(reply)
+                touchSession(id)
+                persistMessageIndex(id, sorted.map { it.id })
+            } catch (error: Throwable) {
+                storage.remove(messageKey(id, user.id))
+                storage.remove(messageKey(id, assistant.id))
+                writtenImages.forEach(imageFiles::delete)
+                throw error
+            }
+            activeWritingSessionIds.add(id)
+            flow.value = sorted
+            savedUser
+        }
+
+    override suspend fun updatePendingQuestion(sessionId: String, requestId: String, question: PendingQuestion?) {
+        withStorageLock {
+            if (_sessions.value.none { it.id == sessionId }) return@withStorageLock
+            val flow = messageFlow(sessionId)
+            val rows = flow.value
+            val index = rows.indexOfLast {
+                it.role == ChatRole.Assistant && it.pendingQuestion?.requestId == requestId
+            }
+            val row = rows.getOrNull(index) ?: return@withStorageLock
+            val current = row.pendingQuestion ?: return@withStorageLock
+            if (current.sessionId != sessionId) return@withStorageLock
+            if (question != null && (question.sessionId != sessionId || question.requestId != requestId ||
+                    current.isSandboxApproval || question.isSandboxApproval || question.questions != current.questions)) {
+                return@withStorageLock
+            }
+            val updated = row.copy(pendingQuestion = question?.copy(customAnswers = emptyMap()))
+            if (row.status == MessageStatus.Streaming) {
+                // Restart prefers the checkpoint over the indexed streaming row.
+                storage[streamingMessageKey(sessionId)] =
+                    Agent567Json.encodeToString(MessageDto.serializer(), normalizeMessageForPersistence(updated).toDto())
+            } else {
+                persistMessageRecord(updated)
+            }
+            flow.value = rows.toMutableList().also { it[index] = updated }
+        }
+    }
 
     override suspend fun finishStreamingMessage(message: LocalMessage) {
         require(message.status != MessageStatus.Streaming)
@@ -221,9 +365,12 @@ class SettingsSessionStore(
             evictInactiveFlowsLocked()
         }
 
-        // 触摸会话更新时间。标题由发送首条消息后的 AI 命名流程生成。
+        touchSession(message.sessionId)
+    }
+
+    private fun touchSession(sessionId: String) {
         val sessions = loadSessionsRaw().toMutableList()
-        val sIdx = sessions.indexOfFirst { it.id == message.sessionId }
+        val sIdx = sessions.indexOfFirst { it.id == sessionId }
         if (sIdx >= 0) {
             sessions[sIdx] = sessions[sIdx].copy(updatedAtEpochMs = nowEpochMs())
             persistSessions(sessions.sortedByDescending { it.updatedAtEpochMs })
@@ -270,7 +417,8 @@ class SettingsSessionStore(
         withStorageLock {
             val (flow, index) = activeRow(message) ?: return@withStorageLock
             // A snapshot carries already persisted image references; this also enforces store bounds.
-            val bounded = normalizeMessageForPersistence(message.withSavedImages(flow.value[index]))
+            val current = flow.value[index]
+            val bounded = normalizeMessageForPersistence(message.withSavedImages(current).copy(pendingQuestion = current.pendingQuestion))
             storage[streamingMessageKey(message.sessionId)] = Agent567Json.encodeToString(MessageDto.serializer(), bounded.toDto())
         }
     }
@@ -356,12 +504,25 @@ class SettingsSessionStore(
             require(archive.messages.map { it.sessionId }.distinct().size == archive.messages.size) { "迁移文件包含重复消息列表" }
 
             val sessionIds = archive.sessions.mapTo(mutableSetOf()) { it.id }
+            require(SessionStore.NEW_CHAT_DRAFT !in sessionIds) { "迁移文件中的会话编号与新对话草稿冲突" }
             require(archive.messages.all { it.sessionId in sessionIds }) { "迁移文件包含无效消息列表" }
             require(archive.messages.all { group -> group.items.all { it.sessionId == group.sessionId } }) { "迁移文件中的消息归属无效" }
             require(archive.messages.sumOf { it.items.size } <= MAX_MIGRATION_MESSAGES) { "迁移文件包含过多消息" }
 
-            val existingIds = loadSessionsRaw().mapTo(mutableSetOf()) { it.id }
+            val existing = loadSessionsRaw()
+            val existingIds = existing.mapTo(mutableSetOf()) { it.id }
             val imported = archive.sessions.filterNot { it.id in existingIds }
+            require(imported.all { session ->
+                session.assistantOwnerId == null || (session.origin == ConversationOrigin.Cloud.name &&
+                    session.remoteDeviceId == null && session.remoteSessionId == null && session.pendingRemoteTurn == null)
+            }) { "迁移文件中的助理会话无效" }
+            val importedOwners = imported.mapNotNullTo(mutableSetOf()) { it.assistantOwnerId }
+            for (session in existing) {
+                val owner = session.assistantOwnerId ?: continue
+                if (importedOwners.remove(owner) && !storage.hasKey(assistantKey(owner))) {
+                    storage[assistantKey(owner)] = session.id
+                }
+            }
             val importedIds = imported.mapTo(mutableSetOf()) { it.id }
             val messagesBySession = archive.messages.associateBy { it.sessionId }
 
@@ -373,7 +534,7 @@ class SettingsSessionStore(
                 storage.remove(streamingMessageKey(session.id))
                 messageFlow(session.id).value = persisted
             }
-            val mergedSessions = (loadSessionsRaw() + imported).sortedByDescending { it.updatedAtEpochMs }
+            val mergedSessions = (existing + imported).sortedByDescending { it.updatedAtEpochMs }
             persistSessions(mergedSessions)
             importedIds.size
         }
@@ -522,10 +683,14 @@ class SettingsSessionStore(
             runCatching { Agent567Json.decodeFromString(MessageIndexDto.serializer(), json).ids }.getOrDefault(emptyList())
         }.orEmpty()
 
-    private fun normalizeMessageForPersistence(message: LocalMessage): LocalMessage =
+    private fun normalizeMessageForPersistence(message: LocalMessage, writtenImages: MutableList<String>? = null): LocalMessage =
         message.copy(
             content = if (message.role == ChatRole.Assistant) message.content.boundedForStorage(MAX_STORED_ASSISTANT_CHARS) else message.content,
-            images = message.images.map(::persistImage),
+            images = message.images.map { image ->
+                val stored = persistImage(image)
+                if (image.storageKey == null) stored.storageKey?.let { writtenImages?.add(it) }
+                stored
+            },
             toolEvents = message.toolEvents.takeLast(MAX_STORED_TOOL_EVENTS).map { event ->
                 event.copy(
                     detail = event.detail?.boundedForStorage(MAX_STORED_TOOL_FIELD_CHARS),
@@ -834,9 +999,13 @@ private data class SessionDto(
     val remoteDeviceId: String? = null,
     val remoteSessionId: String? = null,
     val remoteSessionCreatedOnMobile: Boolean = false,
+    val workspaceProjectId: String? = null,
+    /** Legacy records can only restore a project ID that was saved on the conversation itself. */
+    val workspaceBindingInitialized: Boolean = false,
     val pendingRemoteTurn: PendingRemoteTurnDto? = null,
     val titleManuallyEdited: Boolean = false,
     val context: MobileSessionContext = MobileSessionContext(),
+    val assistantOwnerId: Long? = null,
 )
 
 // Legacy retryPreviousTurn and confirmedNotReceived fields are ignored when decoding.
@@ -878,6 +1047,8 @@ private data class MessageDto(
     val replayState: AssistantReplayState? = null,
     val toolCallId: String? = null,
     val awaitingDesktopHistory: Boolean = false,
+    val continuesAssistantId: String? = null,
+    val insertedInputIds: List<String> = emptyList(),
 )
 
 @Serializable
@@ -890,6 +1061,7 @@ private data class ToolTraceDto(
     val arguments: String? = null,
     val result: String? = null,
     val phaseLabel: String? = null,
+    val textOffset: Int? = null,
 )
 
 @Serializable
@@ -954,6 +1126,8 @@ private fun SessionDto.toDomain() =
         remoteDeviceId = remoteDeviceId,
         remoteSessionId = remoteSessionId,
         remoteSessionCreatedOnMobile = remoteSessionCreatedOnMobile,
+        workspaceProjectId = workspaceProjectId,
+        workspaceBindingInitialized = workspaceBindingInitialized,
         pendingRemoteTurn = pendingRemoteTurn?.let {
             PendingRemoteTurn(
                 turnId = it.turnId,
@@ -965,6 +1139,7 @@ private fun SessionDto.toDomain() =
         },
         titleManuallyEdited = titleManuallyEdited,
         context = context,
+        assistantOwnerId = assistantOwnerId,
     )
 
 private fun ChatSession.toDto() =
@@ -980,6 +1155,8 @@ private fun ChatSession.toDto() =
         remoteDeviceId = remoteDeviceId,
         remoteSessionId = remoteSessionId,
         remoteSessionCreatedOnMobile = remoteSessionCreatedOnMobile,
+        workspaceProjectId = workspaceProjectId,
+        workspaceBindingInitialized = workspaceBindingInitialized,
         pendingRemoteTurn = pendingRemoteTurn?.let {
             PendingRemoteTurnDto(
                 turnId = it.turnId,
@@ -991,6 +1168,7 @@ private fun ChatSession.toDto() =
         },
         titleManuallyEdited = titleManuallyEdited,
         context = context,
+        assistantOwnerId = assistantOwnerId,
     )
 
 private fun MessageDto.toDomain() =
@@ -1032,6 +1210,7 @@ private fun MessageDto.toDomain() =
                 arguments = it.arguments,
                 result = it.result,
                 phaseLabel = it.phaseLabel,
+                textOffset = it.textOffset,
             )
         },
         usage = usage?.let { TokenUsage(it.promptTokens, it.completionTokens, it.totalTokens) },
@@ -1041,6 +1220,8 @@ private fun MessageDto.toDomain() =
         replayState = replayState,
         toolCallId = toolCallId,
         awaitingDesktopHistory = awaitingDesktopHistory,
+        continuesAssistantId = continuesAssistantId,
+        insertedInputIds = insertedInputIds,
     )
 
 private fun LocalMessage.toDto() =
@@ -1076,15 +1257,19 @@ private fun LocalMessage.toDto() =
                 arguments = it.arguments,
                 result = it.result,
                 phaseLabel = it.phaseLabel,
+                textOffset = it.textOffset,
             )
         },
         usage = usage?.let { TokenUsageDto(it.promptTokens, it.completionTokens, it.totalTokens) },
         contextPercent = contextPercent,
-        pendingQuestion = pendingQuestion?.toDto(),
+        // A permission prompt is connection-scoped and must come back from the desktop after reconnect.
+        pendingQuestion = pendingQuestion?.takeUnless { it.isSandboxApproval }?.toDto(),
         sources = sources,
         replayState = replayState,
         toolCallId = toolCallId,
         awaitingDesktopHistory = awaitingDesktopHistory,
+        continuesAssistantId = continuesAssistantId,
+        insertedInputIds = insertedInputIds,
     )
 
 private fun PendingQuestionDto.toDomain() =

@@ -2,6 +2,7 @@ import { statSync } from "node:fs";
 import { isAbsolute, relative, sep } from "node:path";
 import type { InstalledPlugin } from "../../../preload/api-types/plugins.js";
 import { resolvePluginPresentationIcon } from "../../../shared/ability-presentation.js";
+import { PLUGIN_PROTOCOL_SCHEME } from "../../../shared/resource-protocols.js";
 import {
 	loadAbilityPackagePresentation,
 	type OpenMarketplacePresentation,
@@ -20,7 +21,7 @@ export function installedPluginAssetUrl(plugin: InstalledPlugin, absolutePath: s
 	const cacheVersion = plugin.devWatch
 		? Math.trunc(statSync(absolutePath).mtimeMs).toString(36)
 		: encodeURIComponent(plugin.activeVersion);
-	return `vetta-plugin://${plugin.id}/${resourcePath}?v=${cacheVersion}`;
+	return `${PLUGIN_PROTOCOL_SCHEME}://${plugin.id}/${resourcePath}?v=${cacheVersion}`;
 }
 
 export function loadInstalledPluginPackagePresentation(plugin: InstalledPlugin): OpenMarketplacePresentation | null {

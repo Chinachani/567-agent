@@ -1,6 +1,7 @@
 import type { ContextCompositionReport } from "@567agent/runtime-core";
+import { browserStorage, readPreference, removePreference, writePreference } from "@shared/lib/local-preferences";
 
-const STORAGE_KEY = "vetta-context-composition-cache-v1";
+const STORAGE_KEY = "agent567-context-composition-cache-v1";
 const MAX_ENTRIES = 10;
 
 const SECTION_KINDS = new Set(["instruction", "tool_schema", "history", "runtime_context", "user_input"]);
@@ -29,7 +30,7 @@ export function readCachedContextComposition(
 	storage: ContextCompositionStorage | null = browserStorage(),
 ): ContextCompositionReport | undefined {
 	if (!sessionPath || !storage) return undefined;
-	return readEnvelope(storage).entries.find((entry) => entry.sessionPath === sessionPath)?.report;
+	return readEnvelope(storage)?.entries.find((entry) => entry.sessionPath === sessionPath)?.report;
 }
 
 export function resolveSessionContextComposition(
@@ -50,12 +51,18 @@ export function writeCachedContextComposition(
 	storage: ContextCompositionStorage | null = browserStorage(),
 ): void {
 	if (!sessionPath || !storage) return;
+	const envelope = readEnvelope(storage);
+	if (!envelope) return;
 	const entries = [
 		{ sessionPath, report },
-		...readEnvelope(storage).entries.filter((entry) => entry.sessionPath !== sessionPath),
+		...envelope.entries.filter((entry) => entry.sessionPath !== sessionPath),
 	].slice(0, MAX_ENTRIES);
 	try {
-		storage.setItem(STORAGE_KEY, JSON.stringify({ version: 1, entries } satisfies ContextCompositionCacheEnvelope));
+		writePreference(
+			STORAGE_KEY,
+			JSON.stringify({ version: 1, entries } satisfies ContextCompositionCacheEnvelope),
+			storage,
+		);
 	} catch {
 		// localStorage quota/private-mode failures only disable restart restoration.
 	}
@@ -66,29 +73,32 @@ export function clearCachedContextComposition(
 	storage: ContextCompositionStorage | null = browserStorage(),
 ): void {
 	if (!sessionPath || !storage) return;
-	const entries = readEnvelope(storage).entries.filter((entry) => entry.sessionPath !== sessionPath);
+	const envelope = readEnvelope(storage);
+	if (!envelope) return;
+	const entries = envelope.entries.filter((entry) => entry.sessionPath !== sessionPath);
 	try {
 		if (entries.length === 0) {
-			storage.removeItem(STORAGE_KEY);
+			removePreference(STORAGE_KEY, storage);
 			return;
 		}
-		storage.setItem(STORAGE_KEY, JSON.stringify({ version: 1, entries } satisfies ContextCompositionCacheEnvelope));
+		writePreference(
+			STORAGE_KEY,
+			JSON.stringify({ version: 1, entries } satisfies ContextCompositionCacheEnvelope),
+			storage,
+		);
 	} catch {
 		// An unavailable cache must not block the live compaction state update.
 	}
 }
 
-function browserStorage(): ContextCompositionStorage | null {
-	return typeof localStorage === "undefined" ? null : localStorage;
-}
-
-function readEnvelope(storage: ContextCompositionStorage): ContextCompositionCacheEnvelope {
+function readEnvelope(storage: ContextCompositionStorage): ContextCompositionCacheEnvelope | undefined {
+	const raw = readPreference(STORAGE_KEY, storage);
+	if (raw === undefined) return undefined;
+	if (!raw) return emptyEnvelope();
 	try {
-		const raw = storage.getItem(STORAGE_KEY);
-		if (!raw) return emptyEnvelope();
 		const parsed: unknown = JSON.parse(raw);
 		if (!isRecord(parsed) || parsed.version !== 1 || !Array.isArray(parsed.entries)) {
-			storage.removeItem(STORAGE_KEY);
+			removePreference(STORAGE_KEY, storage);
 			return emptyEnvelope();
 		}
 		const entries = parsed.entries.flatMap((entry) => {
@@ -99,11 +109,7 @@ function readEnvelope(storage: ContextCompositionStorage): ContextCompositionCac
 		});
 		return { version: 1, entries: entries.slice(0, MAX_ENTRIES) };
 	} catch {
-		try {
-			storage.removeItem(STORAGE_KEY);
-		} catch {
-			// Ignore unavailable storage; callers fall back to the empty cache.
-		}
+		removePreference(STORAGE_KEY, storage);
 		return emptyEnvelope();
 	}
 }

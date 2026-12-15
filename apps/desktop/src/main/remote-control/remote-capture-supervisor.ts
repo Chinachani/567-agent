@@ -158,9 +158,17 @@ export async function startIsolatedRemoteCapture(
 				sendInputState();
 				return snapshot();
 			}
+			if (autoShareScreen && options.waylandScreenTokens) {
+				if (method === "read-screen-token") return options.waylandScreenTokens.read();
+				if (method === "replace-screen-token") {
+					const token = z.string().min(1).max(4096).nullable().parse(value);
+					await options.waylandScreenTokens.replace(token);
+					return null;
+				}
+			}
 			if (method === "remember-screen" && typeof value === "boolean") {
-				autoShareScreen = value;
 				await options.onAutoShareScreenChange?.(value);
+				if (isCurrent()) autoShareScreen = value;
 				return null;
 			}
 			throw new Error("Unsupported capture request");

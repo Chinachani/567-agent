@@ -135,7 +135,7 @@ try {
 	await waitFor(
 		() => existsSync(state.runtimeCanary.installedCliPath),
 		30_000,
-		"Timed out waiting for Desktop to install the standalone Vetta CLI",
+		"Timed out waiting for Desktop to install the standalone 567 Agent CLI",
 	);
 	if (!isOutside(repoRoot, state.runtimeCanary.installedCliPath)) {
 		throw new Error(`Runtime Canary CLI must be installed outside the repository: ${state.runtimeCanary.installedCliPath}`);
@@ -449,7 +449,7 @@ async function waitForKnowledgeActionProvider(
 ): Promise<void> {
 	await waitFor(
 		async () => {
-			const result = await runVettaAction(
+			const result = await runAgent567Action(
 				state.runtimeCanary.installedCliPath,
 				state.runtimeCanary.workspace,
 				endpointFilePath,
@@ -467,7 +467,7 @@ async function startApprovedKnowledgeScan(
 	state: RuntimeCanaryHostState,
 	endpointFilePath: string,
 ): Promise<{ readonly result: Promise<ProcessResult> }> {
-	const result = runVettaAction(
+	const result = runAgent567Action(
 		state.runtimeCanary.installedCliPath,
 		state.runtimeCanary.workspace,
 		endpointFilePath,
@@ -553,7 +553,7 @@ async function evaluateRenderer<T>(cdpPort: number, expression: string, schema: 
 			candidate.type === "page" && candidate.webSocketDebuggerUrl !== undefined && isMainRendererUrl(candidate.url),
 	);
 	const targetWebSocketUrl = target?.webSocketDebuggerUrl;
-	if (!targetWebSocketUrl) throw new Error("Vetta main Renderer CDP target was not found");
+	if (!targetWebSocketUrl) throw new Error("567 Agent main Renderer CDP target was not found");
 
 	return await new Promise<T>((resolve, reject) => {
 		const requestId = 1;
@@ -622,7 +622,7 @@ function isMainRendererUrl(url: string): boolean {
 function parseSuccessfulKnowledgeScan(result: ProcessResult): z.infer<typeof knowledgeScanResultSchema> {
 	if (result.code !== 0) {
 		throw new Error(
-			`Vetta Knowledge Action failed with code ${result.code}\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`,
+			`567 Agent Knowledge Action failed with code ${result.code}\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`,
 		);
 	}
 	const envelope = actionCliSuccessSchema.parse(JSON.parse(result.stdout));
@@ -639,7 +639,7 @@ function normalizeKnowledgeScan(
 	return { operation: result.operation, skipped: false };
 }
 
-async function runVettaAction(
+async function runAgent567Action(
 	installedCliPath: string,
 	cwd: string,
 	endpointFilePath: string,
@@ -759,7 +759,7 @@ function processingStates(
 }
 
 async function listKnowledgeSessionPaths(knowledgeRoot: string): Promise<string[]> {
-	const sessionDirectory = join(knowledgeRoot, "processing_records", ".vetta", "sessions");
+	const sessionDirectory = join(knowledgeRoot, "processing_records", ".567agent", "sessions");
 	if (!existsSync(sessionDirectory)) return [];
 	const entries = await readdir(sessionDirectory, { withFileTypes: true });
 	return entries
@@ -792,11 +792,11 @@ async function runAgent567Debug(
 	});
 	if (result.code !== 0) {
 		throw new Error(
-			`Vetta CLI failed with code ${result.code}\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`,
+			`567 Agent CLI failed with code ${result.code}\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`,
 		);
 	}
 	const parsed = JSON.parse(result.stdout) as { ok?: unknown; result?: unknown };
-	if (parsed.ok !== true) throw new Error(`Vetta CLI returned an unsuccessful response: ${result.stdout}`);
+	if (parsed.ok !== true) throw new Error(`567 Agent CLI returned an unsuccessful response: ${result.stdout}`);
 	return parsed.result;
 }
 

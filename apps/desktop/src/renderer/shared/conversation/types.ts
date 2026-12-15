@@ -45,6 +45,7 @@ export interface ConversationAgentMessageViewModel extends ConversationMessageVi
 	readonly sources?: readonly TextSource[];
 	role: "assistant";
 	phase: "pending" | "streaming" | "completed" | "failed" | "aborted" | "waiting";
+	outputTruncated?: boolean;
 	/** Optional derived plain text used by search/export; rich rendering always uses blocks. */
 	text?: string;
 	blocks: ContentBlock[];

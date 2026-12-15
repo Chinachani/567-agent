@@ -5,9 +5,15 @@ import org.agent567.android.domain.session.ConversationOrigin
 import org.agent567.android.domain.session.MessageStatus
 import org.agent567.android.domain.session.SessionStore
 
-suspend fun readLocalTaskResults(store: SessionStore, running: Set<String>, onUnreadable: (String) -> Unit = {}): List<TaskResult> {
+suspend fun readLocalTaskResults(
+    store: SessionStore,
+    running: Set<String>,
+    userId: Long,
+    onUnreadable: (String) -> Unit = {},
+): List<TaskResult> {
     val output = mutableListOf<TaskResult>()
-    for (session in store.sessions.value.filter { it.origin == ConversationOrigin.Cloud }.sortedByDescending { it.updatedAtEpochMs }.take(200)) {
+    val local = store.sessions.value.filter { it.origin == ConversationOrigin.Cloud && it.isVisibleTo(userId) }
+    for (session in local.sortedByDescending { it.updatedAtEpochMs }.take(200)) {
         try {
             var taskId: String? = null
             var startedAt = 0L

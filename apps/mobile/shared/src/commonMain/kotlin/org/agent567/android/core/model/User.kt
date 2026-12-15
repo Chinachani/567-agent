@@ -10,5 +10,7 @@ data class User(
     val isActive: Boolean = true,
     val createdAt: String? = null,
     val quota: Long = 0,
-    val quotaUsd: Double = 0.0,
-)
+    val role: Int = 1,
+) {
+    val isAdmin: Boolean get() = role == 10 || role == 100
+}

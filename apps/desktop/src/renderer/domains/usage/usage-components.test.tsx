@@ -99,6 +99,7 @@ describe("UsageMetricsCards", () => {
 				metrics={{
 					totalTokens: 386_500_000,
 					totalCalls: 1501,
+					estimatedCalls: 0,
 					successCalls: 1459,
 					errorCalls: 40,
 					abortedCalls: 2,
@@ -267,6 +268,7 @@ describe("UsageCallDetailsTable", () => {
 						output: 50,
 						cacheRead: 200,
 						total: 350,
+						estimatedCostUsd: 0.000001,
 						durationMs: 1200,
 						firstTextMs: 300,
 						status: "success",
@@ -307,6 +309,7 @@ describe("UsageCallDetailsTable", () => {
 			/>,
 		);
 
+		expect(screen.getByRole("cell", { name: /0[.,]000001/ })).toBeTruthy();
 		expect(screen.getByText("主力").getAttribute("style")).toContain("--context-segment-1");
 		expect(screen.getByText("成功").getAttribute("style")).toContain("--context-segment-3");
 		expect(screen.getByText("已中断").getAttribute("style")).toContain("--context-segment-4");

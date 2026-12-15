@@ -56,10 +56,10 @@ import { themeIdFromStorageCapabilityNamespace } from "./integrations/theme-capa
 import { registerDesktopJobProvider } from "./job-provider.js";
 import { toPluginNetworkCapabilityError } from "./plugin-network-error.js";
 
-const FOUNDATION_STORAGE_PROVIDER_OWNER = "vetta.foundation.storage";
-const FOUNDATION_FILESYSTEM_PROVIDER_OWNER = "vetta.foundation.filesystem";
-const FOUNDATION_NETWORK_STORAGE_PROVIDER_OWNER = "vetta.foundation.network-storage";
-const FOUNDATION_ARTIFACT_PROVIDER_OWNER = "vetta.foundation.artifact";
+const FOUNDATION_STORAGE_PROVIDER_OWNER = "agent567.foundation.storage";
+const FOUNDATION_FILESYSTEM_PROVIDER_OWNER = "agent567.foundation.filesystem";
+const FOUNDATION_NETWORK_STORAGE_PROVIDER_OWNER = "agent567.foundation.network-storage";
+const FOUNDATION_ARTIFACT_PROVIDER_OWNER = "agent567.foundation.artifact";
 
 interface NamespacedStorageBackend {
 	clear(namespace: string): Promise<CapabilityJsonMap>;

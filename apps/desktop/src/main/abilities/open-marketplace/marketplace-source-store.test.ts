@@ -26,7 +26,7 @@ function restoreEnvironment(name: string, value: string | undefined): void {
 }
 
 async function temporaryFile(): Promise<string> {
-	const root = await mkdtemp(join(tmpdir(), "vetta-marketplace-sources-test-"));
+	const root = await mkdtemp(join(tmpdir(), "567-marketplace-sources-test-"));
 	temporaryRoots.push(root);
 	return join(root, "sources.json");
 }
@@ -58,6 +58,50 @@ afterEach(async () => {
 });
 
 describe("MarketplaceSourceStore", () => {
+	it("migrates a matching built-in once and preserves its switches and timestamp", async () => {
+		const filePath = await temporaryFile();
+		vi.stubEnv("AGENT567_OPEN_MARKETPLACE_REPOSITORY", undefined);
+		const legacy = {
+			...builtinSource(),
+			id: "vetta-official",
+			repository: OFFICIAL_MARKETPLACE_REPOSITORY,
+			autoUpdate: false,
+		};
+		await writeFile(filePath, JSON.stringify({ version: 1, sources: [legacy] }));
+		const store = new MarketplaceSourceStore({ filePath });
+		expect(store.list()[0]).toMatchObject({
+			id: "567-official",
+			name: "567 Agent 官方能力市场",
+			autoUpdate: false,
+			createdAt: legacy.createdAt,
+		});
+		const persisted = await readFile(filePath, "utf8");
+		expect(JSON.parse(persisted).sources.map((item: MarketplaceSource) => item.id)).toEqual([
+			"567-official",
+			"567-agent-presets",
+		]);
+		expect(new MarketplaceSourceStore({ filePath }).list()).toEqual(store.list());
+		expect(await readFile(filePath, "utf8")).toBe(persisted);
+	});
+
+	it("keeps both identities when a user already owns the destination ID", async () => {
+		const filePath = await temporaryFile();
+		vi.stubEnv("AGENT567_OPEN_MARKETPLACE_REPOSITORY", undefined);
+		const legacy = { ...builtinSource(), id: "vetta-official", repository: OFFICIAL_MARKETPLACE_REPOSITORY };
+		const custom = { ...builtinSource(), id: "567-official", builtin: false };
+		await writeFile(filePath, JSON.stringify({ version: 1, sources: [legacy, custom] }));
+		const store = new MarketplaceSourceStore({ filePath });
+		expect(store.list()).toEqual(expect.arrayContaining([legacy, custom]));
+	});
+
+	it("does not replace unreadable source records with a fresh catalog", async () => {
+		const filePath = await temporaryFile();
+		const raw = JSON.stringify({ version: 1, sources: [builtinSource(), { id: "custom" }] });
+		await writeFile(filePath, raw);
+		expect(() => new MarketplaceSourceStore({ filePath }).list()).toThrow();
+		expect(await readFile(filePath, "utf8")).toBe(raw);
+	});
+
 	it("creates a GitHub source in cloud builds without an extra flag", async () => {
 		process.env.AGENT567_CLOUD_ENABLED = "true";
 		process.env.AGENT567_OPEN_MARKETPLACE_REPOSITORY = "https://github.com/example/environment-market";
@@ -80,7 +124,7 @@ describe("MarketplaceSourceStore", () => {
 		expect(new MarketplaceSourceStore({ filePath: await temporaryFile() }).list()).toEqual(
 			expect.arrayContaining([
 				expect.objectContaining({
-					id: "vetta-official",
+					id: "567-official",
 					repository: "https://github.com/example/environment-market",
 					archiveUrl: "https://github.com/example/environment-market/archive/refs/heads/main.zip",
 				}),
@@ -105,15 +149,15 @@ describe("MarketplaceSourceStore", () => {
 
 		const enabled = new MarketplaceSourceStore({ filePath });
 		expect(enabled.list()).toHaveLength(2);
-		enabled.update("vetta-official", { autoUpdate: false });
+		enabled.update("567-official", { autoUpdate: false });
 		process.env.AGENT567_CLOUD_ENABLED = "false";
 		expect(new MarketplaceSourceStore({ filePath }).list()).toEqual(
-			expect.arrayContaining([expect.objectContaining({ id: "vetta-official", enabled: true, autoUpdate: false })]),
+			expect.arrayContaining([expect.objectContaining({ id: "567-official", enabled: true, autoUpdate: false })]),
 		);
 	});
 
 	it.each(["true", "false"])(
-		"registers the Vetta official gh-pages distribution without configuration with cloud=%s",
+		"registers the 567 Agent official distribution without configuration with cloud=%s",
 		async (cloud) => {
 			vi.stubEnv("AGENT567_CLOUD_ENABLED", cloud);
 			for (const repository of [undefined, "", "   "]) {
@@ -121,7 +165,7 @@ describe("MarketplaceSourceStore", () => {
 				expect(new MarketplaceSourceStore({ filePath: await temporaryFile() }).list()).toEqual(
 					expect.arrayContaining([
 						expect.objectContaining({
-							id: "vetta-official",
+							id: "567-official",
 							name: OFFICIAL_MARKETPLACE_NAME,
 							repository: OFFICIAL_MARKETPLACE_REPOSITORY,
 							ref: OFFICIAL_MARKETPLACE_REF,
@@ -159,7 +203,7 @@ describe("MarketplaceSourceStore", () => {
 		const sources = new MarketplaceSourceStore({ filePath }).list();
 		expect(sources).toHaveLength(4);
 		expect(sources[0]).toMatchObject({ id: "official", enabled: true, autoUpdate: false });
-		expect(sources.find((source) => source.id === "vetta-official")).toMatchObject({
+		expect(sources.find((source) => source.id === "567-official")).toMatchObject({
 			repository: OFFICIAL_MARKETPLACE_REPOSITORY,
 			builtin: true,
 			enabled: true,
@@ -177,7 +221,7 @@ describe("MarketplaceSourceStore", () => {
 		expect(store.list()).toEqual(
 			expect.arrayContaining([
 				expect.objectContaining({
-					id: "vetta-official",
+					id: "567-official",
 					repository: "https://github.com/example/environment-market",
 					ref: "testing/v2",
 					archiveUrl: "https://github.com/example/environment-market/archive/refs/heads/testing/v2.zip",

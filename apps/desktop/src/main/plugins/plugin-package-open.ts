@@ -4,6 +4,7 @@ import { logAbilityInstallFailed, logAbilityInstallStarted } from "../abilities/
 import { recordAppMonitorEvent } from "../app-monitor/app-monitor-service.js";
 import { mainT } from "../i18n/index.js";
 import { getMainWindow, showMainWindow } from "../window-manager.js";
+import { pluginArchiveKind } from "./plugin-archive-format.js";
 import { applyPluginSetup, installPluginFromPath, readPluginPackageFromPath } from "./plugin-catalog.js";
 import { readPluginManifestFromArchive } from "./plugin-package.js";
 import { PluginPackageOpenService } from "./plugin-package-open-service.js";
@@ -52,9 +53,7 @@ export function createDesktopPluginPackageOpenService(): PluginPackageOpenServic
 				abilityId: manifest.id,
 				version: manifest.version,
 				installMode: "manual-package" as const,
-				artifactKind: /\.(?:567plugin|vettapkg)$/i.test(artifactName)
-					? ("vettapkg" as const)
-					: ("legacy-zip" as const),
+				artifactKind: pluginArchiveKind(artifactName),
 				artifactName,
 			};
 			logAbilityInstallStarted(logContext);
@@ -98,7 +97,7 @@ export function createDesktopPluginPackageOpenService(): PluginPackageOpenServic
 					abilityType: "plugin",
 					...(manifest ? { abilityId: manifest.id, version: manifest.version } : {}),
 					installMode: "manual-package",
-					artifactKind: "vettapkg",
+					artifactKind: pluginArchiveKind(artifactName),
 					artifactName,
 				},
 				error,

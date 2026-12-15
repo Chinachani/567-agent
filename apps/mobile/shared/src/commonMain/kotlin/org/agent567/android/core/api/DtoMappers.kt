@@ -11,7 +11,6 @@ import org.agent567.android.core.model.TokenUsage
 import org.agent567.android.core.model.User
 
 internal fun UserDto.toDomain(): User {
-    val qUsd = quota.toDouble() / 500000.0
     val effectiveName = nickname.ifBlank { displayName ?: username }
     return User(
         id = id,
@@ -23,7 +22,7 @@ internal fun UserDto.toDomain(): User {
         isActive = isActive,
         createdAt = createdAt,
         quota = quota,
-        quotaUsd = qUsd,
+        role = role,
     )
 }
 

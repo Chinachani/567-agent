@@ -24,7 +24,7 @@ let manager: SshConnectionManager | undefined;
  * ControlMaster socket 的存放目录。
  *
  * 这是个 Unix domain socket 路径，`sun_path` 在 macOS 上只有 104 字节。优先放在
- * Vetta 主目录下（通常很短），但用户的家目录可能很长——例如域账号或中文用户名——
+ * 567 Agent 主目录下（通常很短），但用户的家目录可能很长——例如域账号或中文用户名——
  * 那时退回 `/tmp`。两者都超长时 buildControlPath 会抛，让失败在连接前就暴露出来，
  * 而不是变成一次原因完全看不出的连接超时。
  */

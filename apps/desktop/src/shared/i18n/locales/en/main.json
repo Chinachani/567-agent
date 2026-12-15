@@ -26,7 +26,7 @@
 		"antigravityDesktop": "Antigravity Desktop (read-only)",
 		"antigravityInsiders": "Antigravity Insiders (read-only)",
 		"desktopHistoryUnavailable": "Antigravity Desktop has no readable history for this session.",
-		"desktopSessionReadOnly": "This session belongs to Antigravity Desktop. Continue it in the original client.",
+		"desktopSessionReadOnly": "This session belongs to Antigravity Desktop, and agy ACP cannot continue it. Select an Antigravity CLI session marked sendable, or continue in the original client.",
 		"localClientMissing": "Could not find {{command}} on this computer. Install its CLI and add it to your login shell’s PATH, or choose the CLI file from Settings → Extensions → External Session Bridge and refresh the list.",
 		"sshFrameTooLarge": "Remote agent sent an oversized stdio frame",
 		"sshDisconnected": "SSH connection to the external agent was interrupted",
@@ -54,13 +54,13 @@
 	"tray": {
 		"showWindow": "Show Window",
 		"hideWindow": "Hide Window",
-		"quitVetta": "Quit 567 Agent",
+		"quitAgent567": "Quit 567 Agent",
 		"quit": "Quit",
 		"hideToTray": "Hide to Tray",
 		"closeToTray": "Hide to tray when closing the window"
 	},
 	"quitConfirmation": {
-		"title": "Quit Vetta?",
+		"title": "Quit 567 Agent?",
 		"detail": "Saved conversations will be here when you return. Running tasks will stop.",
 		"quit": "Quit",
 		"cancel": "Cancel"
@@ -115,12 +115,14 @@
 		"remotePairingRequestTitle": "A phone wants to pair",
 		"remotePairingRequest": "{{device}} is asking to connect, code {{code}}. Click to verify and allow.",
 		"remoteScreenPermissionTitle": "A phone wants to see this screen",
-		"remoteScreenPermissionScreen": "{{device}} opened the remote desktop, but Vetta does not have Screen Recording permission yet, so the phone shows nothing. Click to grant it, then restart Vetta.",
-		"remoteScreenPermissionInput": "{{device}} can see the screen, but Vetta does not have Accessibility permission yet, so taps and typing on the phone do nothing. Click to grant it.",
-		"remoteScreenPermissionBoth": "{{device}} opened the remote desktop, but Vetta does not have Screen Recording or Accessibility permission yet. Click to grant them, then restart Vetta."
+		"remoteScreenPermissionScreen": "{{device}} opened the remote desktop, but 567 Agent does not have Screen Recording permission yet, so the phone shows nothing. Click to grant it, then restart 567 Agent.",
+		"remoteScreenPermissionInput": "{{device}} can see the screen, but 567 Agent does not have Accessibility permission yet, so taps and typing on the phone do nothing. Click to grant it.",
+		"remoteScreenPermissionBoth": "{{device}} opened the remote desktop, but 567 Agent does not have Screen Recording or Accessibility permission yet. Click to grant them, then restart 567 Agent."
 	},
 	"remote": {
 		"conversationProject": "Conversations",
+		"questionUnavailable": "This request has ended or is unavailable on this connection. Reopen the desktop conversation to check.",
+		"invalidAnswer": "The answer does not match the current question. Review your choices and try again.",
 		"turnStatusUncertain": "This send could not be verified. Check the conversation on your computer or check the send status again.",
 		"modelConnectionInterrupted": "The computer lost its connection to the model service. Your message is saved. Check the computer network or retry later."
 	},
@@ -143,7 +145,7 @@
 	"mcpOAuth": {
 		"authorizationSuccessful": "Authorization successful",
 		"authorizationFailed": "Authorization failed",
-		"returnToVetta": "You can close this window and return to 567 Agent.",
+		"returnToAgent567": "You can close this window and return to 567 Agent.",
 		"closeAndRetry": "You can close this window and try again in 567 Agent.",
 		"missingAuthorizationCode": "Missing authorization code",
 		"callbackAlreadySettled": "OAuth callback already settled",
@@ -176,6 +178,7 @@
 		"noAvailableModel": "No model is available, so this conversation can't continue yet. Add a model provider in Settings, then try again."
 	},
 	"api567": {
+		"rateLimited": "Too many requests. Try again in {{seconds}} seconds.",
 		"loginEncryptionFailed": "Could not verify the server login encryption settings. Please try again later."
 	},
 	"projectCollaborationTask": "Collaboration task · {{id}}",
@@ -193,6 +196,10 @@
 		"detail": "Sharing applies to this connection by default. After you choose a source, the paired phone can view it live. Enable remote input separately; availability depends on system permission and the shared content. Remembering this phone allows the current capture to be reused. If the system ends sharing or the app restarts, you may need to choose a source again. Turn off automatic sharing in Settings. Avoid sharing windows with sensitive information.",
 		"rememberDevice": "Remember this paired phone and automatically request sharing on future connections",
 		"allowOnce": "Choose a Screen",
+		"shareScreen": "Choose a screen",
+		"shareWindow": "Share a window only",
+		"rememberScreen": "When sharing a screen, remember this phone and request screen sharing automatically",
+		"waylandDetail": "For direct taps, choose the same primary screen in the system sharing and input prompts. Window sharing uses the trackpad. Enable remote input separately. You can turn off automatic sharing in Settings.",
 		"cancel": "Cancel",
 		"chooseTitle": "Choose a Sharing Source",
 		"chooseMessage": "Select what to share with the paired phone. Enable remote input separately; availability depends on system permission and the shared content.",
@@ -219,9 +226,11 @@
 		"inUse": "Runtime files are in use or the directory is not writable. Existing files were kept. Open Settings → Environment and click Restart and repair to stop running tasks and restore the environment after restart. If it still fails, check directory permissions or security software restrictions."
 	},
 	"api567Credentials": {
+		"accountChanged": "Your account or service route changed. Please try again.",
 		"destinationChanged": "The inference destination changed. Sending was stopped; select the model again and retry.",
 		"listFailed": "Could not read account tokens. Please try again later.",
 		"unmaskFailed": "Could not read the existing group key. Retry; no duplicate token was created.",
+		"groupKeyRejected": "The site rejected this group’s model key. Check the token on the site, then remove and reconnect this group on this device.",
 		"limitReached": "The account token limit was reached. Remove an unused token in account management and retry.",
 		"createFailed": "Could not obtain a key for this group. Please try again later."
 	},

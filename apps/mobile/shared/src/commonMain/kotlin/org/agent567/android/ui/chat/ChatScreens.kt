@@ -1,6 +1,7 @@
 package org.agent567.android.ui.chat
 
 import androidx.compose.ui.text.TextRange
+import org.agent567.android.domain.session.QueuedInput
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Computer
@@ -19,6 +20,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Switch
+import org.agent567.android.ui.components.Agent567BrandIcon
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.HorizontalDivider
@@ -48,6 +58,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -106,22 +117,21 @@ import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
-import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -146,17 +156,22 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import org.agent567.android.core.model.ChatRole
 import org.agent567.android.core.model.LlmModel
+import org.agent567.android.core.model.isImageOnlyGroup
 import org.agent567.android.domain.error.UiError
 import org.agent567.android.domain.error.UiErrorAction
 import org.agent567.android.domain.session.LocalMessage
 import org.agent567.android.domain.session.MessageImage
 import org.agent567.android.domain.session.MessageStatus
+import org.agent567.android.domain.chat.continuableAssistantId
 import org.agent567.android.domain.chat.prepareRetryTurn
 import org.agent567.android.domain.session.PendingQuestion
 import org.agent567.android.domain.session.ToolTrace
 import org.agent567.android.domain.session.formatLocalMessageTime
 import org.agent567.android.domain.device.DesktopDevice
+import org.agent567.android.domain.workspace.LocalWorkspaceProject
 import org.agent567.android.ui.components.EmptyState
+import org.agent567.android.ui.components.TourStep
+import org.agent567.android.ui.components.tourTarget
 import org.agent567.android.ui.components.ListRow
 import org.agent567.android.ui.components.MobileIconTile
 import org.agent567.android.ui.components.Agent567ErrorBanner
@@ -207,11 +222,13 @@ fun RotatingRefreshIcon(
     )
 }
 
-class ChatReadingPosition(val list: androidx.compose.foundation.lazy.LazyListState, val following: androidx.compose.runtime.MutableState<Boolean>)
+class ChatReadingPosition(val list: androidx.compose.foundation.lazy.LazyListState, val following: androidx.compose.runtime.MutableState<Boolean>) {
+    internal val replies = ReplyMarkdownCache()
+}
 
 @Composable
-fun rememberChatReadingPosition(): ChatReadingPosition {
-    val list = rememberLazyListState()
+fun rememberChatReadingPosition(initialIndex: Int = 0): ChatReadingPosition {
+    val list = rememberLazyListState(initialFirstVisibleItemIndex = initialIndex)
     val following = androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(true) }
     return remember(list, following) { ChatReadingPosition(list, following) }
 }
@@ -231,11 +248,26 @@ fun ChatScreen(
     inputPredictionLoading: Boolean = false,
     onSelectInputPrediction: (String) -> Unit = {},
     desktopHistoryLoading: Boolean = false,
+    localHistoryLoading: Boolean = false,
     models: List<LlmModel>,
     selectedModel: LlmModel?,
     modelPickerOpen: Boolean,
+    onSelectReasoning: ((LlmModel, String?) -> Unit)? = null,
+    reasoningSaving: Boolean = false,
+    modelPickerNotice: String? = null,
     onOpenServiceRoute: () -> Unit = {},
     desktopServiceRoute: String? = null,
+    workspaceProject: LocalWorkspaceProject? = null,
+    workspaceProjects: List<LocalWorkspaceProject> = emptyList(),
+    onSelectProject: (String?) -> Unit = {},
+    composerProjectId: String? = workspaceProject?.id,
+    installedCommands: List<MobileSlashCommand> = emptyList(),
+    listProjectFiles: suspend (String) -> List<String> = { emptyList() },
+    workspaceAiWriteEnabled: Boolean = false,
+    workspaceAiExecuteEnabled: Boolean = false,
+    workspaceWebSearchEnabled: Boolean = false,
+    onWebSearchEnabled: (Boolean) -> Unit = {},
+    onOpenWorkspace: () -> Unit = {},
     activeGroup: String? = null,
     availableGroups: Map<String, org.agent567.android.core.api.ApiGroupInfoDto> = emptyMap(),
     groupPickerOpen: Boolean = false,
@@ -259,6 +291,7 @@ fun ChatScreen(
     onSend: () -> Unit,
     onStop: () -> Unit,
     onRetryAssistant: (String) -> Unit = {},
+    onContinueAssistant: (String) -> Unit = {},
     onBack: () -> Unit,
     onOpenModelPicker: () -> Unit,
     onCloseModelPicker: () -> Unit,
@@ -273,6 +306,7 @@ fun ChatScreen(
     questionSubmitting: Boolean = false,
     onToggleQuestionOption: (String, String) -> Unit = { _, _ -> },
     onSubmitQuestion: () -> Unit = {},
+    onCustomAnswer: (String, String) -> Unit = { _, _ -> },
     activeImageGroup: String? = null,
     activeImageModel: String? = null,
     imageGenEnabled: Boolean = true,
@@ -299,6 +333,7 @@ fun ChatScreen(
     onExitDraftHandoff: () -> Unit = {},
     onOpenDraftHandoffPreview: () -> Unit = {},
     onDismissDraftHandoffPreview: () -> Unit = {},
+    onSelectDraftHandoffDevice: (String) -> Unit = {},
     onSelectDraftHandoffTargetType: (org.agent567.android.domain.conversation.RemoteDraftTargetType) -> Unit = {},
     onSelectDraftHandoffTargetSession: (String) -> Unit = {},
     onRefreshDraftHandoffTarget: () -> Unit = {},
@@ -307,8 +342,17 @@ fun ChatScreen(
     draftHandoffDevices: List<DesktopDevice> = emptyList(),
     draftHandoffHasSavedPairing: Boolean = false,
     draftHandoffCurrentRemoteSessionId: String? = null,
+    onOpenDrawer: (() -> Unit)? = null,
+    onNewChat: () -> Unit = {},
+    assistantAction: (@Composable () -> Unit)? = null,
+    queuedInputs: List<QueuedInput> = emptyList(),
+    onQueueMessage: ((Boolean) -> Unit)? = null,
+    onRemoveQueuedInput: (String) -> Unit = {},
+    onResumeQueue: () -> Unit = {},
 ) {
-    val retryableAssistantId = remember(messages) { prepareRetryTurn(messages)?.assistantMessageId }
+    val idle = !pendingRemoteTurn && !isStreaming
+    val retryableAssistantId = if (idle) remember(messages) { prepareRetryTurn(messages)?.assistantMessageId } else null
+    val continueId = if (idle && surface == ChatSurface.Cloud) remember(messages) { continuableAssistantId(messages) } else null
     val listState = readingPosition.list
     val scope = rememberCoroutineScope()
     val imeBottomPx = WindowInsets.ime.getBottom(LocalDensity.current)
@@ -388,6 +432,13 @@ fun ChatScreen(
     )
 
     var followTail by readingPosition.following
+    val showJumpToBottom = messages.isNotEmpty() && !followTail && listState.canScrollForward
+    // A bottom overlay can intercept taps on a tool row just scrolled into a short viewport.
+    val compactHeight = 190.dp
+    val compactHeightPx = with(LocalDensity.current) { compactHeight.roundToPx() }
+    val compactViewport by remember(listState, compactHeightPx) {
+        derivedStateOf { listState.layoutInfo.viewportSize.height < compactHeightPx }
+    }
     val readingScroll = remember(listState, currentSessionId) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
@@ -398,6 +449,12 @@ fun ChatScreen(
                 if (consumed.y < 0 && !listState.canScrollForward) followTail = true
                 return Offset.Zero
             }
+        }
+    }
+    // Accessibility and keyboard scrolling can bypass nested touch scroll dispatch.
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.lastScrolledBackward && listState.canScrollForward }.collect { reviewing ->
+            if (reviewing) followTail = false
         }
     }
     val tailIndex = messages.size + if (desktopHistoryLoading) 1 else 0
@@ -423,74 +480,183 @@ fun ChatScreen(
         !isStreaming &&
             !pendingRemoteTurn &&
             !dictatingBusy &&
-            (surface == ChatSurface.Desktop || selectedModel != null) &&
             (draft.isNotBlank() || pendingImages.isNotEmpty() || pendingFiles.isNotEmpty())
+    val query = if (surface == ChatSurface.Cloud && pendingQuestion == null && textFieldValue.selection.collapsed) {
+        composerQuery(textFieldValue.text, textFieldValue.selection.start)
+    } else null
+    var dismissed by remember(currentSessionId, query, draft) { mutableStateOf(false) }
+    var pendingSearch by remember(surface, currentSessionId, draft) { mutableStateOf<TextFieldValue?>(null) }
+    var choosingProject by remember(surface, currentSessionId) { mutableStateOf(false) }
+    if (choosingProject) {
+        ChatProjectDialog(
+            projects = workspaceProjects,
+            selectedId = composerProjectId,
+            allowWrites = workspaceAiWriteEnabled,
+            allowExecution = workspaceAiExecuteEnabled,
+            onSelect = { id ->
+                choosingProject = false
+                onSelectProject(id)
+            },
+            onOpenWorkspace = {
+                choosingProject = false
+                onOpenWorkspace()
+            },
+            onDismiss = { choosingProject = false },
+        )
+    }
+    fun insertCommand(value: TextFieldValue) {
+        draftVersion++
+        textFieldValue = value
+        onDraftChange(value.text)
+        dismissed = true
+    }
+    pendingSearch?.let { replacement ->
+        AlertDialog(
+            onDismissRequest = { pendingSearch = null },
+            title = { Text("开启联网搜索？") },
+            text = { Text("所有手机对话都可使用联网搜索。搜索词将发给必应，必要时改用 DuckDuckGo。可在「对话选项」中关闭。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingSearch = null
+                    onWebSearchEnabled(true)
+                    insertCommand(replacement)
+                }) { Text("开启并填入") }
+            },
+            dismissButton = { TextButton(onClick = { pendingSearch = null }) { Text("取消") } },
+        )
+    }
     val maxInputHeight = (LocalConfiguration.current.screenHeightDp * 0.35f).dp.coerceAtLeast(100.dp)
 
     Scaffold(
         containerColor = MaterialTheme.agent567Extra.pageBackground,
         topBar = {
-            Column {
-                TopAppBar(
-                    title = {
-                        Column {
-                            Text(
-                                title,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            run {
-                                Text(
-                                    if (isStreaming) streamingStatusLabel(streamingStatus) else if (surface == ChatSurface.Desktop) Str.generatedByDesktop else Str.generatedByCloud,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (isStreaming) MaterialTheme.agent567Extra.amberAccent else MaterialTheme.agent567Extra.secondaryText,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+            val phone = surface == ChatSurface.Cloud
+            var optionsOpen by remember(currentSessionId) { mutableStateOf(false) }
+            val chooseModel = if (phone && activeGroup == null) onOpenGroupPicker else onOpenModelPicker
+            TopAppBar(
+                title = {
+                    Column {
+                        if (phone) {
+                            Row(Modifier.heightIn(min = 48.dp).clickable(onClick = chooseModel),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f, fill = false)) {
+                                    val modelLabel = if (activeGroup == null) Str.mobileChooseMainGroup else selectedModel?.displayNameWithEffort() ?: Str.mobileChooseModel
+                                    val assistant = assistantAction != null
+                                    Text(
+                                        title.ifBlank { if (assistant) Str.tabAssistant else Str.newConversation },
+                                        style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        val detail = when {
+                                            isStreaming -> streamingStatusLabel(streamingStatus)
+                                            assistant && title != Str.tabAssistant -> Str.tabAssistant
+                                            !assistant && messages.isNotEmpty() -> Str.sessionsTitle
+                                            else -> null
+                                        }
+                                        if (detail != null) Text("$detail · ", style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1, color = MaterialTheme.agent567Extra.secondaryText)
+                                        Text(modelLabel, style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f, fill = false),
+                                            maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.agent567Extra.secondaryText)
+                                        Icon(Icons.Default.ExpandMore, null, Modifier.size(16.dp), tint = MaterialTheme.agent567Extra.secondaryText)
+                                    }
+                                }
+                            }
+                        } else {
+                            Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                            Text(if (isStreaming) streamingStatusLabel(streamingStatus) else Str.generatedByDesktop,
+                                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.agent567Extra.secondaryText,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                },
+                navigationIcon = {
+                    if (onOpenDrawer != null) {
+                        IconButton(onClick = onOpenDrawer, modifier = Modifier.tourTarget(TourStep.Menu)) { Icon(Icons.Default.Menu, "打开导航") }
+                    } else IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, Str.back) }
+                },
+                actions = {
+                    if (showJumpToBottom && compactViewport) {
+                        IconButton(onClick = { followTail = true }) {
+                            Icon(Icons.Default.ArrowDownward, contentDescription = Str.newContent)
+                        }
+                    } else if (phone && workspaceProject != null && !draftHandoff.selectionMode) {
+                        IconButton(onClick = { choosingProject = true }) {
+                            Icon(Icons.Outlined.FolderOpen, contentDescription = "切换绑定项目，当前为${workspaceProject.name}")
+                        }
+                    }
+                    if (phone && draftHandoff.selectionMode) {
+                        IconButton(onClick = onExitDraftHandoff) { Icon(Icons.Default.Close, Str.cancel) }
+                    } else if (phone && currentSessionId != null) {
+                        assistantAction?.invoke()
+                    }
+                    if (!phone && onViewComputer != null) {
+                        IconButton(onClick = onViewComputer) { Icon(Icons.Outlined.Computer, Str.remoteViewChatDevice) }
+                    }
+                    Box {
+                        IconButton(onClick = { optionsOpen = true }) { Icon(Icons.Default.MoreHoriz, "对话选项") }
+                        DropdownMenu(expanded = optionsOpen, onDismissRequest = { optionsOpen = false }) {
+                            fun choose(action: () -> Unit) {
+                                optionsOpen = false
+                                action()
+                            }
+                            if (phone) {
+                                DropdownMenuItem(text = { Text(Str.mobileChooseGroup) }, leadingIcon = { Icon(Icons.Default.Tune, null) },
+                                    onClick = { choose(onOpenGroupPicker) })
+                                DropdownMenuItem(text = { Text(if (!imageGenEnabled) Str.mobileDrawingOff else
+                                    activeImageModel?.let { Str.mobileDrawingModel(it) } ?: Str.mobileDrawingSetup) },
+                                    leadingIcon = { Icon(Icons.Default.Brush, null) }, onClick = { choose(onOpenImagePicker) })
+                                DropdownMenuItem(
+                                    text = {
+                                        Column {
+                                            Text("联网搜索")
+                                            Text("必应 · DuckDuckGo", style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.agent567Extra.secondaryText)
+                                        }
+                                    },
+                                    leadingIcon = { Icon(Icons.Default.Language, null) },
+                                    trailingIcon = { Switch(checked = workspaceWebSearchEnabled, onCheckedChange = null) },
+                                    onClick = { choose { onWebSearchEnabled(!workspaceWebSearchEnabled) } },
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Column {
+                                            Text("绑定项目")
+                                            Text(workspaceProject?.name ?: if (composerProjectId == null) Str.chatWorkspaceUnbound else "项目暂不可用",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.agent567Extra.secondaryText,
+                                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    },
+                                    leadingIcon = { Icon(Icons.Default.FolderOpen, null) },
+                                    onClick = { choose { choosingProject = true } },
+                                )
+                                HorizontalDivider(color = MaterialTheme.agent567Extra.border)
+                                if (currentSessionId != null) DropdownMenuItem(
+                                    text = { Text("新建普通对话") },
+                                    leadingIcon = { Icon(Icons.Default.Add, null) },
+                                    onClick = { choose(onNewChat) },
                                 )
                             }
-                        }
-                    },
-                    navigationIcon = {
-                        IconButton(onClick = onBack) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = Str.back)
-                        }
-                    },
-                    actions = {
-                        if (surface == ChatSurface.Desktop && onViewComputer != null) IconButton(onClick = onViewComputer) {
-                            Icon(Icons.Outlined.Computer, contentDescription = Str.remoteViewChatDevice, modifier = Modifier.size(20.dp))
-                        }
-                        IconButton(onClick = onOpenWorkbench) {
-                            Icon(Icons.Outlined.FolderOpen, modifier = Modifier.size(20.dp), contentDescription = Str.workbenchTitle, tint = MaterialTheme.agent567Extra.secondaryText)
-                        }
-                        IconButton(onClick = onOpenContext) {
-                            Icon(Icons.Outlined.Layers, modifier = Modifier.size(20.dp), contentDescription = Str.contextManage, tint = MaterialTheme.agent567Extra.secondaryText)
-                        }
-                        if (surface == ChatSurface.Cloud) {
-                            IconButton(onClick = onOpenGroupPicker) {
-                                Icon(Icons.Default.Tune, contentDescription = Str.mobileChooseGroup, tint = MaterialTheme.agent567Extra.secondaryText)
+                            DropdownMenuItem(text = { Text(Str.workbenchTitle) }, leadingIcon = { Icon(Icons.Outlined.FolderOpen, null) },
+                                onClick = { choose(onOpenWorkbench) })
+                            DropdownMenuItem(text = { Text(Str.contextManage) }, leadingIcon = { Icon(Icons.Outlined.Layers, null) },
+                                onClick = { choose(onOpenContext) })
+                            if (phone && onStartDraftHandoff != null && !draftHandoff.selectionMode) {
+                                DropdownMenuItem(text = { Text(Str.draftHandoffStart) }, leadingIcon = { Icon(Icons.Default.ContentCopy, null) },
+                                    onClick = { choose(onStartDraftHandoff) })
                             }
                         }
-                        if (surface == ChatSurface.Cloud && draftHandoff.selectionMode) {
-                            TextButton(onClick = onExitDraftHandoff) { Text(Str.cancel) }
-                        } else if (surface == ChatSurface.Cloud && onStartDraftHandoff != null) {
-                            IconButton(onClick = onStartDraftHandoff) {
-                                Icon(Icons.Default.ContentCopy, contentDescription = Str.draftHandoffStart)
-                            }
-                        }
-                    },
-                    colors =
-                        TopAppBarDefaults.topAppBarColors(
-                            containerColor = MaterialTheme.agent567Extra.pageBackground,
-                        ),
-                )
-                HorizontalDivider(color = MaterialTheme.agent567Extra.border.copy(alpha = 0.7f))
-            }
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.agent567Extra.pageBackground),
+            )
         },
         bottomBar = {
             Column(
                 Modifier
+                    .fillMaxWidth()
+                    .wrapContentWidth()
+                    .widthIn(max = 760.dp)
                     .fillMaxWidth()
                     .navigationBarsPadding()
                     .imePadding(),
@@ -524,10 +690,13 @@ fun ChatScreen(
                         error = chatError,
                         onDismiss = onDismissError,
                         onAction = onErrorAction,
+                        retryAction = continueId?.let { id ->
+                            org.agent567.android.ui.components.ErrorBannerAction(Str.continueResponse) { onContinueAssistant(id) }
+                        },
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                         secondaryAction = when {
                             pendingRemoteTurn -> org.agent567.android.ui.components.ErrorBannerAction(Str.remoteTurnCancel, onCancelPendingRemoteTurn)
-                            surface == ChatSurface.Cloud && chatError.action != UiErrorAction.OpenContext ->
+                            surface == ChatSurface.Cloud && chatError.action == UiErrorAction.Retry ->
                                 org.agent567.android.ui.components.ErrorBannerAction(Str.serviceRouteErrorAction, onOpenServiceRoute)
                             else -> null
                         },
@@ -568,21 +737,47 @@ fun ChatScreen(
                         }
                     }
                 }
-                AnimatedVisibility(
-                    visible = pendingQuestion != null,
-                    enter = fadeIn(tween(200)) + expandVertically(tween(200)),
-                    exit = fadeOut(tween(180)) + shrinkVertically(tween(180)),
-                ) {
-                    pendingQuestion?.let {
-                        QuestionPrompt(
-                            pending = it,
-                            submitting = questionSubmitting,
-                            onToggle = onToggleQuestionOption,
-                            onSubmit = onSubmitQuestion,
+                if (query != null && !dismissed) {
+                    key(currentSessionId, composerProjectId) {
+                        ComposerMenu(
+                            query = query,
+                            commands = composerCommands(installedCommands, !isStreaming && query.start == 0,
+                                workspaceProject != null, workspaceWebSearchEnabled, selectedModel?.tools != false),
+                            projectId = composerProjectId,
+                            listFiles = listProjectFiles,
+                            onDismiss = { dismissed = true },
+                            onSelect = { command ->
+                                val (next, cursor) = query.insert(textFieldValue.text, command)
+                                val replacement = TextFieldValue(next, TextRange(cursor))
+                                when {
+                                    command.id == "web_search" && selectedModel?.tools == false -> onOpenModelPicker()
+                                    command.id == "web_search" && !workspaceWebSearchEnabled -> pendingSearch = replacement
+                                    else -> insertCommand(replacement)
+                                }
+                            },
+                            modifier = Modifier.weight(1f, fill = false),
                         )
                     }
                 }
-                if (draft.isBlank() && (inputPredictions.isNotEmpty() || inputPredictionLoading)) {
+                AnimatedVisibility(
+                    visible = pendingQuestion != null,
+                    modifier = Modifier.weight(1f, fill = false),
+                    enter = fadeIn(tween(200)) + expandVertically(tween(200)),
+                    exit = fadeOut(tween(180)) + shrinkVertically(tween(180)),
+                ) {
+                    pendingQuestion?.let { request ->
+                        key(request.sessionId, request.requestId) {
+                            QuestionPrompt(
+                                pending = request,
+                                submitting = questionSubmitting,
+                                onToggle = onToggleQuestionOption,
+                                onSubmit = onSubmitQuestion,
+                                onCustomAnswer = onCustomAnswer,
+                            )
+                        }
+                    }
+                }
+                if (queuedInputs.isEmpty() && draft.isBlank() && (inputPredictions.isNotEmpty() || inputPredictionLoading)) {
                     Row(
                         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -620,6 +815,18 @@ fun ChatScreen(
                         }
                     }
                 }
+                key(currentSessionId) {
+                    val phone = surface == ChatSurface.Cloud
+                    val queueable = isStreaming && draft.isNotBlank() && pendingImages.isEmpty() && pendingFiles.isEmpty() &&
+                        (!phone || parseMobileSlashRequest(draft)?.command == null)
+                    ChatQueueBar(
+                        inputs = queuedInputs,
+                        allowInsert = phone && streamingStatus != "tool:generate_image",
+                        onQueue = onQueueMessage.takeIf { queueable },
+                        onRemove = onRemoveQueuedInput,
+                        onResume = onResumeQueue.takeIf { idle && !desktopHistoryLoading && pendingQuestion == null },
+                    )
+                }
                 InputDock(
                     value = textFieldValue,
                     isStreaming = isStreaming,
@@ -633,7 +840,11 @@ fun ChatScreen(
                         }
                     },
                     onSend = {
-                        if (!dictatingBusy && canSend) onSend()
+                        if (canSend) {
+                            if (surface == ChatSurface.Cloud && activeGroup != null && selectedModel == null &&
+                                parseMobileSlashRequest(draft)?.command?.id != "image") onOpenModelPicker()
+                            else onSend()
+                        }
                     },
                     onStop = onStop,
                     onAttach = { attachmentChooserOpen = true },
@@ -673,86 +884,8 @@ fun ChatScreen(
                             )
                         }
                     },
-                    modelControls = {
-                        if (surface == ChatSurface.Cloud) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                // 1. 主模型胶囊
-                                Surface(
-                                    onClick = onOpenModelPicker,
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = Color.Transparent,
-
-                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.padding(horizontal = 8.dp),
-                                    ) {
-                                        Icon(
-                                            Icons.Default.AutoAwesome,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(14.dp),
-                                            tint = MaterialTheme.agent567Extra.chatAccent,
-                                        )
-                                        Spacer(Modifier.width(4.dp))
-                                        Text(
-                                            if (activeGroup == null) Str.mobileChooseMainGroup else (selectedModel?.name ?: Str.mobileChooseModel),
-                                            style = MaterialTheme.typography.labelMedium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        Icon(
-                                            Icons.Default.ArrowDropDown,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(14.dp),
-                                        )
-                                    }
-                                }
-
-                                // 2. 独立画图模型胶囊（并列双胶囊）
-                                Surface(
-                                    onClick = onOpenImagePicker,
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = Color.Transparent,
-
-                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.padding(horizontal = 8.dp),
-                                    ) {
-                                        Icon(
-                                            Icons.Default.Brush,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(14.dp),
-                                            tint = if (imageGenEnabled) MaterialTheme.agent567Extra.imageAccent else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                        Spacer(Modifier.width(4.dp))
-                                        Text(
-                                            if (!imageGenEnabled) Str.mobileDrawingOff else (activeImageModel?.let { Str.mobileDrawingModel(it) } ?: Str.mobileDrawingSetup),
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = if (imageGenEnabled) MaterialTheme.agent567Extra.imageAccent else MaterialTheme.agent567Extra.secondaryText,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        Icon(
-                                            Icons.Default.ArrowDropDown,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(14.dp),
-                                            tint = if (imageGenEnabled) MaterialTheme.agent567Extra.imageAccent else MaterialTheme.agent567Extra.secondaryText,
-                                        )
-                                    }
-                                }
-                            }
-                        } else {
+                    modelControls = if (surface == ChatSurface.Cloud) null else {
+                        {
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
                             ) {
@@ -769,7 +902,8 @@ fun ChatScreen(
                                         Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(14.dp))
                                         Spacer(Modifier.width(6.dp))
                                         Text(
-                                            "电脑模型 · ${selectedModel?.name ?: "加载中"}",
+                                            selectedModel?.let { "${it.displayGroupName()} · ${it.displayNameWithEffort()}" }
+                                                ?: if (catalogLoading) "正在读取电脑模型" else "选择电脑对话模型",
                                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
@@ -785,11 +919,12 @@ fun ChatScreen(
             }
         },
     ) { padding ->
-        Box(
-            Modifier
-                .padding(padding)
-                .fillMaxSize(),
+        BoxWithConstraints(
+            Modifier.padding(padding).fillMaxSize(),
+            contentAlignment = Alignment.TopCenter,
         ) {
+            val compact = maxHeight < compactHeight
+            if (messages.isEmpty() && localHistoryLoading && !desktopHistoryLoading) return@BoxWithConstraints
             if (messages.isEmpty()) {
                 Column(
                     Modifier
@@ -803,22 +938,45 @@ fun ChatScreen(
                         CircularProgressIndicator()
                         Spacer(Modifier.height(12.dp))
                         Text(Str.loadingDesktopHistory, color = MaterialTheme.agent567Extra.secondaryText)
+                    } else if (surface == ChatSurface.Cloud && workspaceProject != null) {
+                        Text(
+                            workspaceProject.name,
+                            style = if (compact) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Medium,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "输入 @ 选择项目文件",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.agent567Extra.secondaryText,
+                            textAlign = TextAlign.Center,
+                        )
+                    } else if (surface == ChatSurface.Cloud) {
+                        if (!compact) {
+                            Agent567BrandIcon(Modifier.size(68.dp))
+                            Spacer(Modifier.height(20.dp))
+                        }
+                        Text("今天想聊点什么？", style = if (compact) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
                     } else {
                         MobileIconTile(
-                            icon = if (surface == ChatSurface.Cloud) Icons.Outlined.ChatBubbleOutline else Icons.Outlined.Computer,
+                            icon = Icons.Outlined.Computer,
                             accent = true,
                             modifier = Modifier.size(48.dp),
                         )
                         Spacer(Modifier.height(14.dp))
                         Text(
-                            text = if (surface == ChatSurface.Cloud) Str.useCloudAi else Str.pairDesktop,
+                            text = Str.pairDesktop,
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
                             textAlign = TextAlign.Center,
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = Str.noSessionsHint,
+                            text = "输入消息，开始在电脑上处理任务。",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.agent567Extra.secondaryText,
                             textAlign = TextAlign.Center,
@@ -827,9 +985,15 @@ fun ChatScreen(
                     }
                 }
             } else {
+                val ready = key(readingPosition) {
+                    readingPosition.replies.readyForFirstLayout {
+                        if (followTail) messages.lastLongReplySection() else null
+                    }
+                }
+                if (!ready) return@BoxWithConstraints
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.fillMaxSize().nestedScroll(readingScroll),
+                    modifier = Modifier.widthIn(max = 760.dp).fillMaxSize().nestedScroll(readingScroll),
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
@@ -843,24 +1007,27 @@ fun ChatScreen(
                         }
                     }
                     items(messages, key = { it.id }) { msg ->
-                        MessageBubble(
-                            message = msg,
-                            streamingStatus = streamingStatus,
-                            onImageClick = { previewImage = it },
-                            onCopyToast = { toastNotice = it },
-                            onEdit = { onDraftChange(it) },
-                            reader = if (dictatingBusy) null else reader,
-                            hasDraft = draft.isNotBlank() || pendingImages.isNotEmpty() || pendingFiles.isNotEmpty(),
-                            canRetry = !pendingRemoteTurn && msg.id == retryableAssistantId,
-                            onRetry = { onRetryAssistant(msg.id) },
-                            onLongClick = if (surface == ChatSurface.Cloud && draftHandoff.selectionMode && isMessageSelectableForDraftHandoff(msg))
-                                { id -> onToggleDraftHandoffMessage(id) } else null,
-                            selectedForDraftHandoff = msg.id in draftHandoff.selectedMessageIds,
-                        )
+                        androidx.compose.runtime.CompositionLocalProvider(LocalReplyMarkdownCache provides readingPosition.replies) {
+                            MessageBubble(
+                                message = msg,
+                                streamingStatus = streamingStatus,
+                                onImageClick = { previewImage = it },
+                                onCopyToast = { toastNotice = it },
+                                onEdit = { onDraftChange(it) },
+                                reader = if (dictatingBusy) null else reader,
+                                hasDraft = draft.isNotBlank() || pendingImages.isNotEmpty() || pendingFiles.isNotEmpty(),
+                                canRetry = msg.id == retryableAssistantId,
+                                onContinue = if (msg.id == continueId) ({ onContinueAssistant(msg.id) }) else null,
+                                onRetry = { onRetryAssistant(msg.id) },
+                                onLongClick = if (surface == ChatSurface.Cloud && draftHandoff.selectionMode && isMessageSelectableForDraftHandoff(msg))
+                                    { id -> onToggleDraftHandoffMessage(id) } else null,
+                                selectedForDraftHandoff = msg.id in draftHandoff.selectedMessageIds,
+                            )
+                        }
                     }
                     item { Spacer(Modifier.height(0.dp)) }
                 }
-                if (!followTail && listState.canScrollForward) {
+                if (showJumpToBottom && !compactViewport) {
                     Surface(
                         onClick = { followTail = true },
                         shape = RoundedCornerShape(20.dp),
@@ -901,6 +1068,7 @@ fun ChatScreen(
             hasSavedPairing = draftHandoffHasSavedPairing,
             currentRemoteSessionId = draftHandoffCurrentRemoteSessionId,
             onDismiss = onDismissDraftHandoffPreview,
+            onSelectDevice = onSelectDraftHandoffDevice,
             onSelectTargetType = onSelectDraftHandoffTargetType,
             onSelectTargetSession = onSelectDraftHandoffTargetSession,
             onRefreshTarget = onRefreshDraftHandoffTarget,
@@ -1103,7 +1271,7 @@ fun ChatScreen(
                 Spacer(Modifier.height(12.dp))
 
                 val sortedGroups = remember(availableGroups, activeGroup) {
-                    val list = availableGroups.keys.toList()
+                    val list = availableGroups.keys.filterNot(::isImageOnlyGroup)
                     if (activeGroup != null && activeGroup in list) {
                         listOf(activeGroup) + list.filter { it != activeGroup }
                     } else {
@@ -1183,40 +1351,51 @@ fun ChatScreen(
                 ) {
                     Text(
                         if (surface == ChatSurface.Desktop) "电脑当前会话 · 模型列表" else "${activeGroup?.ifEmpty { Str.mobileDefaultGroup } ?: "未选分组"} · 模型列表",
+                        modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.titleMedium,
                     )
-                    IconButton(onClick = onRefreshCatalog) {
+                    IconButton(onClick = onRefreshCatalog, enabled = !catalogLoading && !reasoningSaving) {
                         RotatingRefreshIcon(isRefreshing = catalogLoading, contentDescription = "刷新")
                     }
                 }
-                Spacer(Modifier.height(12.dp))
+                modelPickerNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+                if (reasoningSaving) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if (surface == ChatSurface.Cloud && chatCatalogUnavailable) CatalogReadFailure("模型", models.isNotEmpty(), onRefreshCatalog)
                 if (models.isEmpty() && !(surface == ChatSurface.Cloud && chatCatalogUnavailable)) {
                     EmptyState(title = Str.noModels, subtitle = "正在拉取或该分组暂无模型，点击右上角刷新")
                 } else {
-                    Column(Modifier.verticalScroll(rememberScrollState())) {
-                        models.forEachIndexed { index, model ->
-                            val selected = model.id == selectedModel?.id
-                            val meta =
-                                buildString {
-                                    if (model.reasoning) append("深度推理 · ")
-                                    if (model.contextWindow != null) append("上下文 ${model.contextWindow}")
-                                    if (model.tags.isNotEmpty()) {
-                                        if (isNotEmpty()) append(" · ")
-                                        append(model.tags.take(3).joinToString(" / "))
-                                    }
-                                }
-                            ListRow(
-                                title = model.name,
-                                subtitle = meta.takeIf { it.isNotEmpty() },
-                                trailing = if (selected) {
-                                    { Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
-                                } else {
-                                    null
-                                },
-                                onClick = { onSelectModel(model) },
-                                showDivider = index < models.lastIndex,
-                            )
+                    val grouped = remember(models, surface) {
+                        if (surface == ChatSurface.Desktop) models.groupBy { it.displayGroupName() }
+                        else mapOf("" to models)
+                    }
+                    LazyColumn(Modifier.fillMaxWidth()) {
+                        if (selectedModel != null && onSelectReasoning != null && selectedModel.reasoningLevels.isNotEmpty()) {
+                            item {
+                                ReasoningSelector(selectedModel, !isStreaming && !reasoningSaving &&
+                                    (surface != ChatSurface.Desktop || !catalogLoading), onSelectReasoning)
+                            }
+                        }
+                        grouped.forEach { (group, entries) ->
+                            if (group.isNotBlank()) item {
+                                Text(group, style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+                            }
+                            items(entries.size) { index ->
+                                val model = entries[index]
+                                val selected = model.id == selectedModel?.id
+                                ListRow(
+                                    title = model.name,
+                                    subtitle = model.capabilitySummary(),
+                                    trailing = if (selected) {
+                                        { Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
+                                    } else {
+                                        null
+                                    },
+                                    onClick = { if (!reasoningSaving) onSelectModel(model) },
+                                    showDivider = index < entries.lastIndex,
+                                )
+                            }
                         }
                     }
                 }
@@ -1559,6 +1738,7 @@ internal fun MessageBubble(
     onEdit: ((String) -> Unit)? = null,
     hasDraft: Boolean = false,
     canRetry: Boolean = false,
+    onContinue: (() -> Unit)? = null,
     onRetry: () -> Unit = {},
     reader: ReplyReader? = null,
     onLongClick: ((String) -> Unit)? = null,
@@ -1681,7 +1861,8 @@ internal fun MessageBubble(
                     Spacer(Modifier.height(6.dp))
                 }
             }
-            if (!isUser && message.toolEvents.isNotEmpty()) {
+            val hasInlineTools = !isUser && message.toolEvents.any { it.textOffset != null }
+            if (!isUser && message.toolEvents.isNotEmpty() && !hasInlineTools) {
                 ToolTraceGroup(message.toolEvents)
                 Spacer(Modifier.height(6.dp))
             }
@@ -1706,7 +1887,10 @@ internal fun MessageBubble(
                 }
                 Spacer(Modifier.height(4.dp))
             }
-            if (shouldShowTextBubble) {
+            if (hasInlineTools) {
+                InlineReply(displayContent, message.toolEvents, message.status == MessageStatus.Streaming)
+            }
+            if (shouldShowTextBubble && (!hasInlineTools || displayContent.isBlank() && message.status != MessageStatus.Streaming)) {
                 SelectionContainer {
                     Surface(
                         shape =
@@ -1780,7 +1964,7 @@ internal fun MessageBubble(
                             }
                             displayContent.isBlank() && message.status == MessageStatus.Aborted -> {
                                 Text(
-                                    Str.responseStopped,
+                                    message.errorMessage?.takeIf { it.isNotBlank() } ?: Str.responseStopped,
                                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
                                     style = MaterialTheme.typography.bodyLarge,
                                 )
@@ -1841,7 +2025,7 @@ internal fun MessageBubble(
                                 true
                             } catch (_: RuntimeException) { false }
                             onCopyToast(if (copied) Str.copiedContent else Str.copyUnavailable)
-                        }, modifier = Modifier.width(48.dp).height(28.dp)) {
+                        }, modifier = Modifier.size(48.dp)) {
                             Icon(if (copied) Icons.Default.Check else Icons.Default.ContentCopy,
                                 contentDescription = Str.copyContent, modifier = Modifier.size(16.dp), tint = MaterialTheme.agent567Extra.secondaryText)
                         }
@@ -1849,7 +2033,7 @@ internal fun MessageBubble(
                 }
                 if (isUser && displayContent.isNotBlank() && onEdit != null) {
                     androidx.compose.runtime.CompositionLocalProvider(androidx.compose.material3.LocalMinimumInteractiveComponentSize provides 0.dp) {
-                        IconButton(onClick = { if (hasDraft) confirmEdit = true else onEdit(displayContent) }, modifier = Modifier.width(48.dp).height(28.dp)) {
+                        IconButton(onClick = { if (hasDraft) confirmEdit = true else onEdit(displayContent) }, modifier = Modifier.size(48.dp)) {
                             Icon(Icons.Default.Edit, contentDescription = Str.editMessage, modifier = Modifier.size(16.dp), tint = MaterialTheme.agent567Extra.secondaryText)
                         }
                     }
@@ -1857,7 +2041,7 @@ internal fun MessageBubble(
                 if (reader != null && message.role == ChatRole.Assistant && message.status == MessageStatus.Complete && displayContent.isNotBlank()) {
                     val playing = reader.activeId == message.id
                     androidx.compose.runtime.CompositionLocalProvider(androidx.compose.material3.LocalMinimumInteractiveComponentSize provides 0.dp) {
-                        IconButton(onClick = { reader.toggle(message.id, displayContent) }, modifier = Modifier.width(48.dp).height(28.dp)) {
+                        IconButton(onClick = { reader.toggle(message.id, displayContent) }, modifier = Modifier.size(48.dp)) {
                             Icon(if (playing) Icons.Default.Stop else Icons.AutoMirrored.Filled.VolumeUp,
                                 contentDescription = if (playing) Str.stopReadingReply else Str.readReply, modifier = Modifier.size(17.dp), tint = if (playing) MaterialTheme.agent567Extra.amberAccent else MaterialTheme.agent567Extra.secondaryText)
                         }
@@ -1886,14 +2070,22 @@ internal fun MessageBubble(
                     modifier = Modifier.padding(top = 4.dp, start = 4.dp, end = 4.dp),
                 )
             }
+            if (message.status == MessageStatus.Aborted && displayContent.isNotBlank() && !message.errorMessage.isNullOrBlank()) {
+                Text(message.errorMessage, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.agent567Extra.secondaryText)
+            }
             if (!isUser && canRetry && message.status in setOf(MessageStatus.Error, MessageStatus.Aborted)) {
-                TextButton(
-                    onClick = onRetry,
+                androidx.compose.foundation.layout.FlowRow(
                     modifier = Modifier.padding(top = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(14.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(Str.retry)
+                    if (onContinue != null) {
+                        androidx.compose.material3.FilledTonalButton(onClick = onContinue) { Text(Str.continueResponse) }
+                    }
+                    TextButton(onClick = onRetry) {
+                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(Str.retry)
+                    }
                 }
             }
         }
@@ -1911,8 +2103,80 @@ private fun formatAttachmentSize(sizeBytes: Long): String =
         }
     }
 
+/** Only visible text separates tool runs. Keep the trailing text available for streaming Markdown. */
+private inline fun forEachReplySection(
+    text: String,
+    tools: List<ToolTrace>,
+    visit: (start: Int, end: Int, calls: List<ToolTrace>) -> Unit,
+) {
+    val positioned = tools.filter { it.textOffset != null }
+    var groupStart = 0
+    var sectionStart = 0
+    var sectionEnd = 0
+    var cursor = 0
+    positioned.forEachIndexed { index, tool ->
+        var end = requireNotNull(tool.textOffset).coerceIn(cursor, text.length)
+        if (end in 1 until text.length && text[end].isLowSurrogate() && text[end - 1].isHighSurrogate()) end++
+        if (index > 0 && (cursor until end).any { !text[it].isWhitespace() }) {
+            visit(sectionStart, sectionEnd, positioned.subList(groupStart, index))
+            sectionStart = cursor
+            groupStart = index
+        }
+        if (index == groupStart) sectionEnd = end
+        cursor = end
+    }
+    if (positioned.isNotEmpty()) visit(sectionStart, sectionEnd, positioned.subList(groupStart, positioned.size))
+    if (cursor < text.length) visit(cursor, text.length, emptyList())
+}
+
+private fun List<LocalMessage>.lastLongReplySection(): String? {
+    // The latest turn may end in a user question. Only prepare the reply nearest the viewport.
+    val reply = takeLast(2).lastOrNull { it.role == ChatRole.Assistant } ?: return null
+    if (reply.status == MessageStatus.Streaming || reply.content.length <= IMMEDIATE_REPLY_LENGTH) return null
+    val text = reply.conversationText
+    var section: IntRange? = null
+    forEachReplySection(text, reply.toolEvents) { start, end, _ ->
+        if (end - start > IMMEDIATE_REPLY_LENGTH) section = start until end
+    }
+    return section?.let { text.substring(it) }
+}
+
+@Composable
+internal fun InlineReply(text: String, tools: List<ToolTrace>, streaming: Boolean) {
+    val unpositioned = tools.filter { it.textOffset == null }
+    if (unpositioned.isNotEmpty()) ToolTraceGroup(unpositioned)
+    forEachReplySection(text, tools) { start, end, calls ->
+        if (end > start) {
+            val section = text.substring(start, end)
+            if (section.isNotBlank()) SelectionContainer {
+                MarkdownContent(source = section, streaming = streaming && calls.isEmpty(), modifier = Modifier.padding(4.dp))
+            }
+        }
+        if (calls.isNotEmpty()) {
+            key(calls.first().toolCallId) {
+                if (calls.size == 1) ToolTraceRow(calls.first()) else ToolTraceGroup(calls)
+            }
+        }
+    }
+}
+
 @Composable
 private fun ToolTraceGroup(tools: List<ToolTrace>) {
+    // A reply can contain several tools at the same text offset, or no offsets in older history.
+    // Keep the answers in reading order even when the surrounding tool activity is collapsed.
+    var start = 0
+    tools.forEachIndexed { index, tool ->
+        if (tool.toolName == "ask_user_question") {
+            if (start < index) CollapsibleToolTraceGroup(tools.subList(start, index))
+            key(tool.toolCallId) { ToolTraceRow(tool) }
+            start = index + 1
+        }
+    }
+    if (start < tools.size) CollapsibleToolTraceGroup(tools.subList(start, tools.size))
+}
+
+@Composable
+private fun CollapsibleToolTraceGroup(tools: List<ToolTrace>) {
     var expanded by remember(tools.firstOrNull()?.toolCallId) { mutableStateOf(false) }
     val activeCount = tools.count { it.phase !in setOf("completed", "error", "failed", "cancelled") }
     Surface(
@@ -1980,6 +2244,13 @@ private fun ToolTraceGroup(tools: List<ToolTrace>) {
 
 @Composable
 internal fun ToolTraceRow(tool: ToolTrace) {
+    if (tool.toolName == "ask_user_question") {
+        val history = remember(tool.result, tool.detail) { questionHistory(tool.result ?: tool.detail) }
+        if (history != null) {
+            QuestionHistory(history)
+            return
+        }
+    }
     var expanded by remember(tool.toolCallId) { mutableStateOf(false) }
     val hasDetail = !tool.arguments.isNullOrBlank() || !tool.result.isNullOrBlank() || !tool.detail.isNullOrBlank()
     Column(
@@ -2085,25 +2356,6 @@ internal fun ToolTraceRow(tool: ToolTrace) {
             ) {
                 ToolDetailSection(if (tool.toolName == "generate_image") Str.toolImagePrompt else Str.toolArguments, tool.arguments)
                 ToolDetailSection(Str.toolResult, tool.result)
-                parseToolQuestionResolution(tool.toolName, tool.result)?.let { resolution ->
-                    Text(
-                        text =
-                            if (resolution.cancelled) {
-                                Str.toolCancelled
-                            } else {
-                                buildString {
-                                    append(Str.toolAnswer)
-                                    val selected = resolution.answers.flatMap { it.second }
-                                    if (selected.isNotEmpty()) {
-                                        append(": ")
-                                        append(selected.joinToString("、"))
-                                    }
-                                }
-                            },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                }
                 tool.detail?.takeIf { it.isNotBlank() && it.trim() != tool.result?.trim() }?.let { detail ->
                     MarkdownContent(source = detail)
                 }
@@ -2283,53 +2535,6 @@ private fun ThinkingTypewriter(label: String) {
 }
 
 @Composable
-private fun QuestionPrompt(
-    pending: PendingQuestion,
-    submitting: Boolean,
-    onToggle: (String, String) -> Unit,
-    onSubmit: () -> Unit,
-) {
-    Column(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .heightIn(max = 260.dp)
-                .verticalScroll(rememberScrollState())
-                .background(MaterialTheme.agent567Extra.amberContainer.copy(alpha = 0.7f))
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(Str.pendingDesktopQuestionTitle, style = MaterialTheme.typography.titleSmall)
-        pending.questions.forEach { question ->
-            if (question.header.isNotBlank()) {
-                Text(question.header, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.agent567Extra.secondaryText)
-            }
-            Text(question.question, style = MaterialTheme.typography.bodyMedium)
-            question.options.forEach { option ->
-                val selected = option.label in pending.selections[question.question].orEmpty()
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (question.multiSelect) {
-                        Checkbox(checked = selected, enabled = !submitting, onCheckedChange = { onToggle(question.question, option.label) })
-                    } else {
-                        RadioButton(selected = selected, enabled = !submitting, onClick = { onToggle(question.question, option.label) })
-                    }
-                    Column {
-                        Text(option.label, style = MaterialTheme.typography.bodyMedium)
-                        if (option.description.isNotBlank()) Text(option.description, style = MaterialTheme.typography.labelSmall)
-                    }
-                }
-            }
-        }
-        Button(onClick = onSubmit, enabled = !submitting && pending.questions.all { pending.selections[it.question].orEmpty().isNotEmpty() }) {
-            Text(if (submitting) Str.submittingAnswer else Str.submitAnswer)
-        }
-    }
-}
-
-@Composable
 private fun InputDock(
     value: TextFieldValue,
     isStreaming: Boolean,
@@ -2340,7 +2545,7 @@ private fun InputDock(
     onAttach: () -> Unit,
     maxHeight: androidx.compose.ui.unit.Dp,
     dictation: @Composable () -> Unit,
-    modelControls: @Composable () -> Unit,
+    modelControls: (@Composable () -> Unit)?,
 ) {
     Surface(
         shape = MaterialTheme.shapes.extraLarge,
@@ -2348,27 +2553,29 @@ private fun InputDock(
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
         border = BorderStroke(1.dp, MaterialTheme.agent567Extra.border.copy(alpha = 0.85f)),
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp).tourTarget(TourStep.Phone),
     ) {
         Column {
-            modelControls()
-            androidx.compose.material3.HorizontalDivider(color = MaterialTheme.agent567Extra.border.copy(alpha = 0.55f), modifier = Modifier.padding(horizontal = 12.dp))
+            if (modelControls != null) {
+                modelControls()
+                HorizontalDivider(color = MaterialTheme.agent567Extra.border, modifier = Modifier.padding(horizontal = 12.dp))
+            }
             Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.Bottom) {
                 IconButton(onClick = onAttach, enabled = !isStreaming, modifier = Modifier.size(48.dp)) {
-                    Icon(Icons.Default.AttachFile, contentDescription = Str.attach, modifier = Modifier.size(20.dp))
+                    Icon(Icons.Default.Add, contentDescription = Str.attach)
                 }
-                dictation()
                 Box(
                     modifier = Modifier.weight(1f).heightIn(min = 44.dp, max = maxHeight).padding(horizontal = 4.dp, vertical = 10.dp),
                     contentAlignment = Alignment.CenterStart,
                 ) {
-                    if (value.text.isEmpty()) Text(Str.chatPlaceholder, color = MaterialTheme.agent567Extra.secondaryText, style = MaterialTheme.typography.bodyLarge)
+                    if (value.text.isEmpty()) Text(Str.chatPlaceholder, color = MaterialTheme.agent567Extra.secondaryText, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     BasicTextField(
                         value = value, onValueChange = onValueChange, modifier = Modifier.fillMaxWidth(),
                         textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary), maxLines = 6,
                     )
                 }
+                dictation()
                 val buttonColors =
                     IconButtonDefaults.filledIconButtonColors(
                         containerColor = MaterialTheme.colorScheme.primary,
@@ -2379,7 +2586,7 @@ private fun InputDock(
                 if (isStreaming) {
                     FilledIconButton(onClick = onStop, colors = buttonColors, modifier = Modifier.size(48.dp)) { Icon(Icons.Default.Stop, contentDescription = Str.stop, modifier = Modifier.size(20.dp)) }
                 } else {
-                    FilledIconButton(onClick = onSend, enabled = sendEnabled, colors = buttonColors, modifier = Modifier.size(48.dp)) { Icon(Icons.AutoMirrored.Filled.Send, contentDescription = Str.send, modifier = Modifier.size(20.dp)) }
+                    FilledIconButton(onClick = onSend, enabled = sendEnabled, colors = buttonColors, modifier = Modifier.size(48.dp)) { Icon(Icons.Default.ArrowUpward, contentDescription = Str.send, modifier = Modifier.size(22.dp)) }
                 }
             }
         }

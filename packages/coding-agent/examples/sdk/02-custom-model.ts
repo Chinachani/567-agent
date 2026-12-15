@@ -16,7 +16,7 @@ import { NodeTransactionalTextStorage } from "@567agent/runtime-node/host";
 
 // Set up auth storage and model registry
 const authStorage = AuthStorage.fromStorage(
-	new NodeTransactionalTextStorage(join(homedir(), ".vetta", "agent", "auth.json")),
+	new NodeTransactionalTextStorage(join(homedir(), ".567agent", "agent", "auth.json")),
 );
 const modelRuntime = createCodingAgentModelRuntime(authStorage);
 

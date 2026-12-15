@@ -47,16 +47,17 @@ internal fun RemoteFullscreenLayout(
     val toolbarState = rememberSaveableStateHolder()
     Box(modifier.fillMaxSize()) {
         Box(Modifier.matchParentSize()) { video() }
-        BoxWithConstraints(Modifier.matchParentSize().displayCutoutPadding().navigationBarsPadding()
+        BoxWithConstraints(Modifier.matchParentSize().displayCutoutPadding().systemBarsPadding()
             .then(if (keyboardOpen) Modifier.imePadding() else Modifier).padding(horizontal = 6.dp, vertical = 4.dp)) {
             val area = IntSize(constraints.maxWidth, constraints.maxHeight)
+            val panelWidth = maxOf(maxWidth * .9f, minOf(maxWidth, 360.dp))
             if (keyboardOpen) {
                 val inset = WindowInsets.ime.getBottom(LocalDensity.current)
                 FloatingControl(
                     if (draftOpen) Overlay.Draft else Overlay.Typing,
                     area,
                     layoutRevision,
-                    Modifier.widthIn(max = minOf(maxWidth * .9f, 580.dp)).heightIn(max = maxHeight),
+                    Modifier.widthIn(max = minOf(panelWidth, 580.dp)).heightIn(max = maxHeight),
                     onBounds = { top, height ->
                         // Count any IME-docked bar (direct typing tools or draft box) when touching the IME top edge.
                         onDraftOcclusion((inset + if (top + height >= area.height - 1) height else 0).toFloat())
@@ -66,9 +67,9 @@ internal fun RemoteFullscreenLayout(
             } else toolbarState.SaveableStateProvider("pointer-tools") {
                 FloatingControl(Overlay.Mouse, area, layoutRevision, content = mouse)
                 FloatingControl(Overlay.Keyboard, area, layoutRevision, content = keyboard)
-                FloatingControl(Overlay.Toolbar, area, layoutRevision, Modifier.widthIn(max = maxWidth * .90f), content = toolbar)
+                FloatingControl(Overlay.Toolbar, area, layoutRevision, Modifier.widthIn(max = panelWidth), content = toolbar)
             }
-            Box(Modifier.align(Alignment.TopCenter)) { banner() }
+            Box(Modifier.align(Alignment.Center)) { banner() }
         }
     }
 }

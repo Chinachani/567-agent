@@ -5,7 +5,7 @@ import type {
 	PluginNetworkResponse,
 } from "@vetta-org/plugin-sdk";
 import { startRemotionServer } from "../engine/engine-manager";
-import { REMOTION_DOCUMENT_MIME_TYPE } from "../render-document";
+import { REMOTION_DOCUMENT_MIME_TYPES } from "../render-document";
 
 interface SidecarJob {
 	id?: unknown;
@@ -93,7 +93,7 @@ export function createRemotionProvider(ctx: PluginContext): PluginMediaProviderR
 		capabilities: [
 			{
 				operation: "compose",
-				documentMimeTypes: [REMOTION_DOCUMENT_MIME_TYPE],
+				documentMimeTypes: REMOTION_DOCUMENT_MIME_TYPES,
 				outputMimeTypes: ["video/mp4"],
 			},
 		],
@@ -111,7 +111,7 @@ export function createRemotionProvider(ctx: PluginContext): PluginMediaProviderR
 				};
 			}
 			const document = request.inputs.find(
-				(input) => input.kind === "document" && input.mimeType === REMOTION_DOCUMENT_MIME_TYPE,
+				(input) => input.kind === "document" && input.mimeType && REMOTION_DOCUMENT_MIME_TYPES.includes(input.mimeType),
 			);
 			if (!document || request.inputs.length !== 1 || request.output.mimeType !== "video/mp4") {
 				return {

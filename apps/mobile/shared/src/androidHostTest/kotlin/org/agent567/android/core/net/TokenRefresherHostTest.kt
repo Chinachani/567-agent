@@ -7,7 +7,9 @@ import kotlinx.coroutines.coroutineScope
 import org.agent567.android.core.auth.InMemoryTokenStore
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNull
 
 class TokenRefresherHostTest {
     @Test
@@ -38,26 +40,28 @@ class TokenRefresherHostTest {
     }
 
     @Test
-    fun rejectedSavedPasswordUsesCooldownAndKeepsExistingSession() = runBlocking {
+    fun rejectedSavedPasswordEndsTheSessionAndCannotRetryTheOldPassword() = runBlocking {
         val tokens = InMemoryTokenStore("expired-token", "refresh-cookie")
-        var now = 0L
         var calls = 0
+        var logouts = 0
         val refresher = TokenRefresher(tokens, {
             calls += 1
             RefreshOutcome.AccountRejected
-        }, null, clock = { now })
+        }, { logouts++ })
 
         assertEquals(RefreshOutcome.AccountRejected, refresher.refresh())
-        assertEquals(RefreshOutcome.AccountRejected, refresher.refresh())
+        assertEquals(RefreshOutcome.Unauthorized, refresher.refresh())
         assertEquals(1, calls)
-        assertEquals("expired-token", tokens.accessToken)
+        assertEquals(1, logouts)
+        assertNull(tokens.accessToken)
+        assertNull(tokens.refreshToken)
+    }
 
-        now += 299_999L
-        assertEquals(RefreshOutcome.AccountRejected, refresher.refresh())
-        assertEquals(1, calls)
-        now += 1L
-        assertEquals(RefreshOutcome.AccountRejected, refresher.refresh())
-        assertEquals(2, calls)
+    @Test
+    fun genericForbiddenOrServerErrorsDoNotRejectAccountCredentials() {
+        assertFalse(isAccountLoginRejected(403, "Forbidden"))
+        assertFalse(isAccountLoginRejected(429, "invalid credentials"))
+        assertFalse(isAccountLoginRejected(503, "密码错误"))
     }
 
     @Test

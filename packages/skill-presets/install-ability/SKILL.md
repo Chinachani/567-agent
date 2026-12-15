@@ -13,7 +13,7 @@ metadata:
 
 | 用户给的东西 | 类型 | 安装路径 |
 | --- | --- | --- |
-| npm 包名、`.zip`、http(s) zip 链接、本地插件工程目录 | 插件 | `vetta-plugin-cli add` → 按需 `reload`（§2） |
+| npm 包名、`.567plugin`、`.zip`、http(s) zip 链接、本地插件工程目录 | 插件 | `npx @vetta-org/plugin-cli add` → 按需 `reload`（§2） |
 | 能力市场里的插件条目 | 插件 | 引导用户在能力市场页安装（§2.6） |
 | 能力市场里的 skill（有 slug） | Skill | `skills.manage install-from-market`（§3） |
 | 用户自己写的 / 仓库里的 SKILL.md | Skill / 场景 | 交给 `create-skill` skill（§3.2） |
@@ -50,7 +50,7 @@ MCP 可以装在两层：**全局**（`~/.567agent/agent/mcp.json`，我的所�
 ### 2.1 命令入口
 
 ```bash
-npx @vetta-org/plugin-cli add <npm-package|./local.zip|https://…/x.zip|.>
+npx @vetta-org/plugin-cli add <npm-package|./local.567plugin|https://…/x.567plugin|.>
 npx @vetta-org/plugin-cli reload <plugin-id>
 ```
 
@@ -59,10 +59,10 @@ npx @vetta-org/plugin-cli reload <plugin-id>
 npx 不可用或离线时，用系统插件「制作插件」内置的同一份 CLI：先 `plugins.query` → `{"operation":"get","id":"plugin-workbench"}` 取 `rootPath`，再
 
 ```bash
-node "{workbenchRoot}/agent/cli/vetta-plugin-cli.js" add <source> --json
+node "{workbenchRoot}/agent/cli/567-agent-plugin-cli.js" add <source> --json
 ```
 
-CLI 不直接写插件目录，它把请求交给正在运行的宿主校验、审批、安装。npm 包会以关闭生命周期脚本的方式下载，只解出 `package.json#vetta.archive` 声明的那个归档。
+CLI 不直接写插件目录，它把请求交给正在运行的宿主校验、审批、安装。npm 包会以关闭生命周期脚本的方式下载，只解出 `package.json#agent567.archive` 声明的归档。旧发布工具使用 `vetta.archive`，两个字段只填写一个。
 
 ### 2.2 安装后必须重载（本 skill 的核心）
 
@@ -70,7 +70,7 @@ CLI 不直接写插件目录，它把请求交给正在运行的宿主校验、�
 - **覆盖升级已装插件**：宿主把新版本挂成 **pending**，输出
 
   ```
-  Installed <id>@<old>. Update <new> is pending reload. Run `vetta-plugin-cli reload <id>` to apply it.
+  Installed <id>@<old>. Update <new> is pending reload. Run `npx @vetta-org/plugin-cli reload <id>` to apply it.
   ```
 
   此刻插件**仍在跑旧代码**。安装动作没有完成，必须立刻重载：

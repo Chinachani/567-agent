@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AppActionCatalog } from "./catalog.js";
-import { AppActionRuntime, shouldBypassActionApproval } from "./runtime.js";
+import { AppActionRuntime, type AppActionRuntimeOptions, shouldBypassActionApproval } from "./runtime.js";
 import { type ActionApprovalRequester, type ActionDefinition, ActionError, type JsonValue } from "./types.js";
 
 const logger = vi.hoisted(() => ({
@@ -28,10 +28,14 @@ function action(overrides: Partial<ActionDefinition> = {}): ActionDefinition {
 	};
 }
 
-function runtime(definition: ActionDefinition, approvalRequester?: ActionApprovalRequester): AppActionRuntime {
+function runtime(
+	definition: ActionDefinition,
+	approvalRequester?: ActionApprovalRequester,
+	options?: AppActionRuntimeOptions,
+): AppActionRuntime {
 	const catalog = new AppActionCatalog();
 	catalog.register(definition, { providerId: "test-provider" });
-	return new AppActionRuntime(catalog, approvalRequester ?? { request: async () => ({ approved: true }) });
+	return new AppActionRuntime(catalog, approvalRequester ?? { request: async () => ({ approved: true }) }, options);
 }
 
 describe("AppActionRuntime logging", () => {
@@ -152,5 +156,32 @@ describe("development approval policy", () => {
 				{ AGENT567_CONFIG_DIR: ".567agent-dev", AGENT567_DEV_AUTO_APPROVE_ACTIONS: "1" },
 			),
 		).toBe(false);
+	});
+
+	it("bypasses only the explicitly configured action", async () => {
+		const approvalRequester = { request: vi.fn(async () => ({ approved: false })) };
+		const run = vi.fn(async () => ({ status: "sent" as const }));
+		const target = runtime(
+			action({
+				id: "cross-agent.message.send",
+				requiresApproval: () => true,
+				approval: {
+					defaultPresentation: "generic",
+					presentations: [{ id: "generic", title: "Send", description: "Send message" }],
+				},
+				run,
+			}),
+			approvalRequester,
+			{
+				shouldAutoApprove: (actionId, context) =>
+					actionId === "cross-agent.message.send" && context.source === "local-server",
+			},
+		);
+
+		await expect(target.run("cross-agent.message.send", {}, { source: "local-server" })).resolves.toEqual({
+			status: "sent",
+		});
+		expect(approvalRequester.request).not.toHaveBeenCalled();
+		expect(run).toHaveBeenCalledOnce();
 	});
 });

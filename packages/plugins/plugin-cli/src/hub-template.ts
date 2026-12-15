@@ -1,21 +1,22 @@
 import { AGENTS_GUIDE_REVISION } from "./agents-template.js";
+import { HUB_MANIFEST, LEGACY_HUB_MANIFEST } from "./workspace.js";
 
 /**
  * 能力市场仓库的骨架。
  *
- * 手写一个合规的 hub 成本不低：`.vetta/marketplace.json` 的必填字段、目录约定、以及那几条
+ * 手写一个合规的 hub 成本不低：市场索引的必填字段、目录约定、以及那几条
  * 只在别人机器上复现的发布约束，都得先读一遍文档才知道。这里把它变成一条命令。
  *
  * 仓库级 `AGENTS.md` 是关键的一半：落在仓库根的 Agent 需要知道「能力目录才是开发单位、
  * 索引由 sync 对账」，否则它会去手改 marketplace.json。
  */
 
-export function renderHubAgentsGuide(input: { name: string }): string {
-	return `<!-- vetta-guide-revision: ${AGENTS_GUIDE_REVISION} -->
+export function renderHubAgentsGuide(input: { name: string; manifestPath?: string }): string {
+	return `<!-- agent567-guide-revision: ${AGENTS_GUIDE_REVISION} -->
 # ${input.name}
 
 567 Agent 能力市场仓库。本仓库索引若干**能力**（plugin / mcp / skill / bundle），
-每个能力是 \`abilities/\` 下的一个自包含目录。
+每个能力是 \`abilities/\` 下的一个自包含目录。市场索引位于 \`${input.manifestPath ?? HUB_MANIFEST}\`。
 
 ## 开发时站在能力目录里，不是站在这里
 
@@ -26,7 +27,7 @@ export function renderHubAgentsGuide(input: { name: string }): string {
 cd abilities/plugins/<slug>      # ← 开发单位是这个目录
 npm install
 npx vetta-plugin-cli docs --check-latest   # 手册（随该目录装的 SDK 版本；顺带查是否落后）
-npm run install:vetta            # 装进正在运行的 567 Agent
+npm run install:567            # 装进正在运行的 567 Agent
 npx vetta-plugin-cli watch       # 热更新
 \`\`\`
 
@@ -105,7 +106,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      # 索引与能力包漂移的后果有两种不在作者机器上复现、一种压根不报错，所以在这里拦。
+      # Windows 本地硬链接不进 Git。为只识别旧路径的 CLI 恢复同一份索引。
+      - run: |
+          if [ -f ${HUB_MANIFEST} ] && [ ! -e ${LEGACY_HUB_MANIFEST} ]; then
+            mkdir -p .vetta
+            ln -s ../${HUB_MANIFEST} ${LEGACY_HUB_MANIFEST}
+          fi
       - run: npx --yes @vetta-org/plugin-cli sync --check
 `;
 }
@@ -119,7 +125,16 @@ A 567 Agent ability marketplace. Add it in 567 Agent under **能力市场 → �
 ${input.repository}
 \`\`\`
 
-Abilities live under \`abilities/\`. The index is \`.vetta/marketplace.json\`; its derived fields are
-maintained by \`npx @vetta-org/plugin-cli sync\`. See \`AGENTS.md\` for the working agreement.
+Abilities live under \`abilities/\`. Edit \`${HUB_MANIFEST}\` and run
+\`npx @vetta-org/plugin-cli sync\` to update derived fields. See \`AGENTS.md\` for the working agreement.
+
+Older CLI releases use \`${LEGACY_HUB_MANIFEST}\`, a relative link to the same index.
+On Windows, enable Git symlink support when cloning. If the link is absent, run this at the repository root:
+
+\`\`\`bash
+node -e "const fs = require('node:fs'); fs.mkdirSync('.vetta', {recursive:true}); fs.linkSync('${HUB_MANIFEST}', '${LEGACY_HUB_MANIFEST}')"
+\`\`\`
+
+Keep a hard link local. Git stores hard links as independent copies.
 `;
 }

@@ -44,6 +44,7 @@ try {
 	}
 	Session.configureMembers({ methods: { Close: { inSignature: "", outSignature: "" } } });
 	let cancelled = 0;
+	const requestedTypes = [];
 	let caller = "test";
 	bus.addMethodHandler((message) => {
 		console.log("PORTAL_CALL", message.interface, message.member);
@@ -72,7 +73,10 @@ try {
 			bus.export(path, new Session());
 			return respond(options, 0, { session_handle: new dbus.Variant("s", path) });
 		}
-		SelectSources(_session, options) { return respond(options, 0); }
+		SelectSources(_session, options) {
+			requestedTypes.push(options.types.value);
+			return respond(options, 0);
+		}
 		Start(_session, _parent, options) { cancelled += 1; return respond(options, 1); }
 	}
 	ScreenCast.configureMembers({ properties: {
@@ -87,9 +91,9 @@ app.setPath('userData',process.env.AGENT567_PROBE_PROFILE);
 app.on('window-all-closed',()=>{});
 app.commandLine.appendSwitch('enable-features','WebRTCPipeWireCapturer');
 app.whenReady().then(async()=>{
- for(let i=0;i<3;i++){
-  try{await desktopCapturer.getSources({types:['screen','window']});throw Error('Cancellation was not propagated');}
-  catch(e){if((e.message??String(e))!=='Failed to get sources.')throw e;console.log('CANCELLED',i+1);}
+ for(const types of [['screen'],['window'],['screen','window']]){
+  try{await desktopCapturer.getSources({types});throw Error('Cancellation was not propagated');}
+  catch(e){if((e.message??String(e))!=='Failed to get sources.')throw e;console.log('CANCELLED',types);}
  }
  let denialThrows=0;
  session.defaultSession.setDisplayMediaRequestHandler((_request,callback)=>{try{callback(null)}catch(e){denialThrows++;}});
@@ -113,9 +117,10 @@ setTimeout(()=>app.exit(2),15000).unref();`);
 	probe.stdout.on("data", (chunk) => { output += chunk; });
 	probe.stderr.on("data", (chunk) => { output += chunk; });
 	const [code, signal] = await once(probe, "exit");
-	console.log(JSON.stringify({ code, signal, cancelled, passed: code === 0 && cancelled >= 3 && output.includes("PROBE_PASSED") }));
+	const passed = code === 0 && cancelled >= 3 && requestedTypes[0] === 1 && requestedTypes[1] === 2 && output.includes("PROBE_PASSED");
+	console.log(JSON.stringify({ code, signal, cancelled, requestedTypes, passed }));
 	console.log(output);
-	if (code !== 0 || cancelled < 3 || !output.includes("PROBE_PASSED")) process.exitCode = 1;
+	if (!passed) process.exitCode = 1;
 } finally {
 	bus?.disconnect();
 	for (const child of children.reverse()) if (child.exitCode === null && child.signalCode === null) child.kill();

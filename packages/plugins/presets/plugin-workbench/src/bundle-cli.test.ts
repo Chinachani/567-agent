@@ -24,7 +24,7 @@ it("fails a fresh build without the CLI, then copies and preserves a usable bund
 		expect(absent.stderr).toContain("Build plugin-cli before packaging");
 		writeFileSync(source, 'console.log("bundled CLI");\n');
 		expect(run().status).toBe(0);
-		const installed = join(root, "agent", "cli", "vetta-plugin-cli.js");
+		const installed = join(root, "agent", "cli", "567-agent-plugin-cli.js");
 		expect(readFileSync(installed, "utf8")).toBe(readFileSync(source, "utf8"));
 		rmSync(source);
 		expect(run().status).toBe(0);

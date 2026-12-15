@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.toList
 import org.agent567.android.app.AppPreferences
 import org.agent567.android.core.Agent567Config
 import org.agent567.android.core.auth.InMemoryTokenStore
+import org.agent567.android.core.error.Agent567Exception
 import org.agent567.android.core.model.ChatMessage
 import org.agent567.android.core.model.ChatRole
 import org.agent567.android.core.model.ChatStreamEvent
@@ -20,6 +21,23 @@ import org.agent567.android.core.net.createAgent567HttpClient
 import kotlin.test.*
 
 class CredentialRecoveryHostTest {
+    @Test fun onlyExplicitKeyCooldownLetsAccountRequestsContinue() = runBlocking {
+        for (scoped in listOf(false, true)) Fixture().use { fixture ->
+            fixture.tokenList = { """{"data":[{"id":3,"group":"B","status":1,"key":"masked***"}]}""" }
+            fixture.scoped = scoped
+            repeat(2) {
+                val failure = assertFailsWith<Agent567Exception.Api> { fixture.api.ensureApiKeyForGroup("B") }
+                assertEquals(429, failure.httpStatus)
+            }
+            assertEquals(1, fixture.tokenQueries.size)
+            assertEquals(1, fixture.keyReads)
+            if (scoped) fixture.api.me() else assertFailsWith<Agent567Exception.Api> { fixture.api.me() }
+            assertEquals(if (scoped) 1 else 0, fixture.accountReads)
+            assertEquals(0, fixture.refreshes)
+            assertEquals(0, fixture.creates)
+        }
+    }
+
     @Test fun restoredGroupKeyIsReplacedAfter401WithoutLoggingOutOrRepeatingSuccessfulChat() = runBlocking {
         Fixture().use { fixture ->
             fixture.api.ensureApiKeyForGroup("B")
@@ -80,6 +98,50 @@ class CredentialRecoveryHostTest {
             assertEquals("another-account", fixture.tokens.accessToken)
         }
     }
+    @Test fun aMatchingNameCannotSubstituteForTheActualGroupAndAllPagesAreConsidered() = runBlocking {
+        Fixture().use { fixture ->
+            fixture.tokenList = { query ->
+                if ("p=2" in query) {
+                    """{"success":true,"data":{"page":2,"total":2,"items":[{"id":2,"name":"Other client","status":1,"group":"B","key":"${fixture.key}"}]}}"""
+                } else {
+                    """{"success":true,"data":{"page":1,"total":2,"items":[{"id":1,"name":"567 Agent [B]","status":1,"group":"","key":"sk-wrong-group-123456789"}]}}"""
+                }
+            }
+            assertEquals(fixture.key, fixture.api.ensureApiKeyForGroup("B"))
+            assertEquals(2, fixture.tokenQueries.size)
+            assertEquals(0, fixture.creates)
+        }
+    }
+
+    @Test fun incompleteOrMalformedListsNeverAuthorizeCreation() = runBlocking {
+        Fixture().use { fixture ->
+            for (response in listOf(
+                """{"success":true,"data":{"total":1,"items":[]}}""",
+                """{"data":[null]}""",
+                """{"data":[{"id":3,"group":"B","status":"broken"}]}""",
+            )) {
+                fixture.tokenList = { response }
+                assertFails { fixture.api.ensureApiKeyForGroup("B") }
+            }
+            assertEquals(0, fixture.creates)
+        }
+    }
+
+    @Test fun clearingLocalAccessAfterCreationLeavesSiteTokenAvailable() = runBlocking {
+        Fixture().use { fixture ->
+            fixture.tokenList = {
+                if (fixture.creates == 0) """{"data":[]}"""
+                else """{"data":[{"id":3,"group":"B","name":"567 Agent [B]","status":1,"key":"${fixture.key}"}]}"""
+            }
+            assertEquals(fixture.key, fixture.api.ensureApiKeyForGroup("B"))
+            fixture.api.cleanupGroupToken("B")
+            assertEquals(0, fixture.deletes)
+            assertEquals(fixture.key, fixture.api.ensureApiKeyForGroup("B"))
+            assertEquals(1, fixture.creates)
+            assertEquals(3, fixture.tokenQueries.size)
+        }
+    }
+
     private class Fixture : AutoCloseable {
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         val tokens = InMemoryTokenStore("account-access", "session=valid-cookie")
@@ -89,8 +151,14 @@ class CredentialRecoveryHostTest {
         var unavailable = false
         var chatStatus = 200
         var beforeList: (() -> Unit)? = null
+        var tokenList: ((String) -> String)? = null
+        val tokenQueries = mutableListOf<String>()
+        var deletes = 0
         var creates = 0
         var refreshes = 0
+        var scoped = false
+        var keyReads = 0
+        var accountReads = 0
         val chatKeys = mutableListOf<String>()
         val config: Agent567Config
         val bare: io.ktor.client.HttpClient
@@ -102,12 +170,28 @@ class CredentialRecoveryHostTest {
                 val auth = request.requestHeaders.getFirst("Authorization").orEmpty().removePrefix("Bearer ")
                 request.requestBody.close()
                 if (request.requestURI.path == "/api/token/" && request.requestMethod == "GET") beforeList?.invoke()
+                if (request.requestMethod == "DELETE") deletes++
                 val (status, body) = when (request.requestURI.path) {
+                    "/api/user/self" -> {
+                        accountReads++
+                        200 to """{"success":true,"data":{"id":3,"username":"fixture","quota":42}}"""
+                    }
+                    "/api/token/3/key" -> {
+                        keyReads++
+                        if (scoped) request.responseHeaders.add("X-567-RateLimit-Scope", "token-key")
+                        request.responseHeaders.add("Retry-After", "236")
+                        429 to "{}"
+                    }
                     "/api/user/auth/refresh" -> {
                         refreshes++
                         200 to """{"success":true,"data":{"access_token":"renewed-account"}}"""
                     }
                     "/api/token/" -> when {
+                        request.requestMethod == "GET" && tokenList != null -> {
+                            val query = request.requestURI.rawQuery.orEmpty()
+                            tokenQueries += query
+                            200 to requireNotNull(tokenList)(query)
+                        }
                         unavailable -> 503 to """{"success":false,"message":"unavailable"}"""
                         rejectAccount && auth != "renewed-account" -> 200 to """{"success":false,"message":"登录已过期，请重新登录"}"""
                         request.requestMethod == "POST" -> { creates++; 200 to """{"success":true}""" }

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { InstalledPlugin } from "../../preload/api-types/plugins.js";
+import { resolveEphemeralMediaToken } from "../media-token-store.js";
 import { OcrProviderRegistry } from "../ocr/ocr-provider-registry.js";
 import { PluginOcrProviderHost, type PluginOcrProviderHostDependencies } from "./plugin-ocr-provider-host.js";
 
@@ -70,9 +71,15 @@ describe("PluginOcrProviderHost", () => {
 			expect.objectContaining({ input: { inputs: [{ id: "page-1", mimeType: "image/png" }] } }),
 		);
 		expect(JSON.stringify(sender.send.mock.calls)).not.toContain("C:\\\\books");
+		const inputUrl = new URL(await host.getInputUrl(sender as never, "request-1", "page-1"));
+		expect(inputUrl.protocol).toBe("agent567-media:");
+		expect([...inputUrl.searchParams.keys()]).toEqual(["token"]);
+		const token = inputUrl.searchParams.get("token") ?? "";
+		expect(resolveEphemeralMediaToken(token)?.path).toBe("C:\\books\\page.png");
 		host.respond(sender as never, "request-1", {
 			value: { protocolVersion: 1, items: [{ id: "page-1", status: "ok", text: "墨" }] },
 		});
+		expect(resolveEphemeralMediaToken(token)).toBeNull();
 		await expect(promise).resolves.toEqual({
 			protocolVersion: 1,
 			providerId: "plugin:demo.ocr:cloud",

@@ -18,7 +18,11 @@ export const azureOpenAIResponsesAdapter = createResponsesAdapter<
 	const client = createAzureOpenAIResponsesClient(model, apiKey, options);
 	const params = buildAzureOpenAIResponsesParams(model, context, options, resolveDeploymentName(model, options));
 	options?.onPayload?.(params);
-	const providerStream = await client.responses.create(params, signal ? { signal } : undefined);
+	const { data: providerStream, response } = await client.responses
+		.create(params, signal ? { signal } : undefined)
+		.withResponse();
 	start();
-	await processResponsesStream(providerStream, output, stream, model);
+	await processResponsesStream(providerStream, output, stream, model, {
+		contentType: response.headers.get("content-type"),
+	});
 });

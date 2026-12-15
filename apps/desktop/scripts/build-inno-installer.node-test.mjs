@@ -13,7 +13,7 @@ import {
 import { resolveUpdatePublishConfig } from "./resolve-update-publish-config.mjs";
 
 test("writes updater config into the version directory installed by Inno", async () => {
-	const sourceDir = await mkdtemp(join(tmpdir(), "vetta-inno-test-"));
+	const sourceDir = await mkdtemp(join(tmpdir(), "567-agent-inno-test-"));
 	const version = "0.5.42";
 	const resourcesDir = join(sourceDir, "versions", version, "resources");
 	await mkdir(resourcesDir, { recursive: true });
@@ -52,7 +52,7 @@ test("Inno bootstrap and electron-updater share one cache directory", () => {
 });
 
 test("writes a stable versioned file manifest for pre-publish verification", async () => {
-	const sourceDir = await mkdtemp(join(tmpdir(), "vetta-inno-test-"));
+	const sourceDir = await mkdtemp(join(tmpdir(), "567-agent-inno-test-"));
 	const manifestPath = join(sourceDir, "installer.files.json");
 	const versionDir = join(sourceDir, "version");
 	await mkdir(join(versionDir, "resources"), { recursive: true });
@@ -76,7 +76,7 @@ test("writes a stable versioned file manifest for pre-publish verification", asy
 });
 
 test("writes parseable latest.yml metadata for the Inno installer", async () => {
-	const releaseDir = await mkdtemp(join(tmpdir(), "vetta-inno-test-"));
+	const releaseDir = await mkdtemp(join(tmpdir(), "567-agent-inno-test-"));
 	const metadata = {
 		version: "1.2.3",
 		files: [{ url: "567-Agent-1.2.3-win-x64.exe", sha512: "dGVzdA==", size: 1234 }],
@@ -97,8 +97,9 @@ test("writes parseable latest.yml metadata for the Inno installer", async () => 
 test("background setup accepts the first upgrade from an updater with no data-root parameter", () => {
 	const installer = readFileSync(new URL("../build/installer.iss", import.meta.url), "utf8");
 	const initialize = installer.slice(installer.indexOf("function InitializeSetup()"), installer.indexOf("procedure SeedUpdaterDifferentialCache()"));
+	assert.match(initialize, /AGENT567STOREROOT/);
 	assert.match(initialize, /VETTASTOREROOT/);
-	assert.doesNotMatch(initialize, /VETTADATAROOT/);
+	assert.doesNotMatch(initialize, /(?:AGENT567|VETTA)DATAROOT/);
 	const dataRoot = installer.slice(installer.indexOf("function GetDataRoot("), installer.indexOf("function GetUpdateStoreRoot(Value: String): String;\nbegin"));
 	assert.match(dataRoot, /if Trim\(Result\) = '' then\s+Result := GetSavedDataRoot\(\)/);
 });

@@ -1,3 +1,5 @@
+import { readPreference } from "@shared/lib/local-preferences";
+import { getStoredThemeMode, THEME_STORAGE_KEY } from "@shared/theme/apply";
 import { DEFAULT_THEME_ID, resolveThemeId } from "@shared/theme/themes";
 import { atom } from "jotai";
 import type { ReactNode } from "react";
@@ -77,11 +79,9 @@ export type SettingsTab =
 // ─── Theme ───
 
 export type ThemeMode = "light" | "dark" | "auto";
-export const themeModeAtom = atom<ThemeMode>((localStorage.getItem("vetta-theme") as ThemeMode) || "dark");
+export const themeModeAtom = atom<ThemeMode>(getStoredThemeMode());
 export const resolvedThemeAtom = atom<"light" | "dark">("dark");
-export const themeNameAtom = atom<string>(
-	resolveThemeId(localStorage.getItem("vetta-color-theme") || DEFAULT_THEME_ID),
-);
+export const themeNameAtom = atom<string>(resolveThemeId(readPreference(THEME_STORAGE_KEY) || DEFAULT_THEME_ID));
 export type { CursorStyle };
 export const cursorStyleAtom = atom<CursorStyle>(getStoredCursorStyle());
 export type { SidebarStyle };

@@ -15,7 +15,7 @@ export function useAddProjectMenuModel(): {
 	openSplash: () => void;
 	closeSplash: () => void;
 	backToRoot: () => void;
-	confirmNewProject: (name: string) => void;
+	confirmNewProject: (name: string) => Promise<string>;
 	confirmGitClone: (path: string) => void;
 	confirmRemoteProject: (hostId: string, remotePath: string) => void;
 	isProjectNameTaken: (name: string) => boolean;
@@ -32,7 +32,7 @@ export function useAddProjectMenuModel(): {
 
 	const handleImport = async (): Promise<void> => {
 		setOpen(false);
-		const result = await window.vetta.project.import();
+		const result = await window.agent567.project.import();
 		if (!result) return;
 		if ("error" in result) {
 			setConfirm({
@@ -145,10 +145,7 @@ export function useAddProjectMenuModel(): {
 					.map((project) => project.name)
 					.filter((name): name is string => Boolean(name)),
 			),
-		confirmNewProject: (name: string) => {
-			setOpen(false);
-			void createProject(name);
-		},
+		confirmNewProject: createProject,
 		confirmGitClone: (path: string) => {
 			setOpen(false);
 			// 克隆出来的目录与「打开项目」选中的目录同构，走同一个登记入口。

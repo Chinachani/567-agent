@@ -8,7 +8,8 @@ import { pipeline } from "node:stream/promises";
 import { pathToFileURL } from "node:url";
 import AdmZip from "adm-zip";
 
-export const VENDOR_CACHE_DIR = join(tmpdir(), "vetta-desktop-vendor-cache");
+export const VENDOR_CACHE_DIR = join(tmpdir(), "567-agent-desktop-vendor-cache");
+const LEGACY_VENDOR_CACHE_DIR = join(tmpdir(), "vetta-desktop-vendor-cache");
 const manifestPath = join(import.meta.dirname, "../src/main/runtimes/manifest.json");
 
 function readableArchive(path, filename) {
@@ -28,6 +29,7 @@ export async function prepareVendorRuntimes({
 	platformTag = process.env.AGENT567_VENDOR_PLATFORM || `${process.platform}-${process.arch}`,
 	manifest = JSON.parse(readFileSync(manifestPath, "utf8")),
 	cacheDir = VENDOR_CACHE_DIR,
+	legacyCacheDir = cacheDir === VENDOR_CACHE_DIR ? LEGACY_VENDOR_CACHE_DIR : undefined,
 	fetchImpl = fetch,
 	log = console.log,
 } = {}) {
@@ -52,6 +54,14 @@ export async function prepareVendorRuntimes({
 		const archivePath = join(cacheDir, platformTag, type, entry.filename);
 		await mkdir(join(cacheDir, platformTag, type), { recursive: true });
 		let ready = readableArchive(archivePath, entry.filename);
+		if (!ready && legacyCacheDir) {
+			const previous = join(legacyCacheDir, platformTag, type, entry.filename);
+			if (readableArchive(previous, entry.filename)) {
+				log(`[vendor] cached (legacy): ${type} (${platformTag})`);
+				archives.push({ type, def, entry, archivePath: previous });
+				continue;
+			}
+		}
 		if (ready) log(`[vendor] cached: ${type} (${platformTag})`);
 		else await rm(archivePath, { force: true });
 		for (const template of def.sources) {

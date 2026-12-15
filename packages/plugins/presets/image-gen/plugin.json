@@ -16,6 +16,8 @@
 		"ui.slot.input-action",
 		"ui.slot.message",
 		"ui.slot.activity-tab",
+		"app.actions.register",
+		"app.actionHandler.execute",
 		"agent.tools.register",
 		"agent.toolHandler.execute",
 		"storage.read",

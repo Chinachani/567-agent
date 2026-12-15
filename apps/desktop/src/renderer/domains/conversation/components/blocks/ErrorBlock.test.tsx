@@ -23,6 +23,12 @@ beforeAll(() => {
 });
 
 describe("conversation error presentation", () => {
+	it("explains JSON replies separately from retryable empty streams", () => {
+		render(<ErrorBlockView block={liveError("no events", { code: "AI_STREAM_PROTOCOL_FAILED", providerCode: "non_stream_response" })} />);
+		expect(screen.getByText("服务返回了非流式响应")).toBeTruthy();
+		expect(screen.getByText(/请检查模型或中转服务的流式设置/)).toBeTruthy();
+	});
+
 	it.each(["live", "restored"])("explains an empty completion in %s messages", (source) => {
 		const messages = fullHistoryToChat([
 			{ type: "message", message: { role: "user", content: "Continue", timestamp: 1 } },

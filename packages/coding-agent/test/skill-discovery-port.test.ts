@@ -11,7 +11,9 @@ describe("Skill discovery ResourceAccessPort", () => {
 	it("materializes ordered Skill content without host filesystem access", async () => {
 		const files = new Map([
 			["/agent/skills/user/SKILL.md", skillDocument("user", "User body")],
-			["/workspace/.vetta/skills/project/SKILL.md", skillDocument("project", "Project body")],
+			["/workspace/.567agent/skills/project/SKILL.md", skillDocument("project", "Project body")],
+			["/workspace/.vetta/skills/project/SKILL.md", skillDocument("project", "Older body")],
+			["/workspace/.vetta/skills/legacy/SKILL.md", skillDocument("legacy", "Legacy body")],
 			["/workspace/.agents/skills/generic/SKILL.md", skillDocument("generic", "Generic body")],
 		]);
 		const resourceAccess = createMemoryResourceAccess(files);
@@ -26,6 +28,7 @@ describe("Skill discovery ResourceAccessPort", () => {
 		expect(result.skills.map(({ name, source }) => [name, source])).toEqual([
 			["user", "user"],
 			["project", "project"],
+			["legacy", "project"],
 			["generic", "agents-project"],
 		]);
 		const project = result.skills.find(({ name }) => name === "project");

@@ -20,7 +20,7 @@ try {
 	await writeFile(join(root, "index.html"), '<div id="root"></div><script type="module" src="/entry.jsx"></script>');
 	await writeFile(
 		join(root, "entry.jsx"),
-		`localStorage.setItem("vetta-hero-ornament","none");await import(${JSON.stringify(join(desktop, "scripts/fixtures/workspace-redesign.jsx"))});`,
+		`localStorage.setItem("agent567-hero-ornament","none");await import(${JSON.stringify(join(desktop, "scripts/fixtures/workspace-redesign.jsx"))});`,
 	);
 	await writeFile(
 		join(root, "fixture.css"),

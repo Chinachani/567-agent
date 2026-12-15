@@ -13,6 +13,14 @@ class ToolPresentationTest {
     }
 
     @Test
+    fun workspaceToolsUseSpecificLabels() {
+        assertEquals(
+            ToolPresentation("读取项目文件", "src/Main.kt"),
+            presentTool("workspace_read_file", "{\"path\":\"src/Main.kt\"}"),
+        )
+    }
+
+    @Test
     fun shellToolShowsOnlyTheFirstCommandLine() {
         assertEquals(
             ToolPresentation("执行命令", "git status"),

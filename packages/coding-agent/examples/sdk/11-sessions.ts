@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { createCodingAgentSession, createCodingAgentSessionCatalog } from "@567agent/coding-agent/sdk";
 
 const cwd = process.cwd();
-const conversationDir = join(cwd, ".vetta", "conversations");
+const conversationDir = join(cwd, ".567agent", "conversations");
 const catalog = createCodingAgentSessionCatalog({ cwd, conversationDir });
 
 // In-memory (no persistence)

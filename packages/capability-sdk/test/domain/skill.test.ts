@@ -136,12 +136,12 @@ describe("skill domain capabilities", () => {
 	it("resolves provider presentation independently for each product surface", () => {
 		const [skill] = DOMAIN_SKILL_CAPABILITIES.LIST.parseOutput([
 			{
-				name: "vetta-ui-design",
+				name: "agent567-ui-design",
 				alias: "Internal alias",
 				description: "Internal description",
 				source: "plugin",
 				type: "skill",
-				provenance: { kind: "provided", providerType: "plugin", providerId: "vetta-ui-design" },
+				provenance: { kind: "provided", providerType: "plugin", providerId: "agent567-ui-design" },
 				presentation: {
 					defaultVisibility: "hidden",
 					surfaces: { agentConfiguration: "visible", skillPicker: "hidden" },

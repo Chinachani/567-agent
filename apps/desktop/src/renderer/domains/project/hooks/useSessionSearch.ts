@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type {
 	DesktopSessionSearchRequest,
 	DesktopSessionSearchResult,
@@ -13,11 +13,17 @@ export function useSessionSearch(open: boolean, request: DesktopSessionSearchReq
 	const [error, setError] = useState(false);
 	const [limited, setLimited] = useState(false);
 	const [skipped, setSkipped] = useState(0);
+	const [attempt, setAttempt] = useState(0);
+	const previousAttempt = useRef(0);
+	const retry = useCallback(() => setAttempt((value) => value + 1), []);
 	const { query, sourceKind, projectCwd, modifiedFrom, modifiedBefore, limit } = request;
 	useEffect(() => {
+		const immediate = previousAttempt.current !== attempt || !query.trim();
+		previousAttempt.current = attempt;
 		let active = true;
 		let cancel: (() => void) | undefined;
 		setResults([]);
+		setSources([]);
 		setError(false);
 		setLimited(false);
 		setSkipped(0);
@@ -43,13 +49,13 @@ export function useSessionSearch(open: boolean, request: DesktopSessionSearchReq
 					},
 				);
 			},
-			query.trim() ? 180 : 0,
+			immediate ? 0 : 180,
 		);
 		return () => {
 			active = false;
 			window.clearTimeout(timer);
 			cancel?.();
 		};
-	}, [open, query, sourceKind, projectCwd, modifiedFrom, modifiedBefore, limit]);
-	return { results, sources, loading, error, limited, skipped };
+	}, [open, query, sourceKind, projectCwd, modifiedFrom, modifiedBefore, limit, attempt]);
+	return { results, sources, loading, error, limited, skipped, retry };
 }

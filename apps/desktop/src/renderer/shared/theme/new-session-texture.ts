@@ -1,5 +1,6 @@
 import { AuroraTexture } from "@shared/components/aurora/AuroraTexture";
 import { RippleTexture } from "@shared/components/ripple/RippleTexture";
+import { readPreference, writePreference } from "@shared/lib/local-preferences";
 import { NewSessionBackground } from "@vetta-org/theme-ui/chat";
 import type { ComponentType } from "react";
 
@@ -14,7 +15,7 @@ import type { ComponentType } from "react";
 
 export type NewSessionTextureId = "aurora" | "grid" | "none" | "ripple";
 
-export const NEW_SESSION_TEXTURE_STORAGE_KEY = "vetta-new-session-texture";
+export const NEW_SESSION_TEXTURE_STORAGE_KEY = "agent567-new-session-texture";
 
 /** 默认铺「网格」：这是纹理可选之前一直在用的那层，老用户升级后观感不变。 */
 export const DEFAULT_NEW_SESSION_TEXTURE_ID: NewSessionTextureId = "grid";
@@ -43,12 +44,12 @@ export function isNewSessionTextureId(value: string | null | undefined): value i
 }
 
 export function getStoredNewSessionTextureId(): NewSessionTextureId {
-	const stored = localStorage.getItem(NEW_SESSION_TEXTURE_STORAGE_KEY);
+	const stored = readPreference(NEW_SESSION_TEXTURE_STORAGE_KEY);
 	return isNewSessionTextureId(stored) ? stored : DEFAULT_NEW_SESSION_TEXTURE_ID;
 }
 
 export function setStoredNewSessionTextureId(id: NewSessionTextureId): void {
-	localStorage.setItem(NEW_SESSION_TEXTURE_STORAGE_KEY, id);
+	writePreference(NEW_SESSION_TEXTURE_STORAGE_KEY, id);
 }
 
 /**

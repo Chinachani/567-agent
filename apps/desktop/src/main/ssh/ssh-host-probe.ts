@@ -40,10 +40,10 @@ export async function probeSshHost(hostId: string, signal?: AbortSignal): Promis
 		const result = await connection.exec(
 			[
 				// 模板串里写 `\${`：普通字符串里的 `${` 会被 lint 当成写漏的模板插值。
-				`echo "vetta-shell=\${SHELL:-}"`,
-				`echo "vetta-home=\${HOME:-}"`,
-				'echo "vetta-git=$(command -v git >/dev/null 2>&1 && echo yes || echo no)"',
-				'echo "vetta-rg=$(command -v rg >/dev/null 2>&1 && echo yes || echo no)"',
+				`echo "567-shell=\${SHELL:-}"`,
+				`echo "567-home=\${HOME:-}"`,
+				'echo "567-git=$(command -v git >/dev/null 2>&1 && echo yes || echo no)"',
+				'echo "567-rg=$(command -v rg >/dev/null 2>&1 && echo yes || echo no)"',
 			].join("; "),
 			{ signal, timeoutMs: 30_000 },
 		);
@@ -53,10 +53,10 @@ export async function probeSshHost(hostId: string, signal?: AbortSignal): Promis
 			ok: true,
 			os: platform.os,
 			arch: platform.arch,
-			shell: readField(output, "vetta-shell"),
-			homeDirectory: readField(output, "vetta-home"),
-			hasGit: readField(output, "vetta-git") === "yes",
-			hasRipgrep: readField(output, "vetta-rg") === "yes",
+			shell: readField(output, "567-shell"),
+			homeDirectory: readField(output, "567-home"),
+			hasGit: readField(output, "567-git") === "yes",
+			hasRipgrep: readField(output, "567-rg") === "yes",
 			error: "",
 		};
 	} catch (error) {

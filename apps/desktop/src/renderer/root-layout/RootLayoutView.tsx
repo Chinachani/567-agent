@@ -1,14 +1,13 @@
-import { useAtomValue } from "jotai";
-import { pageHeaderImmersiveAtom } from "@shared/store/atoms";
-import { useTitlebarAnchor } from "./useTitlebarAnchor";
-import { Outlet } from "@tanstack/react-router";
-import { cn } from "@shared/lib/utils";
 import { PerfSendProfiler } from "@shared/lib/perf-send";
-import { ThemeSurface } from "@vetta-org/theme-ui/appearance";
-import { RouteContentLoadingView } from "@vetta-org/theme-ui/app";
-import { AppFrame, MainContentFrame, SidebarDock, SidebarOverlay } from "@vetta-org/theme-ui/layout";
+import { cn } from "@shared/lib/utils";
+import { pageHeaderImmersiveAtom } from "@shared/store/atoms";
+import { Outlet } from "@tanstack/react-router";
 import { useThemeComponent, useThemeSurface } from "@vetta-org/theme-sdk";
-import { memo, useCallback, useEffect } from "react";
+import { RouteContentLoadingView } from "@vetta-org/theme-ui/app";
+import { ThemeSurface } from "@vetta-org/theme-ui/appearance";
+import { AppFrame, MainContentFrame, SidebarDock, SidebarOverlay } from "@vetta-org/theme-ui/layout";
+import { useAtomValue } from "jotai";
+import { memo, useEffect } from "react";
 import { CommandMenu } from "../domains/command-menu/components/CommandMenu";
 import { useActiveWorkspaceViewHeader } from "../domains/plugins/components/WorkspaceViewHeaderSlot";
 import { Sidebar } from "../domains/project/components/sidebar/Sidebar";
@@ -19,6 +18,7 @@ import { SidebarTour } from "../shared/tour";
 import { AppBackground } from "./app-background/AppBackground";
 import { RootGlobalOverlays } from "./RootGlobalOverlays";
 import type { RootLayoutModel } from "./types";
+import { useTitlebarAnchor } from "./useTitlebarAnchor";
 
 /**
  * 路由内容独立成 memo：侧边栏折叠状态就在本文件的 model 里，不隔离的话每次展开/收起都会
@@ -51,9 +51,6 @@ export function RootLayoutView({ model }: RootLayoutViewProps): JSX.Element {
 	const headerOverlay = workspaceViewHeader?.immersive === true || pageImmersive;
 	useTitlebarAnchor(`${pageLayout}:${model.settingsMode}:${sidebarCollapsed}:${narrow}:${headerOverlay}`);
 	const showSidebar = pageLayout !== "app" && !model.settingsMode;
-	const ensureSidebarVisible = useCallback(() => {
-		if (narrow) actions.openOverlay();
-	}, [actions.openOverlay, narrow]);
 	useEffect(() => {
 		if (routePending) return;
 		let contentPaintFrame = 0;
@@ -111,9 +108,9 @@ export function RootLayoutView({ model }: RootLayoutViewProps): JSX.Element {
 							>
 								<Sidebar onOpenSession={onOpenSession} onCollapse={actions.closeOverlay} floating />
 							</SidebarOverlay>
-							<SidebarTour onEnsureSidebarVisible={ensureSidebarVisible} />
 						</>
 					)}
+					<SidebarTour />
 					{pageLayout === "app" ? (
 						<div className="app-main-frame relative flex min-h-0 min-w-0 flex-1 overflow-visible">
 							<RouteContent routePending={routePending} />

@@ -41,11 +41,11 @@ const platformTag = `${process.platform}-${process.arch}`;
 const compileTarget = compileTargets[platformTag];
 if (!compileTarget) throw new Error(`Unsupported host acceptance platform: ${platformTag}`);
 
-const artifactRoot = await mkdtemp(join(tmpdir(), "vetta-agent-host-acceptance-"));
-const binaryPath = join(artifactRoot, process.platform === "win32" ? "vetta.exe" : "vetta");
+const artifactRoot = await mkdtemp(join(tmpdir(), "agent567-host-acceptance-"));
+const binaryPath = join(artifactRoot, process.platform === "win32" ? "567-agent.exe" : "567-agent");
 try {
 	await run(
-		"standalone Vetta CLI compilation",
+		"standalone 567 Agent CLI compilation",
 		process.execPath,
 		[compileScript, "--target", compileTarget, "--outfile", binaryPath],
 		repositoryRoot,

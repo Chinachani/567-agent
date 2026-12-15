@@ -1,3 +1,4 @@
+import { EXECUTION_MODE_STORAGE_KEY, writePreference } from "@shared/lib/local-preferences";
 import {
 	activeSessionAtom,
 	isStreamingAtom,
@@ -34,13 +35,11 @@ export function useDefaultExecutionModeSelectorModel(): ExecutionModeSelectorVie
 		async (nextMode: SessionExecutionMode) => {
 			const previousMode = mode;
 			setMode(nextMode);
-			localStorage.setItem("vetta-session-execution-mode", nextMode);
-			if (!activeSession) return;
 			try {
-				await window.agent567.session.setExecutionMode(activeSession.runtimeId, nextMode);
+				if (activeSession) await window.agent567.session.setExecutionMode(activeSession.runtimeId, nextMode);
+				writePreference(EXECUTION_MODE_STORAGE_KEY, nextMode);
 			} catch (error) {
 				setMode(previousMode);
-				localStorage.setItem("vetta-session-execution-mode", previousMode);
 				console.error("[ExecutionModeSelector] failed to switch execution mode:", error);
 			}
 		},

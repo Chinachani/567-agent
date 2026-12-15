@@ -11,19 +11,19 @@ import { normalizeRemotePath } from "@567agent/ssh-transport";
  * 路径比较也不能用 `node:path`：本机可能是 Windows，而远端路径永远是 POSIX 的。
  * `resolve()` 会把它们拼成反斜杠形式，前缀判断随即失效。
  */
-const PROTECTED_SUBDIRECTORIES = [".vetta/skills", ".agents/skills"];
+const PROTECTED_SUBDIRECTORIES = [".567agent/skills", ".vetta/skills", ".agents/skills"];
 
 export function createSshPathPolicies(remoteCwd: string): {
 	editPathPolicy: EditPathPolicy;
 	writePathPolicy: WritePathPolicy;
 } {
 	const root = normalizeRemotePath(remoteCwd);
-	const protectedRoots = PROTECTED_SUBDIRECTORIES.map((suffix) => `${root}/${suffix}`);
+	const protectedRoots = PROTECTED_SUBDIRECTORIES.map((suffix) => normalizeRemotePath(`${root}/${suffix}`));
 	const getRejectionReason = (absolutePath: string): string | undefined => {
 		const target = normalizeRemotePath(absolutePath);
 		for (const protectedRoot of protectedRoots) {
 			if (target === protectedRoot || target.startsWith(`${protectedRoot}/`)) {
-				return `${protectedRoot} is managed by Vetta and is read-only.`;
+				return `${protectedRoot} is managed by 567 Agent and is read-only.`;
 			}
 		}
 		return undefined;

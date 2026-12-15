@@ -44,7 +44,7 @@ export interface AgentSettingsModel {
 		setPersonaId: (value: string) => void;
 		toggleAgentSkills: (checked: boolean) => void;
 		togglePromptPrediction: (checked: boolean) => void;
-		toggleVettaCli: (checked: boolean) => void;
+		toggleAgent567Cli: (checked: boolean) => void;
 		setAdvancedOpen: (open: boolean) => void;
 	};
 	agentSkillsEnabled: boolean;
@@ -58,7 +58,7 @@ export interface AgentSettingsModel {
 	promptPredictionEnabled: boolean;
 	saving: boolean;
 	selectedPersona?: PersonaOption;
-	vettaCliEnabled: boolean;
+	agent567CliEnabled: boolean;
 }
 
 interface AgentSettingsLabels {
@@ -104,7 +104,7 @@ export function useAgentSettingsModel(): AgentSettingsModel {
 	const [saving, setSaving] = useState(false);
 	const savingRef = useRef(false);
 	const [justSaved, setJustSaved] = useState(false);
-	const [vettaCliEnabled, setVettaCliEnabled] = useState(true);
+	const [agent567CliEnabled, setAgent567CliEnabled] = useState(true);
 	const [promptPredictionEnabled, setPromptPredictionEnabled] = useState(false);
 	const [agentSkillsEnabled, setAgentSkillsEnabled] = useState(true);
 
@@ -116,16 +116,16 @@ export function useAgentSettingsModel(): AgentSettingsModel {
 			setApplied(config);
 		});
 		void window.agent567.config.get().then((config) => {
-			setVettaCliEnabled(config.experimental?.vettaCli === true);
+			setAgent567CliEnabled(config.experimental?.vettaCli === true);
 			setPromptPredictionEnabled(config.experimental?.promptPrediction === true);
 			setAgentSkillsEnabled(config.experimental?.agentSkills !== false);
 		});
 	}, []);
 
-	const toggleVettaCli = useCallback((checked: boolean) => {
-		setVettaCliEnabled(checked);
+	const toggleAgent567Cli = useCallback((checked: boolean) => {
+		setAgent567CliEnabled(checked);
 		void window.agent567.config.set({ experimental: { vettaCli: checked } });
-		recordSettingsUsage({ tab: "agent", action: checked ? "enabled" : "disabled", target: "vetta-cli" });
+		recordSettingsUsage({ tab: "agent", action: checked ? "enabled" : "disabled", target: "567-agent-cli" });
 	}, []);
 
 	const togglePromptPrediction = useCallback((checked: boolean) => {
@@ -227,7 +227,7 @@ export function useAgentSettingsModel(): AgentSettingsModel {
 			setPersonaId,
 			toggleAgentSkills,
 			togglePromptPrediction,
-			toggleVettaCli,
+			toggleAgent567Cli,
 		},
 		agentSkillsEnabled,
 		advancedOpen,
@@ -240,6 +240,6 @@ export function useAgentSettingsModel(): AgentSettingsModel {
 		promptPredictionEnabled,
 		saving,
 		selectedPersona,
-		vettaCliEnabled,
+		agent567CliEnabled,
 	};
 }

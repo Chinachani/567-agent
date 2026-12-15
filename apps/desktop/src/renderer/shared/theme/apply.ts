@@ -1,3 +1,4 @@
+import { readPreference, writePreference } from "@shared/lib/local-preferences";
 import type { ThemeColorOverrides } from "@vetta-org/theme-sdk/appearance";
 import { DEFAULT_THEME_ID, getTheme, resolveThemeId } from "./themes";
 import { TOKEN_CSS_VAR, type TokenSet } from "./tokens";
@@ -5,8 +6,8 @@ import { TOKEN_CSS_VAR, type TokenSet } from "./tokens";
 export type ThemeMode = "light" | "dark" | "auto";
 export type ResolvedMode = "light" | "dark";
 
-export const MODE_STORAGE_KEY = "vetta-theme";
-export const THEME_STORAGE_KEY = "vetta-color-theme";
+export const MODE_STORAGE_KEY = "agent567-theme";
+export const THEME_STORAGE_KEY = "agent567-color-theme";
 
 let activeThemeColorOverrides: ThemeColorOverrides | undefined;
 
@@ -42,12 +43,17 @@ export function resolveThemeMode(mode: ThemeMode): ResolvedMode {
 	return mode;
 }
 
+export function getStoredThemeMode(): ThemeMode {
+	const mode = readPreference(MODE_STORAGE_KEY);
+	return mode === "light" || mode === "auto" ? mode : "dark";
+}
+
 export function applyStoredTheme(): void {
-	const mode = (localStorage.getItem(MODE_STORAGE_KEY) as ThemeMode | null) ?? "dark";
-	const rawThemeId = localStorage.getItem(THEME_STORAGE_KEY) ?? DEFAULT_THEME_ID;
+	const mode = getStoredThemeMode();
+	const rawThemeId = readPreference(THEME_STORAGE_KEY) ?? DEFAULT_THEME_ID;
 	const themeId = resolveThemeId(rawThemeId);
 	if (themeId !== rawThemeId) {
-		localStorage.setItem(THEME_STORAGE_KEY, themeId);
+		writePreference(THEME_STORAGE_KEY, themeId);
 	}
 	applyTheme(resolveThemeMode(mode), themeId);
 }

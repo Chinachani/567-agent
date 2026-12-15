@@ -1,3 +1,4 @@
+import type Anthropic from "@anthropic-ai/sdk";
 import { getEnvApiKey } from "../../env-api-keys.js";
 import {
 	AIAbortedError,
@@ -6,7 +7,6 @@ import {
 	createAssistantMessage as createProtocolAssistantMessage,
 } from "../../protocol/index.js";
 import {
-	EmptyProviderStreamError,
 	isSdkEmptyStreamError,
 	normalizeProviderError,
 	requireProviderCredential,
@@ -23,6 +23,7 @@ import { createModelCallMetadata, type ModelWarning } from "../../runtime/model-
 import type { Model, SimpleStreamOptions } from "../../types.js";
 import { buildCopilotDynamicHeaders, hasCopilotVisionInput } from "../github-copilot-headers.js";
 import { adjustMaxTokensForThinking, buildBaseOptions } from "../simple-options.js";
+import { emptySseError } from "../sse.js";
 import { createAnthropicClient } from "./client.js";
 import { AnthropicEventReducer } from "./events.js";
 import type { AnthropicOptions } from "./options.js";
@@ -120,6 +121,7 @@ async function produceAnthropicStream(
 	const { model, context, options } = request;
 	const output = createAssistantMessage(model);
 	let receivedProviderEvent = false;
+	let response: ReturnType<Anthropic["messages"]["stream"]> | undefined;
 	try {
 		if (options?.signal?.aborted) throw new AIAbortedError();
 		const apiKey = requireProviderCredential(model, options?.apiKey ?? getEnvApiKey(model.provider));
@@ -141,7 +143,7 @@ async function produceAnthropicStream(
 		);
 		const params = buildAnthropicParams(model, context, isOAuthToken, options);
 		options?.onPayload?.(params);
-		const response = client.messages.stream({ ...params, stream: true }, { signal: options?.signal });
+		response = client.messages.stream({ ...params, stream: true }, { signal: options?.signal });
 		const reducer = new AnthropicEventReducer(output, model, context, isOAuthToken, stream);
 		stream.push({ type: "start", partial: output });
 
@@ -153,7 +155,7 @@ async function produceAnthropicStream(
 			});
 			reducer.consume(event);
 		}
-		if (!receivedProviderEvent) throw new EmptyProviderStreamError();
+		if (!receivedProviderEvent) throw emptySseError(response.response?.headers.get("content-type"));
 		reducer.finish();
 		if (options?.signal?.aborted) throw new AIAbortedError();
 		if (output.stopReason === "error" || output.stopReason === "aborted") {
@@ -161,7 +163,12 @@ async function produceAnthropicStream(
 		}
 		stream.push({ type: "done", reason: output.stopReason, message: output });
 	} catch (error) {
-		const normalizedSdkError = normalizeAnthropicSdkStreamError(error, receivedProviderEvent, model);
+		const normalizedSdkError = normalizeAnthropicSdkStreamError(
+			error,
+			receivedProviderEvent,
+			model,
+			response?.response?.headers.get("content-type"),
+		);
 		const normalizedError = options?.signal?.aborted
 			? new AIAbortedError(undefined, { provider: model.provider, modelId: model.id, cause: normalizedSdkError })
 			: normalizeProviderError(normalizedSdkError, model);
@@ -177,8 +184,9 @@ function normalizeAnthropicSdkStreamError(
 	error: unknown,
 	receivedProviderEvent: boolean,
 	model: Model<"anthropic-messages">,
+	contentType?: string | null,
 ): unknown {
-	if (!receivedProviderEvent && isSdkEmptyStreamError(error)) return new EmptyProviderStreamError(error);
+	if (!receivedProviderEvent && isSdkEmptyStreamError(error)) return emptySseError(contentType, error);
 	if (error instanceof Error && /unexpected event order|expected .* event/i.test(error.message)) {
 		return new AIStreamProtocolError(error.message, {
 			provider: model.provider,

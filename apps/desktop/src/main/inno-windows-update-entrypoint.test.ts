@@ -69,8 +69,8 @@ it("prepares and activates a default installer using the registered root without
 			controller.prepareDownloadedInstaller(installerPath, () => {}, new AbortController().signal),
 		).resolves.toEqual([executable]);
 		expect(args).toHaveLength(1);
-		expect(args[0]).toContain("/VETTADATAROOT=D:\\数据 目录");
-		expect(args[0]).toContain(`/VETTASTOREROOT=${storeRoot}`);
+		expect(args[0]).toContain("/AGENT567DATAROOT=D:\\数据 目录");
+		expect(args[0]).toContain(`/AGENT567STOREROOT=${storeRoot}`);
 		await controller.activate();
 		expect(JSON.parse(await readFile(join(storeRoot, "current.json"), "utf8"))).toEqual({
 			version: "1.3.3",

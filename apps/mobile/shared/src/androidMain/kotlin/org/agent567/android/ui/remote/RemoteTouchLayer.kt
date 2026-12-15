@@ -12,6 +12,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerType
@@ -19,6 +20,7 @@ import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.isTertiaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.IntSize
 import kotlin.math.abs
 import org.agent567.android.domain.remote.RemotePointerPosition
@@ -44,6 +46,8 @@ internal fun RemoteTouchLayer(
     onRelativePointer: (Float, Float) -> Unit = { _, _ -> },
     bottomInsetPx: Float = 0f,
     inputEnabled: Boolean = true,
+    swipeToScroll: Boolean = true,
+    isMouseHeld: () -> Boolean = { false },
 ) {
     var size by remember { mutableStateOf(IntSize.Zero) }
     val focus = remember { FocusRequester() }
@@ -57,33 +61,47 @@ internal fun RemoteTouchLayer(
     val latestOnRelative by rememberUpdatedState(onRelativePointer)
     val latestBottomInsetPx by rememberUpdatedState(bottomInsetPx)
     val latestInputEnabled by rememberUpdatedState(inputEnabled)
+    val latestMouseHeld by rememberUpdatedState(isMouseHeld)
     val latestWidth by rememberUpdatedState(frameWidth)
     val latestHeight by rememberUpdatedState(frameHeight)
     // Same-aspect encoding resizes are not input mode changes. A real rotation cancels a drag.
     val portrait = frameWidth != null && frameHeight != null && frameHeight > frameWidth
-    Box(modifier.onSizeChanged { size = it }.focusRequester(focus).focusable().onKeyEvent {
-        if (!latestInputEnabled) return@onKeyEvent false
-        if (it.type != KeyEventType.KeyDown && it.type != KeyEventType.KeyUp) return@onKeyEvent false
-        val code = it.nativeKeyEvent.keyCode
-        if (androidRemoteKeyCode(code) == null) return@onKeyEvent false
-        latestOnKey(code, it.type == KeyEventType.KeyDown)
-        true
-    }.pointerInput(size, portrait, trackpadMode) {
+    val keys = remember { RemoteHardwareKeys { code, down -> latestOnKey(code, down) } }
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
+    val acceptKeys = inputEnabled && requestKeyboardFocus && windowFocused
+    DisposableEffect(acceptKeys, trackpadMode, portrait) {
+        onDispose { keys.release() }
+    }
+    Box(modifier.onSizeChanged { size = it }.focusRequester(focus)
+        .onFocusChanged { if (!it.isFocused) keys.release() }
+        .onPreviewKeyEvent {
+            if (!acceptKeys || (it.type != KeyEventType.KeyDown && it.type != KeyEventType.KeyUp)) return@onPreviewKeyEvent false
+            keys.handle(it.nativeKeyEvent.keyCode, it.type == KeyEventType.KeyDown, it.nativeKeyEvent.repeatCount > 0)
+        }.focusable(inputEnabled && requestKeyboardFocus)
+        .pointerInput(size, portrait, trackpadMode, inputEnabled, windowFocused) {
+        val wheel = RemoteScrollAccumulator()
         awaitPointerEventScope {
             while (true) {
                 val event = awaitPointerEvent()
                 if (!latestInputEnabled) continue
                 when (event.type) {
+                    PointerEventType.Enter, PointerEventType.Exit -> wheel.reset()
                     PointerEventType.Scroll -> {
                         val change = event.changes.firstOrNull() ?: continue
                         val delta = change.scrollDelta
                         if (delta != Offset.Zero && delta.x.isFinite() && delta.y.isFinite()) {
-                            if (!trackpadMode) {
-                                val at = mapRemotePointer(change.position.x, change.position.y, size.width, size.height, latestWidth, latestHeight, false, latestTransform) ?: continue
-                                latestOnPointer("pointer.move", at, null, null)
+                            val at = if (trackpadMode) null else mapRemotePointer(
+                                change.position.x, change.position.y, size.width, size.height, latestWidth, latestHeight, false, latestTransform,
+                            )
+                            if (!trackpadMode && at == null) {
+                                wheel.reset()
+                                continue
                             }
-                            latestOnScroll(delta.x * 40f, delta.y * 40f)
                             change.consume()
+                            val step = wheel.take(delta * RemoteWheelUnit)
+                            if (step == Offset.Zero) continue
+                            if (at != null) latestOnPointer("pointer.move", at, null, null)
+                            latestOnScroll(step.x, step.y)
                         }
                     }
                     PointerEventType.Move -> {
@@ -102,15 +120,17 @@ internal fun RemoteTouchLayer(
                 }
             }
         }
-    }.pointerInput(size, portrait, trackpadMode) {
+    }.pointerInput(size, portrait, trackpadMode, inputEnabled, swipeToScroll) {
         awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            down.consume()
+            // Frame metadata can arrive while waiting for the first contact.
             val width = latestWidth
             val height = latestHeight
             fun position(x: Float, y: Float, clamp: Boolean = false) = mapRemotePointer(x, y, size.width, size.height, width, height, clamp, latestTransform)
-            val down = awaitFirstDown(requireUnconsumed = false)
-            down.consume()
             val isMouse = down.type == PointerType.Mouse
             val isStylus = down.type == PointerType.Stylus || down.type == PointerType.Eraser
+            val canSwipe = !trackpadMode && swipeToScroll && down.type == PointerType.Touch && !latestMouseHeld()
             val initialButton = when {
                 (isMouse || isStylus) && currentEvent.buttons.isTertiaryPressed -> "middle"
                 (isMouse || isStylus) && currentEvent.buttons.isSecondaryPressed -> "right"
@@ -121,7 +141,7 @@ internal fun RemoteTouchLayer(
             var dragging = false
             val pressedButton = initialButton
             var moved = false
-            var relativeMovedBeforeHold = false
+            var movedBeforeHold = false
             var multiTouch = false
             var twoFingerTap = trackpadMode && down.type == PointerType.Touch
             val origins = mutableMapOf(down.id to down.position)
@@ -130,6 +150,11 @@ internal fun RemoteTouchLayer(
             var accumulatedZoom = 1f
             var accumulatedPan = Offset.Zero
             var viewTransform = latestTransform
+            val scroll = RemoteScrollAccumulator()
+            fun scrollBy(pan: Offset) {
+                val step = scroll.take(-pan / density)
+                if (step != Offset.Zero) latestOnScroll(step.x, step.y)
+            }
             try {
                 if (isMouse && start != null && latestInputEnabled) {
                     latestRequestFocus()
@@ -169,14 +194,14 @@ internal fun RemoteTouchLayer(
                                         latestOnPointer("pointer.move", it, null, null)
                                         scrollHasTarget = true
                                     }
-                                    if (scrollHasTarget) latestOnScroll(-accumulatedPan.x / density, -accumulatedPan.y / density)
+                                    if (scrollHasTarget) scrollBy(accumulatedPan)
                                 }
                                 if (multiAction == MultiFingerAction.ViewTransform) {
                                     viewTransform = transformRemoteView(viewTransform, accumulatedZoom, focal.x, focal.y, accumulatedPan.x, accumulatedPan.y, size.width, size.height, width, height, latestBottomInsetPx)
                                     latestOnTransform(viewTransform)
                                 }
                             } else if (multiAction == MultiFingerAction.Scroll) {
-                                if (scrollHasTarget) latestOnScroll(-pan.x / density, -pan.y / density)
+                                if (scrollHasTarget) scrollBy(pan)
                             } else {
                                 viewTransform = transformRemoteView(viewTransform, zoom, focal.x, focal.y, pan.x, pan.y, size.width, size.height, width, height, latestBottomInsetPx)
                                 latestOnTransform(viewTransform)
@@ -206,20 +231,26 @@ internal fun RemoteTouchLayer(
                                         }
                                     }
                                 } else {
-                                    if ((primary.position - down.position).getDistance() > viewConfiguration.touchSlop) {
+                                    val displacement = primary.position - down.position
+                                    val firstMove = !moved && displacement.getDistance() > viewConfiguration.touchSlop
+                                    if (firstMove) {
                                         moved = true
-                                        if (primary.uptimeMillis - down.uptimeMillis < viewConfiguration.longPressTimeoutMillis) relativeMovedBeforeHold = true
+                                        movedBeforeHold = primary.uptimeMillis - down.uptimeMillis < viewConfiguration.longPressTimeoutMillis
+                                        latestRequestFocus()
                                     }
                                     if (moved) {
-                                        latestRequestFocus()
-                                        if (trackpadMode) {
+                                        val delta = if (firstMove) displacement else primary.position - primary.previousPosition
+                                        if (canSwipe && movedBeforeHold) {
+                                            // Scroll the content under the finger, not the last desktop cursor.
+                                            if (firstMove) latestOnPointer("pointer.move", start, null, null)
+                                            scrollBy(delta)
+                                        } else if (trackpadMode) {
                                             // A normal slide moves the cursor; hold, then slide to drag.
-                                            if (!dragging && primary.uptimeMillis - down.uptimeMillis >= viewConfiguration.longPressTimeoutMillis && !relativeMovedBeforeHold) {
+                                            if (!dragging && !movedBeforeHold) {
                                                 latestOnPointer("pointer.button", start, pressedButton, "down")
                                                 dragging = true
                                             }
-                                            val delta = primary.position - primary.previousPosition
-                                            latestOnRelative(delta.x / density, delta.y / density)
+                                            if (delta != Offset.Zero) latestOnRelative(delta.x / density, delta.y / density)
                                         } else {
                                             if (!dragging) {
                                                 latestOnPointer("pointer.button", start, pressedButton, "down")
@@ -234,7 +265,8 @@ internal fun RemoteTouchLayer(
                                 }
                             } else if (primary.previousPressed) {
                                 if (dragging) {
-                                    last?.let { latestOnPointer("pointer.button", it, pressedButton, "up") }
+                                    val end = if (trackpadMode) last else position(primary.position.x, primary.position.y, clamp = true) ?: last
+                                    end?.let { latestOnPointer("pointer.button", it, pressedButton, "up") }
                                     dragging = false
                                 } else if (latestInputEnabled && !isMouse && !moved) {
                                     latestRequestFocus()

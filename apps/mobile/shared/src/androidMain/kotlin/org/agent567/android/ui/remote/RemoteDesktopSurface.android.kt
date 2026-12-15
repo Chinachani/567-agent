@@ -1,5 +1,6 @@
 package org.agent567.android.ui.remote
 
+import android.content.SharedPreferences
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
@@ -7,7 +8,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.KeyboardHide
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -50,12 +52,26 @@ import org.agent567.android.ui.i18n.Str
 import org.agent567.android.ui.theme.Agent567Theme
 import kotlin.math.roundToInt
 
-private enum class RemoteTyping { System, Draft }
+internal class RemoteTouchPreference(private val preferences: SharedPreferences, deviceId: String) {
+    // A viewer URL can change on reconnect and contains connection credentials.
+    private val key = "direct-touch:$deviceId"
+    var directTouch by mutableStateOf(preferences.getBoolean(key, true))
+        private set
 
-@OptIn(ExperimentalLayoutApi::class)
+    fun select(direct: Boolean) {
+        preferences.edit().putBoolean(key, direct).apply()
+        directTouch = direct
+    }
+}
+
+@Composable
+internal fun rememberRemoteTouchPreference(preferences: SharedPreferences, deviceId: String) =
+    remember(preferences, deviceId) { RemoteTouchPreference(preferences, deviceId) }
+
 @Composable
 actual fun RemoteDesktopSurface(
     target: String,
+    deviceId: String,
     modifier: Modifier,
     onExit: () -> Unit,
     onStateChange: (RemotePreviewPhase) -> Unit,
@@ -81,9 +97,10 @@ actual fun RemoteDesktopSurface(
     val preferences = remember(context) { context.getSharedPreferences("remote-controls", android.content.Context.MODE_PRIVATE) }
     var videoPreference by remember { mutableStateOf(RemoteVideoPreference.entries.find { it.wire == preferences.getString("video-preference", "auto") } ?: RemoteVideoPreference.Auto) }
     var pointerSpeed by remember { mutableIntStateOf(preferences.getInt("pointer-speed-v1", 1).coerceIn(0, 2)) }
+    var swipeToScroll by remember { mutableStateOf(preferences.getBoolean("tablet-swipe-scroll", true)) }
     var floatingMouse by remember { mutableStateOf(preferences.getBoolean("floating-mouse", true)) }
     var useDraft by remember { mutableStateOf(preferences.getBoolean("keyboard-use-draft", false)) }
-    var connectionPanel by remember { mutableStateOf(false) }
+    var connectionPanel by remember(target) { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
     var pasteFeedback by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(session) { session.preferVideo(videoPreference) }
@@ -103,7 +120,7 @@ actual fun RemoteDesktopSurface(
     var shortcutEditorOpen by remember(session) { mutableStateOf(false) }
     val keyboardOpen = typing != null
     var remoteText by remember(target) { mutableStateOf("") }
-    var directTouch by rememberSaveable(target) { mutableStateOf(true) }
+    val touchPreference = rememberRemoteTouchPreference(preferences, deviceId)
     var transform by remember(target) { mutableStateOf(RemoteViewTransform()) }
     var controlsBottomInsetPx by remember(typing) { mutableFloatStateOf(0f) }
     var manualKeyboardView by remember(typing) { mutableStateOf<RemoteViewTransform?>(null) }
@@ -129,8 +146,11 @@ actual fun RemoteDesktopSurface(
         }
     }
     LaunchedEffect(inputEnabled, textInputSupported) {
-        if (!inputEnabled) { pointerInput.resetButtons(); typing = null }
-        if (!textInputSupported && typing == RemoteTyping.System) typing = null
+        if (!inputEnabled) pointerInput.resetButtons()
+        if (!inputEnabled || (!textInputSupported && typing == RemoteTyping.System)) {
+            shortcutEditorOpen = false
+            typing = null
+        }
     }
     fun releaseControls() { pointerInput.resetButtons(); session.releaseAllInputs() }
     DisposableEffect(session) { session.start(); onDispose { pointerInput.resetButtons(); session.stop() } }
@@ -140,7 +160,7 @@ actual fun RemoteDesktopSurface(
             when (event) {
                 Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME -> session.resumeRenderer()
                 Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
-                    releaseControls(); typing = null
+                    releaseControls(); shortcutEditorOpen = false; typing = null
                     session.pauseRenderer()
                 }
                 else -> Unit
@@ -182,12 +202,19 @@ actual fun RemoteDesktopSurface(
             Text(Str.remoteDesktopFullscreen)
         }
     }
-    if (connectionPanel && !fullscreen) RemoteConnectionPanel(stage, stats, inputEnabled, videoPreference, preferenceSupported,
-        onPreference = {
-            videoPreference = it
-            preferences.edit().putString("video-preference", it.wire).apply()
-            session.preferVideo(it)
-        }, onReconnect = ::retry, onDismiss = { connectionPanel = false })
+    val diagnostics: @Composable () -> Unit = {
+        if (connectionPanel) RemoteConnectionPanel(
+            stage, stats, inputEnabled, videoPreference, preferenceSupported,
+            onPreference = {
+                videoPreference = it
+                preferences.edit().putString("video-preference", it.wire).apply()
+                session.preferVideo(it)
+            },
+            onReconnect = ::retry,
+            onDismiss = { connectionPanel = false },
+        )
+    }
+    if (!fullscreen) diagnostics()
     if (fullscreen) {
         val resetPositions = rememberResetRemoteOverlayPositions()
         var layoutRevision by remember { mutableIntStateOf(0) }
@@ -201,98 +228,68 @@ actual fun RemoteDesktopSurface(
             pasteFeedback = null
             typing = if (useDraft || !textInputSupported) RemoteTyping.Draft else RemoteTyping.System
         }
-        Dialog(onDismissRequest = { if (keyboardOpen) closeKeyboard() else closeFullscreen() }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        RemoteImmersiveWindow()
-        val dialogKeyboard = LocalSoftwareKeyboardController.current
-        val imeHeight = WindowInsets.ime.getBottom(LocalDensity.current)
-        val imeVisible = WindowInsets.isImeVisible
-        var seenIme by remember(typing) { mutableStateOf(false) }
-        LaunchedEffect(typing, imeHeight, imeVisible, shortcutEditorOpen) {
-            if (typing == RemoteTyping.System && controlsBottomInsetPx < imeHeight.toFloat()) {
-                controlsBottomInsetPx = imeHeight.toFloat()
-            }
-            if (keyboardOpen && imeVisible) seenIme = true
-            if (keyboardOpen && seenIme && !imeVisible && !shortcutEditorOpen) {
-                // Tapping a quick key can briefly make the IME report itself as hidden
-                // while the 1dp editor keeps focus. Do not tear down the whole keyboard
-                // surface until the hidden state survives a short settling window.
-                kotlinx.coroutines.delay(450)
-                if (keyboardOpen && seenIme && !shortcutEditorOpen) closeKeyboard()
-            }
-        }
-        LaunchedEffect(shortcutEditorOpen, typing) {
-            if (!shortcutEditorOpen && typing == RemoteTyping.System) {
-                seenIme = false
-                kotlinx.coroutines.delay(100)
-                if (keyboardOpen) dialogKeyboard?.show()
-            }
-        }
-        LaunchedEffect(typing) {
-            if (typing == RemoteTyping.Draft) {
-                textFocusRequester.requestFocus()
-                dialogKeyboard?.show()
-            } else if (typing == null) dialogKeyboard?.hide()
-        }
-        if (connectionPanel) RemoteConnectionPanel(stage, stats, inputEnabled, videoPreference, preferenceSupported,
-            onPreference = {
-                videoPreference = it
-                preferences.edit().putString("video-preference", it.wire).apply()
-                session.preferVideo(it)
-            }, onReconnect = ::retry, onDismiss = { connectionPanel = false })
-        Surface(Modifier.fillMaxSize(), color = Color.Black) {
-            RemoteFullscreenLayout(
-                layoutRevision = layoutRevision,
-                keyboardOpen = keyboardOpen,
-                draftOpen = typing == RemoteTyping.Draft,
-                onDraftOcclusion = { controlsBottomInsetPx = it },
-                video = {
-                    key(session) {
-                        RemoteCanvas(
-                            session = session,
-                            stats = stats,
-                            interactive = true,
-                            message = visibleMessage,
-                            modifier = Modifier.fillMaxSize(),
-                            transform = canvasTransform,
-                            onTransform = { if (it != canvasTransform) { if (keyboardOpen) manualKeyboardView = it else transform = it } },
-                            relativePointer = relativePointer,
-                            directTouch = directTouch, pointerSpeed = pointerSpeed,
-                            editingText = keyboardOpen,
-                            showCursor = floatingMouse && inputEnabled,
-                            onRetry = ::retry,
-                            onExit = ::exit,
-                            pointerInput = pointerInput,
-                            bottomInsetPx = effectiveBottomInsetPx,
-                            onViewportSize = { fullscreenViewport = it },
+        RemoteFullscreenDialog(onDismiss = { if (keyboardOpen) closeKeyboard() else closeFullscreen() }) {
+            RemoteKeyboardLifecycle(typing, shortcutEditorOpen, textFocusRequester, ::closeKeyboard)
+            diagnostics()
+            Surface(Modifier.fillMaxSize(), color = Color.Black) {
+                RemoteFullscreenLayout(
+                    layoutRevision = layoutRevision,
+                    keyboardOpen = keyboardOpen,
+                    draftOpen = typing == RemoteTyping.Draft,
+                    onDraftOcclusion = { controlsBottomInsetPx = it },
+                    video = {
+                        key(session) {
+                            RemoteCanvas(
+                                session = session,
+                                stats = stats,
+                                interactive = true,
+                                message = visibleMessage,
+                                modifier = Modifier.fillMaxSize(),
+                                transform = canvasTransform,
+                                onTransform = { if (it != canvasTransform) { if (keyboardOpen) manualKeyboardView = it else transform = it } },
+                                relativePointer = relativePointer,
+                                directTouch = touchPreference.directTouch, pointerSpeed = pointerSpeed,
+                                swipeToScroll = swipeToScroll,
+                                editingText = keyboardOpen,
+                                showCursor = floatingMouse && inputEnabled,
+                                onRetry = ::retry,
+                                onExit = ::exit,
+                                pointerInput = pointerInput,
+                                bottomInsetPx = effectiveBottomInsetPx,
+                                onViewportSize = { fullscreenViewport = it },
+                            )
+                        }
+                    },
+                    toolbar = { handle ->
+                        RemoteFullscreenToolbar(
+                            relativePointer = relativePointer, directTouch = touchPreference.directTouch, canReset = transform != RemoteViewTransform(),
+                            stats = buildList { if (!inputEnabled) add(Str.viewOnly); stats?.roundTripMs?.let { add("${it.roundToInt()} ms") }; stats?.framesPerSecond?.let { add("${it.roundToInt()} FPS") } }.joinToString(" · ").ifBlank { Str.connectionStatus },
+                            details = stage.label(), onExit = ::closeFullscreen,
+                            onDirectTouch = { releaseControls(); touchPreference.select(it) }, onReset = { transform = RemoteViewTransform() },
+                            swipeToScroll = swipeToScroll, onSwipeToScroll = {
+                                releaseControls()
+                                swipeToScroll = it
+                                preferences.edit().putBoolean("tablet-swipe-scroll", it).apply()
+                            },
+                            onKeyboard = ::openKeyboard,
+                            useDraft = useDraft, onUseDraft = { useDraft = it; preferences.edit().putBoolean("keyboard-use-draft", it).apply() },
+                            textAvailable = textInputSupported, handleModifier = handle, showMouse = floatingMouse,
+                            onResetPositions = { resetPositions(); layoutRevision++ }, showKeyboardEntry = showKeyboardEntry,
+                            onToggleKeyboardEntry = { showKeyboardEntry = !showKeyboardEntry },
+                            onShowMouse = { floatingMouse = it; preferences.edit().putBoolean("floating-mouse", it).apply() },
+                            pointerSpeed = pointerSpeed, onPointerSpeed = { pointerSpeed = it; preferences.edit().putInt("pointer-speed-v1", it).apply() },
+                            onMouseButton = pointerInput::click, onMouseHold = pointerInput::hold,
+                            inputEnabled = inputEnabled,
+                            onConnectionPanel = { connectionPanel = true },
+                            modifier = Modifier,
                         )
-                    }
-                },
-                toolbar = { handle ->
-                    RemoteFullscreenToolbar(
-                    relativePointer = relativePointer, directTouch = directTouch, canReset = transform != RemoteViewTransform(),
-                    stats = buildList { if (!inputEnabled) add(Str.viewOnly); stats?.roundTripMs?.let { add("${it.roundToInt()} ms") }; stats?.framesPerSecond?.let { add("${it.roundToInt()} FPS") } }.joinToString(" · ").ifBlank { Str.connectionStatus },
-                    details = stage.label(), onExit = ::closeFullscreen,
-                    onDirectTouch = { releaseControls(); directTouch = it }, onReset = { transform = RemoteViewTransform() },
-                    onKeyboard = ::openKeyboard,
-                    useDraft = useDraft, onUseDraft = { useDraft = it; preferences.edit().putBoolean("keyboard-use-draft", it).apply() },
-                    textAvailable = textInputSupported, handleModifier = handle, showMouse = floatingMouse,
-                    onResetPositions = { resetPositions(); layoutRevision++ }, showKeyboardEntry = showKeyboardEntry,
-                    onToggleKeyboardEntry = { showKeyboardEntry = !showKeyboardEntry },
-                    onShowMouse = { floatingMouse = it; preferences.edit().putBoolean("floating-mouse", it).apply() },
-                    pointerSpeed = pointerSpeed, onPointerSpeed = { pointerSpeed = it; preferences.edit().putInt("pointer-speed-v1", it).apply() },
-                    onMouseButton = pointerInput::click, onMouseHold = pointerInput::hold,
-                    inputEnabled = inputEnabled,
-                    onConnectionPanel = { connectionPanel = true },
-                    modifier = Modifier,
-                    )
-                },
-                mouse = { grip ->
-                    if (floatingMouse && inputEnabled) RemoteFloatingMouse(grip, pointerInput::click, pointerInput::hold) { session.sendScroll(0f, it) }
-                },
-                keyboard = { grip -> if (inputEnabled && showKeyboardEntry) RemoteFloatingKeyboard(grip, ::openKeyboard) },
-                banner = {
-                    if (reconnectingMessage != null && visibleMessage == null) {
-                        Agent567Theme(ThemeMode.Dark) {
+                    },
+                    mouse = { grip ->
+                        if (floatingMouse && inputEnabled) RemoteFloatingMouse(grip, pointerInput::click, pointerInput::hold) { session.sendScroll(0f, it) }
+                    },
+                    keyboard = { grip -> if (inputEnabled && showKeyboardEntry) RemoteFloatingKeyboard(grip, ::openKeyboard) },
+                    banner = {
+                        if (reconnectingMessage != null && visibleMessage == null) {
                             Surface(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                                 shape = MaterialTheme.shapes.large,
@@ -304,85 +301,135 @@ actual fun RemoteDesktopSurface(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                                    Text(reconnectingMessage ?: "", style = MaterialTheme.typography.bodySmall, maxLines = 2)
+                                    Text(reconnectingMessage.orEmpty(), Modifier.weight(1f, fill = false),
+                                        style = MaterialTheme.typography.bodySmall, maxLines = 2)
                                     TextButton(onClick = ::retry, modifier = Modifier.heightIn(min = 48.dp)) {
                                         Text(Str.remoteReconnect, maxLines = 1)
                                     }
                                 }
                             }
                         }
-                    }
-                },
-                controls = { grip ->
-                    if (typing == RemoteTyping.System && inputEnabled && textInputSupported) {
-                        RemoteDirectTyping(
-                            onText = { typing == RemoteTyping.System && session.sendText(it) },
-                            onKey = { code, action -> if (typing == RemoteTyping.System || action == "up") session.sendKey(code, action) },
-                            onDismiss = { closeKeyboard(); dialogKeyboard?.hide() }, grip = grip,
-                            enabled = inputEnabled,
-                            onShortcutEditorOpenChange = { shortcutEditorOpen = it },
-                        )
-                    } else if (typing == RemoteTyping.Draft) Surface(color = MaterialTheme.colorScheme.surface) {
-                        val shiftedTransform = transformRemoteView(
-                            canvasTransform, 1f,
-                            fullscreenViewport.width / 2f, fullscreenViewport.height / 2f,
-                            0f, -effectiveBottomInsetPx,
-                            fullscreenViewport.width, fullscreenViewport.height,
-                            frameWidth, frameHeight,
-                            effectiveBottomInsetPx,
-                        )
-                        val isShiftedForKeyboard = canvasTransform.panY < transform.panY - 1f
-                        val canShiftForKeyboard = effectiveBottomInsetPx > 0f && shiftedTransform.panY < canvasTransform.panY - 1f
-                        var toolsOpen by remember { mutableStateOf(false) }
-                        Column {
-                            Text(Str.remoteComputerKeys, Modifier.padding(horizontal = 8.dp), style = MaterialTheme.typography.labelSmall)
-                            RemoteKeyboardQuickKeys(session::sendKey, enabled = inputEnabled)
-                            if (toolsOpen) Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
-                                RemoteKeyboardShortcuts(session::sendKey, enabled = inputEnabled)
-                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                    TextButton(onClick = {
-                                        val pasted = try { clipboard.getText()?.text.orEmpty() } catch (_: RuntimeException) { null }
-                                        pasteFeedback = when {
-                                            pasted == null -> Str.remotePasteUnavailable
-                                            pasted.isEmpty() -> Str.remotePasteEmpty
-                                            remoteText.length + pasted.length > 8000 -> Str.remotePasteTooLarge
-                                            else -> { remoteText += pasted; null }
-                                        }
-                                    }) { Text(Str.remotePastePhoneText) }
-                                    if (isShiftedForKeyboard || canShiftForKeyboard) {
-                                        TextButton(onClick = { manualKeyboardView = if (isShiftedForKeyboard) transform else shiftedTransform }) {
-                                            Text(if (isShiftedForKeyboard) Str.remoteKeyboardShiftRestore else Str.remoteKeyboardShiftUp)
-                                        }
+                    },
+                    controls = { grip ->
+                        if (typing == RemoteTyping.System && inputEnabled && textInputSupported) {
+                            RemoteDirectTyping(
+                                onText = { typing == RemoteTyping.System && session.sendText(it) },
+                                onKey = { code, action -> if (typing == RemoteTyping.System || action == "up") session.sendKey(code, action) },
+                                onDismiss = ::closeKeyboard, grip = grip,
+                                enabled = inputEnabled,
+                                onShortcutEditorOpenChange = { shortcutEditorOpen = it },
+                            )
+                        } else if (typing == RemoteTyping.Draft) RemoteControlSurface {
+                            val shiftedTransform = transformRemoteView(
+                                canvasTransform, 1f,
+                                fullscreenViewport.width / 2f, fullscreenViewport.height / 2f,
+                                0f, -effectiveBottomInsetPx,
+                                fullscreenViewport.width, fullscreenViewport.height,
+                                frameWidth, frameHeight,
+                                effectiveBottomInsetPx,
+                            )
+                            val isShiftedForKeyboard = canvasTransform.panY < transform.panY - 1f
+                            val canShiftForKeyboard = effectiveBottomInsetPx > 0f && shiftedTransform.panY < canvasTransform.panY - 1f
+                            RemoteDraftControls(
+                                grip = grip,
+                                focusRequester = textFocusRequester,
+                                text = remoteText,
+                                onTextChange = {
+                                    if (it.length <= 8000) { remoteText = it; pasteFeedback = null } else pasteFeedback = Str.remotePasteTooLarge
+                                },
+                                onKey = session::sendKey,
+                                enabled = inputEnabled,
+                                textSupported = textInputSupported,
+                                feedback = pasteFeedback,
+                                onDismiss = ::closeKeyboard,
+                                onSend = ::sendRemoteText,
+                                onShortcutEditorOpenChange = { shortcutEditorOpen = it },
+                            ) {
+                                TextButton(onClick = {
+                                    val pasted = try { clipboard.getText()?.text.orEmpty() } catch (_: RuntimeException) { null }
+                                    pasteFeedback = when {
+                                        pasted == null -> Str.remotePasteUnavailable
+                                        pasted.isEmpty() -> Str.remotePasteEmpty
+                                        remoteText.length + pasted.length > 8000 -> Str.remotePasteTooLarge
+                                        else -> { remoteText += pasted; null }
+                                    }
+                                }) { Text(Str.remotePastePhoneText) }
+                                if (isShiftedForKeyboard || canShiftForKeyboard) {
+                                    TextButton(onClick = { manualKeyboardView = if (isShiftedForKeyboard) transform else shiftedTransform }) {
+                                        Text(if (isShiftedForKeyboard) Str.remoteKeyboardShiftRestore else Str.remoteKeyboardShiftUp)
                                     }
                                 }
                             }
-                            val hint = pasteFeedback ?: when {
-                                remoteText.length > 256 -> Str.remoteTextLimit
-                                textInputSupported -> Str.remoteClipboardHint
-                                else -> null
-                            }
-                            if (hint != null) Text(hint, Modifier.padding(horizontal = 8.dp), style = MaterialTheme.typography.labelSmall)
-                            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                RemoteKeyboardGrip(grip)
-                                IconToggleButton(checked = toolsOpen, onCheckedChange = { toolsOpen = it }) {
-                                    Icon(Icons.Default.MoreVert, contentDescription = Str.remoteKeyboardTools)
-                                }
-                                OutlinedTextField(remoteText, {
-                                    if (it.length <= 8000) { remoteText = it; pasteFeedback = null } else pasteFeedback = Str.remotePasteTooLarge
-                                }, Modifier.weight(1f).focusRequester(textFocusRequester), maxLines = 2, isError = remoteText.length > 256,
-                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                                    keyboardActions = KeyboardActions(onSend = { sendRemoteText() }),
-                                    placeholder = { Text(if (textInputSupported) Str.remoteTextInputReady else Str.remoteTextInputUpdate, maxLines = 1) })
-                                TextButton(onClick = { closeKeyboard(); dialogKeyboard?.hide() }, modifier = Modifier.heightIn(min = 48.dp)) { Text(Str.collapse, maxLines = 1) }
-                                Button(onClick = ::sendRemoteText, enabled = remoteText.isNotBlank() && remoteText.length <= 256 && textInputSupported && inputEnabled, modifier = Modifier.heightIn(min = 48.dp)) { Text(Str.send, maxLines = 1, softWrap = false) }
-                            }
                         }
-                    }
-                },
-                modifier = Modifier.fillMaxSize(),
-            )
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
         }
     }
+}
+
+@Composable
+internal fun RemoteFullscreenDialog(onDismiss: () -> Unit, content: @Composable () -> Unit) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+        RemoteImmersiveWindow()
+        Agent567Theme(ThemeMode.Dark, content)
+    }
+}
+
+@Composable
+internal fun RemoteDraftControls(
+    grip: Modifier,
+    focusRequester: FocusRequester,
+    text: String,
+    onTextChange: (String) -> Unit,
+    onKey: (String, String) -> Unit,
+    enabled: Boolean,
+    textSupported: Boolean,
+    feedback: String?,
+    onDismiss: () -> Unit,
+    onSend: () -> Unit,
+    onShortcutEditorOpenChange: (Boolean) -> Unit = {},
+    tools: @Composable () -> Unit,
+) {
+    val canSend = enabled && textSupported && text.isNotBlank() && text.length <= 256
+    val hint = feedback ?: when {
+        text.length > 256 -> Str.remoteTextLimit
+        textSupported -> Str.remoteClipboardHint
+        else -> null
+    }
+    Column {
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+            RemoteKeyboardShortcuts(
+                onKey = onKey,
+                enabled = enabled,
+                grip = grip,
+                onEditorOpenChange = onShortcutEditorOpenChange,
+            ) { tools() }
+            if (hint != null) Text(hint, Modifier.padding(horizontal = 8.dp), style = MaterialTheme.typography.labelSmall)
+        }
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
+            val compact = maxWidth < 360.dp
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    text, onTextChange, Modifier.weight(1f).focusRequester(focusRequester),
+                    maxLines = 2, isError = text.length > 256,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { if (canSend) onSend() }),
+                    placeholder = { Text(if (textSupported) Str.remoteTextInputReady else Str.remoteTextInputUpdate, maxLines = 1) },
+                )
+                if (compact) {
+                    IconButton(onClick = onDismiss) { Icon(Icons.Default.KeyboardHide, Str.collapse) }
+                    IconButton(onClick = onSend, enabled = canSend) { Icon(Icons.AutoMirrored.Filled.Send, Str.send) }
+                } else {
+                    TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text(Str.collapse, maxLines = 1) }
+                    Button(onClick = onSend, enabled = canSend, modifier = Modifier.heightIn(min = 48.dp)) { Text(Str.send, maxLines = 1) }
+                }
+            }
+        }
     }
 }
 
@@ -397,6 +444,7 @@ private fun RemoteCanvas(
     onTransform: (RemoteViewTransform) -> Unit = {},
     relativePointer: Boolean = false,
     directTouch: Boolean = true,
+    swipeToScroll: Boolean = true,
     pointerSpeed: Int = 1,
     editingText: Boolean = false,
     showCursor: Boolean = false,
@@ -469,6 +517,8 @@ private fun RemoteCanvas(
                 }
             },
             requestKeyboardFocus = !editingText,
+            swipeToScroll = swipeToScroll,
+            isMouseHeld = { pointerInput.isHolding },
             bottomInsetPx = bottomInsetPx,
             inputEnabled = inputEnabled,
         )

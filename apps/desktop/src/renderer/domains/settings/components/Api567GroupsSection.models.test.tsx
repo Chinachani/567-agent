@@ -28,13 +28,15 @@ vi.mock("../../api567/hooks/useApi567", () => ({
 			groups: [
 				{ name: "art", models: ["image-a", "image-b"], imageModels: ["image-a", "image-b"] },
 				{ name: "chat", models: ["talk", "talk-fast", "old"], imageModels: ["old"] },
-				{ name: "otherChat", models: ["other-talk"], imageModels: [] },
+				{ name: "otherChat", models: ["other-talk", "proxy/banana-pro/hd"], imageModels: [] },
+				{ name: "绘图专用", models: ["opaque"], imageModels: [] },
 			],
 		},
 		availableGroups: {
 			art: { ratio: 1 },
 			chat: { ratio: 1 },
 			otherChat: { ratio: 1 },
+			绘图专用: { ratio: 1 },
 			newChat: { ratio: 1 },
 			newArt: { ratio: 1 },
 		},
@@ -90,6 +92,22 @@ it("selects a primary model in another group in the same request", async () => {
 	await user.click(screen.getByRole("button", { name: "other-talk" }));
 	expect(api.setActiveGroup).toHaveBeenCalledWith("otherChat", "other-talk");
 });
+
+it.each([["绘图专用", "opaque"], ["otherChat", "proxy/banana-pro/hd"]])(
+	"keeps legacy drawing entries selectable only for image generation in %s",
+	async (group, model) => {
+		api.setImageGroup.mockResolvedValue({ success: true });
+		api.setImageModel.mockResolvedValue({ success: true });
+		const user = userEvent.setup();
+		render(<Api567GroupsSection config={{ providers: {} }} />);
+		expect(screen.getAllByRole("button", { name: "设为主力" })).toHaveLength(1);
+		await user.click(screen.getByRole("button", { name: `查看 ${group} 的模型` }));
+		const images = screen.getByRole("region", { name: "生图模型" });
+		await user.click(within(images).getByRole("button", { name: model }));
+		expect(api.setImageModel).toHaveBeenCalledWith(model);
+		expect(api.setActiveGroup).not.toHaveBeenCalled();
+	},
+);
 
 it("lists image-only models once and switches their group before choosing a default", async () => {
 	api.setImageGroup.mockResolvedValue({ success: true });

@@ -49,15 +49,19 @@ describe("new npm scope", () => {
 		execFileSync("bun", ["--eval", program], { cwd: root, stdio: "pipe" });
 	});
 
-	it("runs both new CLI entry points without private package imports", () => {
+	it("runs both new CLI entry points without private package imports", async () => {
 		for (const name of ["plugin-vite", "plugin-cli"]) {
 			const directory = join(root, "packages/npm-compat", name);
-			const bin = name === "plugin-vite" ? "vetta-plugin" : "vetta-plugin-cli";
+			const command = name === "plugin-vite" ? "plugin" : "plugin-cli";
+			const manifest = JSON.parse(await readFile(join(directory, "package.json"), "utf8"));
+			const entry = manifest.bin[`567-${command}`];
+			expect(entry).toBe(`./dist/bin/567-${command}.js`);
+			expect(manifest.bin[`vetta-${command}`]).toBe(entry);
 			const original = spawnSync(process.execPath, [join(root, packages[name], "dist/cli.js"), "--help"], {
 				cwd: root,
 				encoding: "utf8",
 			});
-			const forwarded = spawnSync(process.execPath, [join(directory, `dist/bin/${bin}.js`), "--help"], {
+			const forwarded = spawnSync(process.execPath, [join(directory, entry), "--help"], {
 				cwd: root,
 				encoding: "utf8",
 			});

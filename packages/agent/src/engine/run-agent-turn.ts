@@ -61,6 +61,8 @@ async function executeRun(
 		consecutiveRecoveryAttempts: 0,
 	};
 	const emit = createEmitter(stream, request.observer);
+	const { maxToolRounds, maxToolCalls } = request.limits;
+	let toolRounds = 0;
 	emit({ type: "run_start" });
 
 	try {
@@ -68,6 +70,12 @@ async function executeRun(
 		while (true) {
 			signal.throwIfAborted();
 			if (pendingInput) {
+				if (
+					maxToolRounds !== undefined &&
+					pendingInput.messages.some((message) => request.isUserInput?.(message) ?? message.role === "user")
+				) {
+					toolRounds = 0;
+				}
 				appendInput(state, pendingInput, emit);
 				pendingInput = undefined;
 			}
@@ -109,7 +117,19 @@ async function executeRun(
 					snapshotId: resolved.snapshotId,
 				});
 				const consumed = await consumeModelResponse(resolved, modelCallIndex, emit, signal);
-				const assistant = consumed.message;
+				const roundExceeded =
+					!consumed.failure &&
+					!signal.aborted &&
+					maxToolRounds !== undefined &&
+					toolRounds >= maxToolRounds &&
+					consumed.message.content.some((block) => block.type === "toolCall");
+				const assistant: AssistantMessage = roundExceeded
+					? {
+							...consumed.message,
+							content: consumed.message.content.filter((block) => block.type !== "toolCall"),
+							stopReason: "stop",
+						}
+					: consumed.message;
 				state.lastAssistantMessage = assistant;
 				state.messages.push(assistant);
 				if (consumed.failure) {
@@ -125,6 +145,10 @@ async function executeRun(
 				}
 				emit({ type: "model_call_finish", modelCallIndex, callId: resolved.callId, status: "completed" });
 				emit({ type: "assistant_message", message: assistant });
+				if (roundExceeded && !signal.aborted) {
+					finish("max_tool_rounds", state, emit);
+					return;
+				}
 			} catch (error) {
 				if (!modelCallFinished) {
 					emit({ type: "model_call_finish", modelCallIndex, callId: resolved?.callId, status: "failed" });
@@ -188,10 +212,11 @@ async function executeRun(
 				finish("completed", state, emit);
 				return;
 			}
-			if (state.toolCalls + toolCalls.length > request.limits.maxToolCalls) {
+			if (maxToolCalls !== null && state.toolCalls + toolCalls.length > maxToolCalls) {
 				finish("max_tool_calls", state, emit);
 				return;
 			}
+			toolRounds += 1;
 			state.toolCalls += toolCalls.length;
 			state.consecutiveRecoveryAttempts = 0;
 			const batch = await interruptible(

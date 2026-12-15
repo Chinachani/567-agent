@@ -141,26 +141,33 @@ function assertPathInside(root: string, candidate: string, label: string): void 
 }
 
 async function extractRegularFile(tarballPath: string, destination: string, archivePath: string): Promise<string> {
-	const tarPath = `package/${archivePath.replace(/\\/g, "/")}`;
+	const outputPath = resolve(destination, archivePath);
+	assertPathInside(destination, outputPath, "npm package entry");
+	const tarPath = `package/${archivePath}`;
 	let matched = false;
+	// tar calls the filter from stream callbacks. Throwing there bypasses the caller's cleanup.
+	let entryError: Error | undefined;
 	await extractTar({
 		file: tarballPath,
 		cwd: destination,
 		strict: true,
 		filter(path, entry) {
-			if (path !== tarPath) return false;
+			if (path !== tarPath || entryError) return false;
 			if (!("type" in entry) || entry.type !== "File") {
-				throw new Error(`npm package entry must be a regular file: ${archivePath}`);
+				entryError = new Error(`npm package entry must be a regular file: ${archivePath}`);
+				return false;
 			}
-			if (matched) throw new Error(`npm package entry is duplicated: ${archivePath}`);
+			if (matched) {
+				entryError = new Error(`npm package entry is duplicated: ${archivePath}`);
+				return false;
+			}
 			matched = true;
 			return true;
 		},
 		strip: 1,
 	});
+	if (entryError) throw entryError;
 	if (!matched) throw new Error(`npm package entry is missing: ${archivePath}`);
-	const outputPath = resolve(destination, archivePath);
-	assertPathInside(destination, outputPath, "npm package entry");
 	const [resolvedRoot, resolvedOutput, info] = await Promise.all([realpath(destination), realpath(outputPath), stat(outputPath)]);
 	assertPathInside(resolvedRoot, resolvedOutput, "npm package entry");
 	if (!info.isFile()) throw new Error(`npm package entry must be a regular file: ${archivePath}`);
@@ -172,7 +179,7 @@ export async function resolveNpmPluginArchive(
 	pack: NpmPackRunner = runNpmPack,
 ): Promise<ResolvedNpmPluginArchive> {
 	const requestedPackageName = registryPackageName(packageSpec);
-	const temporaryRoot = await mkdtemp(join(tmpdir(), "vetta-plugin-add-"));
+	const temporaryRoot = await mkdtemp(join(tmpdir(), "567-agent-plugin-add-"));
 	const cleanup = () => rm(temporaryRoot, { recursive: true, force: true });
 	try {
 		const packed = await pack(packageSpec, temporaryRoot);

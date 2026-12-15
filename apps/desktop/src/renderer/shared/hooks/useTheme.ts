@@ -1,10 +1,12 @@
 import { i18n } from "@shared/i18n";
+import { readPreference, writePreference } from "@shared/lib/local-preferences";
 import { useAtomValue, useSetAtom } from "jotai";
 import { useCallback, useEffect, useMemo } from "react";
 import type { DesktopThemeSnapshot } from "../../../preload/api-types/theme";
 import { cursorStyleAtom, resolvedThemeAtom, type ThemeMode, themeModeAtom, themeNameAtom } from "../store/atoms";
 import {
 	applyTheme,
+	getStoredThemeMode,
 	MODE_STORAGE_KEY,
 	type ResolvedMode,
 	resolveThemeMode,
@@ -22,12 +24,11 @@ const COLOR_THEME_LABEL_KEYS = {
 } as const;
 
 function getThemeSnapshot(): DesktopThemeSnapshot {
-	const storedMode = localStorage.getItem(MODE_STORAGE_KEY);
-	const storedThemeId = localStorage.getItem(THEME_STORAGE_KEY);
+	const storedThemeId = readPreference(THEME_STORAGE_KEY);
 	const root = document.documentElement;
 	const resolvedMode = root.getAttribute("data-mode");
 	return {
-		mode: storedMode === "light" || storedMode === "dark" || storedMode === "auto" ? storedMode : "dark",
+		mode: getStoredThemeMode(),
 		themeId: resolveThemeId(storedThemeId && storedThemeId.length > 0 ? storedThemeId : DEFAULT_THEME_ID),
 		resolved: resolvedMode === "light" || resolvedMode === "dark" ? resolvedMode : null,
 		appliedThemeId: root.getAttribute("data-theme"),
@@ -55,10 +56,10 @@ export function useThemeActions(): ThemeActions {
 
 	const setMode = useCallback(
 		(newMode: ThemeMode, transitionOptions?: ThemeTransitionOptions, themeNameOverride?: string): Promise<void> => {
-			localStorage.setItem(MODE_STORAGE_KEY, newMode);
+			writePreference(MODE_STORAGE_KEY, newMode);
 			const resolved = resolveThemeMode(newMode);
 			const nextThemeName = resolveThemeId(
-				themeNameOverride ?? localStorage.getItem(THEME_STORAGE_KEY) ?? DEFAULT_THEME_ID,
+				themeNameOverride ?? readPreference(THEME_STORAGE_KEY) ?? DEFAULT_THEME_ID,
 			);
 
 			// 页面颜色必须立即响应点击；nativeTheme / vibrancy 通过唯一的控制器异步跟进。
@@ -77,10 +78,8 @@ export function useThemeActions(): ThemeActions {
 			const nextName = resolveThemeId(name);
 			const appliedMode = document.documentElement.getAttribute("data-mode");
 			const resolved =
-				appliedMode === "light" || appliedMode === "dark"
-					? appliedMode
-					: resolveThemeMode((localStorage.getItem(MODE_STORAGE_KEY) as ThemeMode | null) ?? "dark");
-			localStorage.setItem(THEME_STORAGE_KEY, nextName);
+				appliedMode === "light" || appliedMode === "dark" ? appliedMode : resolveThemeMode(getStoredThemeMode());
+			writePreference(THEME_STORAGE_KEY, nextName);
 			withThemeTransition(() => {
 				setThemeNameAtom(nextName);
 				applyTheme(resolved, nextName);
@@ -128,8 +127,8 @@ export function useThemeController(): void {
 			} catch {
 				resolved = resolveThemeMode("auto");
 			}
-			if (cancelled || localStorage.getItem(MODE_STORAGE_KEY) !== "auto") return;
-			const currentTheme = resolveThemeId(localStorage.getItem(THEME_STORAGE_KEY) ?? DEFAULT_THEME_ID);
+			if (cancelled || getStoredThemeMode() !== "auto") return;
+			const currentTheme = resolveThemeId(readPreference(THEME_STORAGE_KEY) ?? DEFAULT_THEME_ID);
 			setResolved(resolved);
 			applyTheme(resolved, currentTheme);
 		}
@@ -142,10 +141,10 @@ export function useThemeController(): void {
 	// 监听原生主题变化（auto 模式下才响应）。
 	useEffect(() => {
 		const unsubscribe = window.agent567.theme.onNativeChanged((info) => {
-			const current = (localStorage.getItem(MODE_STORAGE_KEY) as ThemeMode | null) ?? "dark";
+			const current = getStoredThemeMode();
 			if (current !== "auto") return;
 			const r: ResolvedMode = info.shouldUseDarkColors ? "dark" : "light";
-			const currentTheme = resolveThemeId(localStorage.getItem(THEME_STORAGE_KEY) ?? DEFAULT_THEME_ID);
+			const currentTheme = resolveThemeId(readPreference(THEME_STORAGE_KEY) ?? DEFAULT_THEME_ID);
 			setResolved(r);
 			applyTheme(r, currentTheme);
 		});
@@ -167,7 +166,7 @@ export function useThemeController(): void {
 			if (requestedMode !== undefined) {
 				if (typeof themeId === "string") {
 					const nextThemeId = resolveThemeId(themeId);
-					localStorage.setItem(THEME_STORAGE_KEY, nextThemeId);
+					writePreference(THEME_STORAGE_KEY, nextThemeId);
 					setThemeNameAtom(nextThemeId);
 					await setMode(requestedMode, undefined, nextThemeId);
 					return getThemeSnapshot();

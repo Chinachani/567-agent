@@ -38,7 +38,11 @@ export function registerProjectsIpc(owner: WebContents): () => void {
 
 	handle(CHANNELS.CREATE, (_event, input: unknown) => {
 		const raw = (input ?? {}) as Record<string, unknown>;
-		return getDesktopProjectService().create(asString(raw.name), asOptionalString(raw.path));
+		return getDesktopProjectService().create(
+			asString(raw.name),
+			asOptionalString(raw.path),
+			raw.ifExists === "reject" ? "reject" : "reuse",
+		);
 	});
 
 	handle(CHANNELS.OPEN, (_event, input: unknown) => {

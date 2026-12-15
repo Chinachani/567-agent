@@ -279,21 +279,30 @@ describe("版本迁移", () => {
 	it("v2：设计已置顶时不再把收纳中的画布自动拉到顶部", () => {
 		const migrated = migrateSidebarNavLayout(
 			{
-				pinned: ["/abilities", "workspace:vetta-ui-design/gallery", "/agents", "/knowledge"],
-				more: ["workspace:cowart-vetta/canvas", "/batch-tasks"],
+				pinned: ["/abilities", "workspace:agent567-ui-design/gallery", "/agents", "/knowledge"],
+				more: ["workspace:cowart-agent567/canvas", "/batch-tasks"],
 			},
 			1,
 		);
-		expect(migrated.pinned).toEqual(["/abilities", "workspace:vetta-ui-design/gallery", "/agents", "/knowledge"]);
-		expect(migrated.more).toEqual(["workspace:cowart-vetta/canvas", "/batch-tasks"]);
+		expect(migrated.pinned).toEqual(["/abilities", "workspace:agent567-ui-design/gallery", "/agents", "/knowledge"]);
+		expect(migrated.more).toEqual(["workspace:cowart-agent567/canvas", "/batch-tasks"]);
 	});
 });
 
 it("moves only canvas to More once and preserves a user's later re-pin", () => {
-	const layout = { pinned: ["/agents", "workspace:cowart-vetta/canvas", "/abilities"], more: ["/automation"] };
+	const layout = { pinned: ["/agents", "workspace:cowart-agent567/canvas", "/abilities"], more: ["/automation"] };
 	expect(migrateSidebarNavLayout(layout, 2)).toEqual({
 		pinned: ["/agents", "/abilities"],
-		more: ["workspace:cowart-vetta/canvas", "/automation"],
+		more: ["workspace:cowart-agent567/canvas", "/automation"],
 	});
 	expect(migrateSidebarNavLayout(layout, 3)).toEqual(layout);
+});
+
+it("keeps the location of pre-upgrade gallery and canvas entries", () => {
+	expect(
+		parseSidebarNavLayout({
+			pinned: ["workspace:vetta-ui-design/gallery", "workspace:agent567-ui-design/gallery"],
+			more: ["workspace:cowart-vetta/canvas"],
+		}),
+	).toEqual({ pinned: ["workspace:agent567-ui-design/gallery"], more: ["workspace:cowart-agent567/canvas"] });
 });

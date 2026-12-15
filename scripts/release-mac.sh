@@ -19,8 +19,8 @@
 # `stapler validate` 挡住它们。
 #
 # 凭据来自两个文件，都不进仓库：
-#   ~/.config/vetta/mac-signing.env    签名与公证（通道无关）
-#   ~/.config/vetta/r2-<channel>.env   R2 凭据与通道配置（local 通道不需要）
+#   ~/.config/567-agent/mac-signing.env    签名与公证（通道无关）
+#   ~/.config/567-agent/r2-<channel>.env   R2 凭据与通道配置（local 通道不需要）
 #
 # 构建期的 AGENT567_UPDATE_PROVIDER / AGENT567_UPDATE_URL 由本脚本直接注入，
 # 因此不依赖 apps/desktop/.env.development 里有没有配这两项。
@@ -29,7 +29,6 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DESKTOP_DIR="${REPO_ROOT}/apps/desktop"
-SIGNING_ENV="${HOME}/.config/vetta/mac-signing.env"
 # 一切都以脚本自身位置为准，不依赖调用者的 cwd。
 cd "${REPO_ROOT}"
 
@@ -100,6 +99,7 @@ esac
 LOCAL_UPDATE_DIR="${AGENT567_LOCAL_UPDATE_DIR:-${HOME}/.567agent/local-updates}"
 LOCAL_UPDATE_PORT="${AGENT567_LOCAL_UPDATE_PORT:-8080}"
 
+SIGNING_ENV="$(node scripts/release/desktop-config.mjs "${HOME}/.config" mac-signing.env)"
 [[ -f "${SIGNING_ENV}" ]] || die "找不到签名凭据 ${SIGNING_ENV}（见 docs/deploy/apple-code-signing.md）"
 # shellcheck source=/dev/null
 source "${SIGNING_ENV}"
@@ -110,7 +110,7 @@ if [[ "${CHANNEL}" == "local" ]]; then
 	export AGENT567_UPDATE_URL="http://127.0.0.1:${LOCAL_UPDATE_PORT}"
 	unset AGENT567_REQUIRE_MAC_SIGNATURE
 else
-	CHANNEL_ENV="${HOME}/.config/vetta/r2-${CHANNEL}.env"
+	CHANNEL_ENV="$(node scripts/release/desktop-config.mjs "${HOME}/.config" "r2-${CHANNEL}.env")"
 	[[ -f "${CHANNEL_ENV}" ]] || die "找不到通道配置 ${CHANNEL_ENV}"
 	# shellcheck source=/dev/null
 	source "${CHANNEL_ENV}"

@@ -41,7 +41,7 @@ function encodeBase64(text: string): string {
 
 async function resolveHome(ctx: PluginContext): Promise<string> {
 	if (cachedHome) return cachedHome;
-	const result = await ctx.command.run("node", ["-p", "require('os').homedir()"]);
+	const result = await ctx.command.run("node", ["-p", "process.env.AGENT567_HOME || require('path').join(require('os').homedir(), '.567agent')"]);
 	const home = result.stdout.trim();
 	if (result.exitCode !== 0 || !home) throw new Error(`Unable to resolve the home directory: ${result.stderr}`);
 	cachedHome = home;
@@ -49,7 +49,7 @@ async function resolveHome(ctx: PluginContext): Promise<string> {
 }
 
 async function engineRoot(ctx: PluginContext): Promise<string> {
-	return `${await resolveHome(ctx)}/.vetta/plugin-data/remotion-renderer/engine/${ENGINE_VERSION}`;
+	return `${await resolveHome(ctx)}/plugin-data/remotion-renderer/engine/${ENGINE_VERSION}`;
 }
 
 async function isReady(ctx: PluginContext, root: string): Promise<boolean> {

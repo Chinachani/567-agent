@@ -14,6 +14,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { desktopReleaseConfig } from "../release/desktop-config.mjs";
 
 const workflow = readFileSync(join(import.meta.dirname, "../../.github/workflows/desktop-release.yml"), "utf8");
 const packagedWorkflow = readFileSync(
@@ -34,6 +35,28 @@ function actionSteps(name) {
 }
 
 describe("Desktop release workflow contracts", () => {
+	it("prefers 567 Agent signing and publishing files with per-file fallback for older build hosts", () => {
+		const root = mkdtempSync(join(tmpdir(), "567-agent-release-config-"));
+		try {
+			mkdirSync(join(root, "vetta"));
+			mkdirSync(join(root, "567-agent"));
+			for (const file of ["r2.env", "r2-test.env", "mac-signing.env"]) {
+				const legacy = join(root, "vetta", file);
+				const current = join(root, "567-agent", file);
+				expect(desktopReleaseConfig(root, file)).toBe(current);
+				writeFileSync(legacy, "legacy");
+				expect(desktopReleaseConfig(root, file)).toBe(legacy);
+				writeFileSync(current, "current");
+				expect(desktopReleaseConfig(root, file)).toBe(current);
+			}
+			const cli = join(import.meta.dirname, "../release/desktop-config.mjs");
+			expect(execFileSync(process.execPath, [cli, root, "mac-signing.env"], { encoding: "utf8" }).trim()).toBe(
+				join(root, "567-agent", "mac-signing.env"),
+			);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
 	it("fails a mismatched version tag instead of returning a successful skipped release", () => {
 		const scope = jobs.prepare.steps.find((step) => step.id === "scope").run;
 		expect(scope).toMatch(/::error::Tag \$\{REF_NAME\} does not match/);
@@ -121,7 +144,7 @@ describe("Desktop release workflow contracts", () => {
 	});
 
 	it("restores a failed verification attempt with original bytes, executable modes, symlinks and candidate version", () => {
-		const root = mkdtempSync(join(tmpdir(), "vetta-release-checkpoint-"));
+		const root = mkdtempSync(join(tmpdir(), "567-agent-release-checkpoint-"));
 		try {
 			const bin = join(root, "bin");
 			mkdirSync(bin);
@@ -136,9 +159,9 @@ describe("Desktop release workflow contracts", () => {
 			const envFile = join(root, "github-env");
 			writeFileSync(envFile, "");
 			writeFileSync(join(desktop, "package.json"), JSON.stringify({ version: "0.5.58" }));
-			writeFileSync(join(release, "Vetta"), "signed executable fixture");
-			chmodSync(join(release, "Vetta"), 0o755);
-			if (process.platform !== "win32") symlinkSync("Vetta", join(release, "bundle-link"));
+			writeFileSync(join(release, "567-Agent"), "signed executable fixture");
+			chmodSync(join(release, "567-Agent"), 0o755);
+			if (process.platform !== "win32") symlinkSync("567-Agent", join(release, "bundle-link"));
 			writeFileSync(join(release, "latest.yml"), "version: 0.5.59\n");
 			writeFileSync(join(release, "installer.exe.files.json"), "verification manifest");
 			const env = {
@@ -160,16 +183,16 @@ describe("Desktop release workflow contracts", () => {
 				readFileSync(join(runnerTemp, "release-build.tar")),
 			);
 			// Verification can mutate the unpacked executable; retries must start from the saved build.
-			writeFileSync(join(release, "Vetta"), "mutated during failed test");
+			writeFileSync(join(release, "567-Agent"), "mutated during failed test");
 			const restore = jobs.verify.steps.find((step) => step.name === "Restore build checkpoint").run;
 			for (let attempt = 0; attempt < 2; attempt += 1) {
 				execFileSync("bash", ["-e", "-c", restore], { cwd: root, env });
-				expect(readFileSync(join(release, "Vetta"), "utf8")).toBe("signed executable fixture");
+				expect(readFileSync(join(release, "567-Agent"), "utf8")).toBe("signed executable fixture");
 				expect(readFileSync(join(release, "installer.exe.files.json"), "utf8")).toBe("verification manifest");
 				expect(JSON.parse(readFileSync(join(desktop, "package.json"), "utf8")).version).toBe("0.5.59");
 				if (process.platform !== "win32") {
-					expect(statSync(join(release, "Vetta")).mode & 0o777).toBe(0o755);
-					expect(readlinkSync(join(release, "bundle-link"))).toBe("Vetta");
+					expect(statSync(join(release, "567-Agent")).mode & 0o777).toBe(0o755);
+					expect(readlinkSync(join(release, "bundle-link"))).toBe("567-Agent");
 				}
 			}
 		} finally {
@@ -398,6 +421,8 @@ describe("Desktop release workflow contracts", () => {
 		expect(upgradeWorkflow).toContain("bun run test:e2e:upgrade");
 		expect(upgradeWorkflow).toContain("xvfb-run --auto-servernum");
 		expect(upgradeWorkflow).toContain("upgrade-e2e-diagnostics");
+		expect(upgradeWorkflow).toContain("/567-agent-upgrade-e2e-*/desktop.log");
+		expect(upgradeWorkflow).toContain("/567-agent-upgrade-e2e-*/home/desktop-upgrade-e2e.json");
 	});
 });
 

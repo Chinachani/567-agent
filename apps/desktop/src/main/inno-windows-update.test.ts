@@ -329,9 +329,9 @@ describe("Windows Inno update paths", () => {
 				"/VERYSILENT",
 				"/SUPPRESSMSGBOXES",
 				"/NOCLOSEAPPLICATIONS",
-				"/VETTAUPDATE=true",
-				"/VETTASTOREROOT=C:\\Store Root",
-				"/VETTADATAROOT=D:\\Agent Data",
+				"/AGENT567UPDATE=true",
+				"/AGENT567STOREROOT=C:\\Store Root",
+				"/AGENT567DATAROOT=D:\\Agent Data",
 			]),
 		);
 	});

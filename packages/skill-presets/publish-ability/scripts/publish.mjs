@@ -2,7 +2,7 @@
 /**
  * 把一个本地能力包提交到 567 Agent 能力市场。
  *
- * 为什么是脚本而不是 MCP 工具：内建 vetta MCP 是**远程**服务，跑在服务端，摸不到
+ * 为什么是脚本而不是 MCP 工具：内建 567 Agent MCP 是**远程**服务，跑在服务端，摸不到
  * 用户磁盘上的 .zip / .tar.gz。上传天生是本地动作，所以它走 skill 内置脚本——
  * 脚本由 agent 在用户机器上执行，读文件、组 multipart、直接打服务端接口。
  *
@@ -69,7 +69,7 @@ function buildSuccessMessage(reviewStatus, hasPending) {
 	if (reviewStatus === "approved") {
 		return "提交成功，已上架，市场中立即可见。";
 	}
-	return "提交成功，正在等待管理员审核。审核通过后才会出现在能力市场中，可用内建 vetta MCP 的 list_my_abilities 查看进度与驳回理由。";
+	return "提交成功，正在等待管理员审核。审核通过后才会出现在能力市场中，可用内建 567 Agent MCP 的 list_my_abilities 查看进度与驳回理由。";
 }
 
 async function main() {

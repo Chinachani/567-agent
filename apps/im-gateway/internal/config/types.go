@@ -169,7 +169,7 @@ type LoggingConfig struct {
 }
 
 // PathsConfig overrides on-disk file locations. All optional; sane defaults
-// are derived from $HOME/.vetta when fields are empty.
+// are derived from $HOME/.567agent when fields are empty.
 type PathsConfig struct {
 	// ConversationCwd is the absolute cwd shared by all im-gateway IM
 	// sessions (see CONTEXT.md → "im-gateway cwd"). Physically separate

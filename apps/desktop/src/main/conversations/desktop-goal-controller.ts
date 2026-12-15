@@ -7,8 +7,17 @@ import {
 	type CodingAgentGoalState,
 } from "@567agent/coding-agent/session-extensions";
 import type { RuntimeHost } from "@567agent/runtime-core";
+import { assertConversationModelAllowed } from "./conversation-model.js";
 
-type GoalRuntimeHost = Pick<RuntimeHost, "abort" | "continue" | "getState" | "invokeSessionExtension">;
+type GoalRuntimeHost = Pick<
+	RuntimeHost,
+	| "abort"
+	| "continue"
+	| "getState"
+	| "invokeSessionExtension"
+	| "readSessionCurrentModel"
+	| "readSessionAvailableModels"
+>;
 
 /** Desktop 用户动作的唯一编排点；IPC 只校验并转发。 */
 export class DesktopGoalController {
@@ -19,6 +28,7 @@ export class DesktopGoalController {
 	}
 
 	async start(sessionId: string, objective: string): Promise<CodingAgentGoalState> {
+		assertConversationModelAllowed(this.runtime, sessionId);
 		const goal = await this.runtime.invokeSessionExtension(sessionId, CODING_AGENT_GOAL_CREATE, {
 			objective,
 		});
@@ -47,6 +57,7 @@ export class DesktopGoalController {
 	}
 
 	async resume(sessionId: string, goalId: string): Promise<CodingAgentGoalState> {
+		assertConversationModelAllowed(this.runtime, sessionId);
 		const goal = await this.runtime.invokeSessionExtension(sessionId, CODING_AGENT_GOAL_UPDATE, {
 			goalId,
 			status: "active",

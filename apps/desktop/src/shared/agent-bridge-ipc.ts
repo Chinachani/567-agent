@@ -18,6 +18,7 @@ export const AGENT_BRIDGE_CHANNELS = {
 	SAVED: "agent567:agent-bridge:saved",
 	SET_SAVED: "agent567:agent-bridge:set-saved",
 	HISTORY: "agent567:agent-bridge:history",
+	ASSERT_SEND_READY: "agent567:agent-bridge:assert-send-ready",
 	SEND: "agent567:agent-bridge:send",
 	RECENT: "agent567:agent-bridge:recent",
 	STATUS: "agent567:agent-bridge:status",
@@ -62,6 +63,8 @@ export interface DesktopAgentSession {
 	readonly section?: { readonly id: string; readonly name: string };
 	readonly model?: string;
 	readonly modelProvider?: string;
+	/** Whether the selected session can accept a new message through the bridge. */
+	readonly sendable?: boolean;
 	readonly readOnly?: boolean;
 	readonly historyOnly?: boolean;
 	readonly forkedFrom?: string;
@@ -135,6 +138,7 @@ export interface DesktopAgentBridgeApi {
 	saved(scope: DesktopAgentScope): Promise<readonly DesktopAgentSession[]>;
 	setSaved(scope: DesktopAgentScope, selectionId: string, save: boolean): Promise<void>;
 	history(scope: DesktopAgentScope, selectionId: string): Promise<AgentSessionHistory>;
+	assertSendReady(scope: DesktopAgentScope, selectionId: string): Promise<void>;
 	send(request: DesktopAgentSend): Promise<DesktopAgentDelivery>;
 	recent(scope: DesktopAgentScope): Promise<readonly DesktopAgentDelivery[]>;
 	status(scope: DesktopAgentScope, selectionId: string, requestId?: string): Promise<DesktopAgentDelivery | null>;

@@ -182,7 +182,13 @@ class ResponsesSseStreamParser {
         val usage = parseUsage(response)
         lastReasoningItems = reasoning.toSortedMap().values.map { it.toString() }
         lastToolCalls = if (status == "completed") replayTools else emptyList()
-        events += ChatStreamEvent.Finished(if (status == "incomplete") "length" else if (tools.isNotEmpty()) "tool_calls" else "stop", usage)
+        val finishReason = when {
+            status == "incomplete" && (response["incomplete_details"] as? JsonObject)?.string("reason") == "content_filter" -> "content_filter"
+            status == "incomplete" -> "length"
+            tools.isNotEmpty() -> "tool_calls"
+            else -> "stop"
+        }
+        events += ChatStreamEvent.Finished(finishReason, usage)
         events += ChatStreamEvent.Done
         terminal = true
         completedTools.clear()

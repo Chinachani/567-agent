@@ -9,6 +9,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.agent567.android.app.ThemeMode
 import org.agent567.android.domain.session.*
@@ -55,6 +56,11 @@ class WorkbenchFileOpeningTest {
         } } }
         rule.onNodeWithText(Str.workbenchAttachments).performClick()
         rule.onNodeWithText("sample.csv · ${bytes.size} bytes").performClick()
+        rule.onNode(isDialog()).assertIsDisplayed()
+        rule.onNodeWithText(Str.workbenchTitle).assertDoesNotExist()
+        rule.onNodeWithText("sample.csv").assertIsDisplayed()
+        rule.onNodeWithText("${bytes.size} B").assertIsDisplayed()
+        rule.onNodeWithText(Str.workbenchTextPreview).assertIsDisplayed()
         rule.onNodeWithText("编号,名称\n00042,中文").assertIsDisplayed()
         rule.onNodeWithText(Str.workbenchOpenOriginal).performClick()
         rule.waitUntil { intents.isNotEmpty() }
@@ -65,6 +71,9 @@ class WorkbenchFileOpeningTest {
         assertTrue(intent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0)
         assertEquals(0, intent.flags and Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
         assertContentEquals(bytes, context.contentResolver.openInputStream(requireNotNull(intent.data))!!.use { it.readBytes() })
+        Espresso.pressBack()
+        rule.onNodeWithText(Str.workbenchAttachments).assertIsSelected()
+        rule.onNodeWithText("sample.csv · ${bytes.size} bytes").assertIsDisplayed()
     }
 
     @Test fun remoteBinaryFileIsFetchedOnlyOnOpenAndMissingViewerShowsAnActionableError() {
@@ -82,12 +91,21 @@ class WorkbenchFileOpeningTest {
         } } }
         rule.onNodeWithText(Str.workbenchAttachments).performClick()
         rule.onNodeWithText("report.pdf").performClick()
+        rule.onNode(isDialog()).assertIsDisplayed()
+        rule.onNodeWithText(Str.workbenchTitle).assertDoesNotExist()
+        rule.onNodeWithText("16 B").assertIsDisplayed()
         rule.onNodeWithText(Str.workbenchBinaryPreview).assertIsDisplayed()
         assertEquals(0, reads)
         rule.onNodeWithText(Str.workbenchOpenOriginal).performClick()
         rule.waitUntil { rule.onAllNodesWithText(Str.workbenchNoViewer).fetchSemanticsNodes().isNotEmpty() }
-        rule.onNodeWithText(Str.workbenchNoViewer).assertExists()
+        rule.onNodeWithText(Str.workbenchNoViewer).assertIsDisplayed()
         assertEquals(1, reads)
         rule.onNodeWithText(Str.workbenchOpenOriginal).assertIsEnabled()
+        rule.onNodeWithText(Str.workbenchSaveOriginal).assertIsEnabled()
+        rule.onNodeWithText(Str.close).performClick()
+        rule.onNodeWithText(Str.workbenchAttachments).assertIsSelected()
+        rule.onNodeWithText(Str.workbenchNoViewer).assertDoesNotExist()
+        rule.onNodeWithText("report.pdf").assertIsDisplayed()
+        assertEquals(1, reads)
     }
 }

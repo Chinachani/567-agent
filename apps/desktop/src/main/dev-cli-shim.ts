@@ -21,7 +21,7 @@ interface DevCliShimOptions {
 	mainEntryPath: string;
 }
 
-interface DevVettaCliShimOptions {
+interface DevAgent567CliShimOptions {
 	appRoot: string;
 	cliAppRoot: string;
 }
@@ -233,7 +233,7 @@ export async function ensureDevCliShim(options: DevCliShimOptions): Promise<stri
 	return binaryPath;
 }
 
-export async function ensureDevAgent567CliShim(options: DevVettaCliShimOptions): Promise<string> {
+export async function ensureDevAgent567CliShim(options: DevAgent567CliShimOptions): Promise<string> {
 	const shimDir = join(options.appRoot, DEV_CLI_DIR, getCurrentPlatformArchId());
 	const sourceDir = join(options.cliAppRoot, "src");
 	const binaryPath = join(shimDir, getAgent567CliBinaryName());

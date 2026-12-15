@@ -15,7 +15,7 @@ import { assertPluginPermissionContract } from "./permission-contract.js";
 import { createPluginStyleScopePlugin } from "./style-scope.js";
 import { createPluginLoggerBindingPlugin } from "./plugin-logger.js";
 
-const SHARED_REACT_COMMONJS_BRIDGE_ID = "virtual:vetta-plugin-shared-react-commonjs";
+const SHARED_REACT_COMMONJS_BRIDGE_ID = "virtual:agent567-plugin-shared-react-commonjs";
 const RESOLVED_SHARED_REACT_COMMONJS_BRIDGE_ID = `\0${SHARED_REACT_COMMONJS_BRIDGE_ID}`;
 const STATIC_REACT_REQUIRE_PATTERN = /\brequire\s*\(\s*(["'])react\1\s*\)/gu;
 
@@ -99,7 +99,7 @@ export function createVettaPluginFederationConfig(options: VettaPluginFederation
 
 function createBuildDefaultsPlugin(entry: string, options: Pick<VettaPluginFederationOptions, "hostUi">): Plugin {
 	return {
-		name: "vetta-plugin-build-defaults",
+		name: "agent567-plugin-build-defaults",
 		apply: "build",
 		config() {
 			return {
@@ -111,7 +111,7 @@ function createBuildDefaultsPlugin(entry: string, options: Pick<VettaPluginFeder
 					assetsInlineLimit: 32 * 1024,
 					rollupOptions: {
 						input: entry,
-						// Host-provided singletons (see desktop-app plugin-shared-modules + vetta-host protocol).
+						// Host-provided singletons (see desktop-app plugin-shared-modules + agent567-host protocol).
 						external: [
 							"@vetta-org/plugin-sdk",
 							"@567agent/plugin-sdk",
@@ -134,14 +134,14 @@ function createBuildDefaultsPlugin(entry: string, options: Pick<VettaPluginFeder
 									: "assets/[name]-[hash][extname]";
 							},
 							paths: {
-								"@vetta-org/plugin-sdk": "vetta-host://plugin-sdk",
-								"@567agent/plugin-sdk": "vetta-host://plugin-sdk",
-								"@vetta-org/ui": "vetta-host://ui",
-								"@567agent/ui": "vetta-host://ui",
-								"@vetta/ui": "vetta-host://ui",
-								"@vetta-org/theme-ui/plugin-ui": "vetta-host://theme-ui-plugin",
-								"@567agent/theme-ui/plugin-ui": "vetta-host://theme-ui-plugin",
-								"@vetta/theme-ui/plugin-ui": "vetta-host://theme-ui-plugin",
+								"@vetta-org/plugin-sdk": "agent567-host://plugin-sdk",
+								"@567agent/plugin-sdk": "agent567-host://plugin-sdk",
+								"@vetta-org/ui": "agent567-host://ui",
+								"@567agent/ui": "agent567-host://ui",
+								"@vetta/ui": "agent567-host://ui",
+								"@vetta-org/theme-ui/plugin-ui": "agent567-host://theme-ui-plugin",
+								"@567agent/theme-ui/plugin-ui": "agent567-host://theme-ui-plugin",
+								"@vetta/theme-ui/plugin-ui": "agent567-host://theme-ui-plugin",
 							},
 						},
 					},
@@ -156,7 +156,7 @@ function createBuildDefaultsPlugin(entry: string, options: Pick<VettaPluginFeder
 // bindings stable when dependencies such as use-sync-external-store are bundled.
 function createSharedReactCommonJsBridgePlugin(): Plugin {
 	return {
-		name: "vetta-plugin-shared-react-commonjs-bridge",
+		name: "agent567-plugin-shared-react-commonjs-bridge",
 		apply: "build",
 		enforce: "pre",
 		transform(code) {
@@ -187,7 +187,7 @@ function createPackagePlugin(options: VettaPluginPackageOptions): Plugin {
 	let buildFailed = false;
 
 	return {
-		name: "vetta-plugin-package",
+		name: "agent567-plugin-package",
 		apply: "build",
 		buildStart() {
 			buildFailed = false;
@@ -208,7 +208,7 @@ function createPackagePlugin(options: VettaPluginPackageOptions): Plugin {
 				rootDir,
 				distDir,
 			});
-			console.log(`[vetta-plugin-vite] Wrote ${result.outputPath} with ${result.files.length} runtime files`);
+			console.log(`[567 Agent plugin build] Wrote ${result.outputPath} with ${result.files.length} runtime files`);
 		},
 	};
 }
@@ -216,7 +216,7 @@ function createPackagePlugin(options: VettaPluginPackageOptions): Plugin {
 function createPermissionContractPlugin(): Plugin {
 	let rootDir = "";
 	return {
-		name: "vetta-plugin-permission-contract",
+		name: "agent567-plugin-permission-contract",
 		apply: "build",
 		configResolved(config) {
 			rootDir = config.root;

@@ -35,6 +35,7 @@ export const captureTargetSchema = z
 		y: z.number().finite(),
 		width: z.number().positive().finite(),
 		height: z.number().positive().finite(),
+		soleMonitor: z.boolean().optional(),
 	})
 	.nullable();
 

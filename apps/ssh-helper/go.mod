@@ -1,4 +1,4 @@
-module vetta-ssh-helper
+module 567-agent-ssh-helper
 
 go 1.25.3
 

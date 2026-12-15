@@ -3,6 +3,7 @@
  * 快捷面板不在此模块。
  */
 
+import { readPreference, removePreference } from "@shared/lib/local-preferences";
 import {
 	getEffectiveShortcut as getEffectiveFromShared,
 	isShortcutActionId,
@@ -19,7 +20,7 @@ export type { ShortcutActionDef } from "@/shared/shortcuts";
 /** @deprecated 使用 ShortcutBindings；保留别名避免旧 import 断裂。 */
 export type ShortcutMap = ShortcutBindings;
 
-const LEGACY_STORAGE_KEY = "vetta-shortcuts";
+const LEGACY_STORAGE_KEY = "agent567-shortcuts";
 
 function bindingsAsRecord(bindings: ShortcutBindings): Record<string, string> {
 	const out: Record<string, string> = {};
@@ -29,21 +30,14 @@ function bindingsAsRecord(bindings: ShortcutBindings): Record<string, string> {
 	return out;
 }
 
-function readLegacyLocalStorage(): ShortcutBindings {
+function readLegacyLocalStorage(): ShortcutBindings | undefined {
 	try {
-		const raw = localStorage.getItem(LEGACY_STORAGE_KEY);
+		const raw = readPreference(LEGACY_STORAGE_KEY);
+		if (raw === undefined) return undefined;
 		if (!raw) return {};
 		return normalizeShortcutBindings(JSON.parse(raw) as unknown);
 	} catch {
 		return {};
-	}
-}
-
-function clearLegacyLocalStorage(): void {
-	try {
-		localStorage.removeItem(LEGACY_STORAGE_KEY);
-	} catch {
-		// ignore
 	}
 }
 
@@ -52,16 +46,16 @@ export async function loadShortcutBindings(): Promise<ShortcutBindings> {
 	const config = await window.agent567.config.get();
 	const fromConfig = normalizeShortcutBindings(config.shortcuts?.bindings ?? {});
 	if (Object.keys(fromConfig).length > 0) {
-		clearLegacyLocalStorage();
+		removePreference(LEGACY_STORAGE_KEY);
 		return fromConfig;
 	}
 	const legacy = readLegacyLocalStorage();
+	if (!legacy) return {};
 	if (Object.keys(legacy).length > 0) {
-		await window.agent567.config.set({ shortcuts: { bindings: bindingsAsRecord(legacy) } });
-		clearLegacyLocalStorage();
+		await saveShortcutBindings(legacy);
 		return legacy;
 	}
-	clearLegacyLocalStorage();
+	removePreference(LEGACY_STORAGE_KEY);
 	return {};
 }
 
@@ -69,6 +63,7 @@ export async function loadShortcutBindings(): Promise<ShortcutBindings> {
 export async function saveShortcutBindings(bindings: ShortcutBindings): Promise<void> {
 	const normalized = normalizeShortcutBindings(bindings);
 	await window.agent567.config.set({ shortcuts: { bindings: bindingsAsRecord(normalized) } });
+	removePreference(LEGACY_STORAGE_KEY);
 }
 
 export function getEffectiveShortcut(actionId: string, customMap: ShortcutBindings): string {

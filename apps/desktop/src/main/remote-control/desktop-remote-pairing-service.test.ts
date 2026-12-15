@@ -115,7 +115,9 @@ describe("DesktopRemotePairingService.restore", () => {
 	});
 
 	it("connects to both cloud and certificate-pinned LAN relay routes", async () => {
+		const canInteract = vi.fn(() => false);
 		mocks.localRelay = {
+			canInteract,
 			getLanIp: () => "192.168.1.20",
 			getLanUrl: () => "https://192.168.1.20:18789",
 			getLoopbackUrl: () => "https://localhost:18789",
@@ -156,6 +158,15 @@ describe("DesktopRemotePairingService.restore", () => {
 		expect(hostOptions.signalingTargets).toHaveLength(2);
 		expect(hostOptions.signalingTargets[0]).toContain("wss://relay.example/v1/desktop/");
 		expect(hostOptions.signalingTargets[1]).toContain("fingerprint=");
+		const [cloud, lan] = accessOptions.controlTargets;
+		expect(cloud.canInteract("pc", "phone")).toBe(true);
+		expect(lan.canInteract("pc", "phone")).toBe(false);
+		expect(canInteract).toHaveBeenCalledWith(accessOptions.pairingId, "pc", "phone");
+		canInteract.mockReturnValue(true);
+		expect(lan.canInteract("pc", "phone")).toBe(true);
+		await service.revoke();
+		expect(cloud.canInteract("pc", "phone")).toBe(false);
+		expect(lan.canInteract("pc", "phone")).toBe(false);
 	});
 
 	it("persists a newly created pairing so a new service can restore it", async () => {
@@ -174,7 +185,7 @@ describe("DesktopRemotePairingService.restore", () => {
 			privateKey: "local-key",
 			fingerprint: "a".repeat(64),
 		});
-		mocks.startDesktopRemoteDesktopHost.mockResolvedValue({ inputSupported: false });
+		mocks.startDesktopRemoteDesktopHost.mockResolvedValue({ inputSupported: false, setAutoShareScreen: vi.fn() });
 		const storedCredentials = new Map<string, string>();
 		const vault = {
 			isAvailable: () => true,
@@ -207,9 +218,16 @@ describe("DesktopRemotePairingService.restore", () => {
 		expect(storedCredentials.get("desktop-secret")).toBe(desktopSecret);
 		expect(storedCredentials.get("mobile-resume-secret")).toBe("phone-resume-secret");
 		expect(stop).toHaveBeenCalledTimes(stops);
-		await expect(creator.create("https://another-relay.example")).rejects.toMatchObject({
-			code: "relay_change_requires_revoke",
-		});
+		for (const [address, errorCode] of [
+			["https://another-relay.example", "relay_change_requires_revoke"],
+			["http://invalid.example", "invalid_relay_url"],
+		]) {
+			const result = await creator.create(address).catch((error) => creator.reportOperationError(error));
+			expect(result).toMatchObject({ status: "error", errorCode });
+			expect(creator.getState()).toEqual(refreshed);
+		}
+		expect(creator.reportOperationError(new Error("cancelled"), "preference").status).toBe("error");
+		expect(creator.getState()).toEqual(refreshed);
 
 		expect(await mocks.readDesktopConfig()).toMatchObject({
 			remoteControl: {
@@ -219,12 +237,31 @@ describe("DesktopRemotePairingService.restore", () => {
 			},
 		});
 
-		mocks.startDesktopRemoteDesktopHost.mockResolvedValue({ inputSupported: false });
+		mocks.startDesktopRemoteDesktopHost.mockResolvedValue({ inputSupported: false, setAutoShareScreen: vi.fn() });
+		await creator.setAutoShareScreen(true);
+		const saved = mocks.startDesktopRemoteDesktopHost.mock.lastCall?.[0].waylandScreenTokens;
+		await saved.replace("selection-a");
+		expect(vault.put).toHaveBeenCalledWith(
+			expect.objectContaining({ ownerId: created.pairingId, name: "wayland-screen-restore" }),
+			"selection-a",
+			expect.anything(),
+		);
 		const restored = new DesktopRemotePairingService(options, vault);
 		await restored.restore();
 		expect(restored.getState()).toMatchObject({ status: "ready", pairingId: created.pairingId });
 		expect(start.mock.lastCall?.[1]).toMatchObject({ resumeSecret: "phone-resume-secret" });
 		const restoredInvite = await restored.create();
 		expect(restoredInvite.inviteUri).toBe(refreshed.inviteUri);
+		const selection = mocks.startDesktopRemoteDesktopHost.mock.lastCall?.[0].waylandScreenTokens;
+		expect(await selection.read()).toBe("selection-a");
+		await selection.replace("selection-b");
+		expect(await selection.read()).toBe("selection-b");
+		await restored.setAutoShareScreen(false);
+		await selection.replace("late-selection");
+		expect(await selection.read()).toBeNull();
+		await restored.setAutoShareScreen(true);
+		await selection.replace("selection-c");
+		await restored.revoke();
+		expect(await selection.read()).toBeNull();
 	});
 });

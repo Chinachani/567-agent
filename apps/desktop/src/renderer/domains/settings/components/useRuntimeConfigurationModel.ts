@@ -1,3 +1,7 @@
+import {
+	CODING_AGENT_MODEL_CALL_LIMIT_CONFIGURATION_ID,
+	CODING_AGENT_TOOL_ROUND_LIMIT_CONFIGURATION,
+} from "@567agent/coding-agent/settings";
 import type {
 	RuntimeConfigurationJsonObject,
 	RuntimeConfigurationJsonValue,
@@ -94,7 +98,11 @@ export function useRuntimeConfigurationModel(): RuntimeConfigurationModel {
 	const sections = useMemo(
 		() =>
 			(catalog?.entries ?? [])
-				.filter((entry) => entry.configurationId !== CODING_AGENT_MODEL_CALL_LIMIT_CONFIGURATION_ID)
+				.filter(
+					({ configurationId }) =>
+						configurationId !== CODING_AGENT_MODEL_CALL_LIMIT_CONFIGURATION_ID &&
+						configurationId !== CODING_AGENT_TOOL_ROUND_LIMIT_CONFIGURATION.id,
+				)
 				.map((entry): RuntimeConfigurationSectionModel => {
 					const presentation = asRecord(entry.descriptor.presentation);
 					const controls = asRecord(presentation?.controls);
@@ -267,5 +275,3 @@ function stringArray(value: unknown): readonly string[] | undefined {
 function isFieldType(value: string): value is RuntimeFieldSchema["type"] {
 	return ["boolean", "number", "integer", "string", "enum"].includes(value);
 }
-
-import { CODING_AGENT_MODEL_CALL_LIMIT_CONFIGURATION_ID } from "@567agent/coding-agent/settings";

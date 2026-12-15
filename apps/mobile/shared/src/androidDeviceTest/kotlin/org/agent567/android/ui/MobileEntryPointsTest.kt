@@ -8,7 +8,6 @@ import org.agent567.android.app.ThemeMode
 import org.agent567.android.core.model.User
 import org.agent567.android.domain.device.DesktopDevice
 import org.agent567.android.domain.device.DeviceStatus
-import org.agent567.android.ui.home.HomeScreen
 import org.agent567.android.ui.me.MeScreen
 import org.agent567.android.ui.i18n.Str
 import org.agent567.android.ui.theme.Agent567Theme
@@ -20,31 +19,32 @@ import kotlin.test.*
 class MobileEntryPointsTest {
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
 
-    @Test fun homeKeepsPhoneAndComputerDestinationsDistinct() {
+    @Test fun devicesKeepNavigationAndComputerDetailsDistinct() {
         val events = mutableListOf<String>()
         rule.setContent { Agent567Theme(ThemeMode.Light) {
-            HomeScreen(DesktopDevice("pc", "Test computer", "Linux", "127.0.0.1", status = DeviceStatus.Online), emptyList(),
-                onOpenDevice = { events += it }, onOpenDevices = { events += "devices" },
-                onOpenSessions = { events += "sessions" }, onOpenDesktopSessions = { events += "computer" },
-                onOpenSession = {}, onNewConversation = { events += "new" }, onUseCloudAi = { events += "phone" })
+            org.agent567.android.ui.connect.DiscoverConnectScreen(
+                listOf(DesktopDevice("pc", "Test computer", "Linux", "127.0.0.1", status = DeviceStatus.Online)),
+                0, {}, { events += it }, {}, {}, onOpenDrawer = { events += "drawer" })
         } }
         rule.onNodeWithText("Test computer").performClick()
-        rule.onNodeWithText(Str.openDesktopSessions).performClick()
-        rule.onNodeWithText(Str.phoneDirectTitle).performScrollTo().performClick()
-        rule.onNodeWithText(Str.newConversation).performScrollTo().performClick()
-        rule.runOnIdle { assertEquals(listOf("pc", "computer", "phone", "new"), events) }
+        rule.onNodeWithContentDescription("打开导航").performClick()
+        rule.runOnIdle { assertEquals(listOf("pc", "drawer"), events) }
     }
 
     @Test fun profileKeepsQuotaAndModelServiceSeparateAndShowsAnUpdateBadge() {
         var route = false
         var about = false
+        var groups = false
         rule.setContent { Agent567Theme(ThemeMode.Dark) {
             MeScreen(User(id = 1, username = "test", nickname = "Test", quota = 500000), null, ThemeMode.Dark,
                 onlineDeviceCount = 0, serverUrl = "https://api.567.wiki", hasUpdate = true,
+                onOpenModelGroups = { groups = true },
                 onOpenServiceRoute = { route = true }, onOpenAbout = { about = true })
         } }
         rule.onNodeWithText(Str.accountBalanceSection).assertIsDisplayed()
         rule.onNodeWithText(Str.phoneModelServiceSection).performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText(Str.groupWizardTitle).performScrollTo().performClick()
+        rule.runOnIdle { assertTrue(groups) }
         rule.onNodeWithText(Str.serviceRouteTitle).performScrollTo().performClick()
         rule.onNodeWithText(Str.updateNewVersion).performScrollTo().performClick()
         rule.runOnIdle { assertTrue(route); assertTrue(about) }

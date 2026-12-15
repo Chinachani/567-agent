@@ -38,6 +38,8 @@ import { parseHelpCliCommand, runHelpCliCommand } from "./cli/help-command.js";
 import { parseOcrCliCommand, runOcrCliCommand } from "./cli/ocr-command.js";
 import { parsePackagedAgentCliCommand } from "./cli/packaged-agent-cli-command.js";
 import { parsePdfCliCommand, runPdfCliCommand } from "./cli/pdf-command.js";
+import { readConfigSync } from "./config/desktop-config-store.js";
+import { migrateWebviewPartitions } from "./config/webview-partitions.js";
 import { ensureAgent567CommandShim, ensureDevAgent567CliShim, ensureDevCliShim } from "./dev-cli-shim.js";
 import {
 	getDiagnosticsLogPath,
@@ -45,7 +47,6 @@ import {
 	installMainDiagnostics,
 	registerLocalNetworkAccess,
 } from "./diagnostics.js";
-import { FILE_PROTOCOL_PRIVILEGE, registerFileProtocolHandler } from "./file-protocol.js";
 import { fixPath } from "./fix-path.js";
 import { initAppLanguage, mainT } from "./i18n/index.js";
 import { getImHost } from "./im-host/index.js";
@@ -62,11 +63,10 @@ import {
 import { syncQuickPanelTrigger } from "./ipc/quickpanel.js";
 import { registerKnowledgeIpc } from "./knowledge/ipc.js";
 import { reloadKnowledgePoller, shutdownKnowledgePoller } from "./knowledge/poller.js";
-import { shouldUseLinuxSoftwareRendering } from "./linux-gpu-recovery.js";
+import { shouldDisableLinuxGpu } from "./linux-gpu-recovery.js";
 import { getLocalRpcServerEndpointFilePath } from "./local-rpc/endpoint-file.js";
 import { type DesktopLocalRpcServerHandle, startDesktopLocalRpcServer } from "./local-rpc/server.js";
 import { getAppLogger } from "./logger.js";
-import { MEDIA_PROTOCOL_PRIVILEGE, registerMediaProtocolHandler } from "./media-protocol.js";
 import { openExternalUrl } from "./open-external.js";
 import { stopAllPluginSpawns } from "./plugins/command-spawner.js";
 import { PluginActionService } from "./plugins/plugin-action-service.js";
@@ -75,7 +75,6 @@ import { startConfiguredPluginDevWatches } from "./plugins/plugin-dev-bootstrap.
 import { stopAllPluginDevWatches } from "./plugins/plugin-dev-watch.js";
 import { migrateLegacyPluginSettings } from "./plugins/plugin-legacy-settings-migration.js";
 import { createDesktopPluginPackageOpenService } from "./plugins/plugin-package-open.js";
-import { PLUGIN_PROTOCOL_PRIVILEGES, registerPluginProtocols } from "./plugins/plugin-protocol.js";
 import { stopAllUiohookConsumers } from "./quickpanel-trigger.js";
 import { createQuickPanelWindow } from "./quickpanel-window.js";
 import { isQuitCleanupStarted, runQuitCleanup, setQuitCleanup } from "./quit-cleanup.js";
@@ -86,6 +85,7 @@ import {
 } from "./remote-control/desktop-remote-desktop-service.js";
 import { DesktopRemotePairingService } from "./remote-control/desktop-remote-pairing-service.js";
 import { startRendererAfterSessionPreparation } from "./renderer-startup.js";
+import { RESOURCE_PROTOCOL_PRIVILEGES, registerResourceProtocols } from "./resource-protocols.js";
 import { beginSharedRuntimeShutdown, disposeSharedRuntime, getSharedRuntime } from "./runtime.js";
 import { getRuntimeManager } from "./runtimes/manager.js";
 import { initializeSandboxCapability } from "./sandbox/capability.js";
@@ -93,7 +93,6 @@ import { createDesktopSchedulerDependencies } from "./scheduler/desktop-schedule
 import { initScheduler, shutdownScheduler } from "./scheduler/scheduler.js";
 import { initializeDesktopSchedulerService } from "./scheduler/scheduler-service.js";
 import { initializeMainTelemetry, shutdownMainTelemetry } from "./telemetry/index.js";
-import { registerThemeProtocol, THEME_PROTOCOL_PRIVILEGE } from "./themes/theme-protocol.js";
 import {
 	createTray,
 	getHideToTrayOnClose,
@@ -123,13 +122,7 @@ app.setAppUserModelId("com.api567.agent");
 
 // registerSchemesAsPrivileged 整个进程只能调用一次且须在 ready 前：
 // 所有自定义 scheme（插件、主题、应用资源、媒体流）的特权声明在此合并注册。
-protocol.registerSchemesAsPrivileged([
-	...PLUGIN_PROTOCOL_PRIVILEGES,
-	THEME_PROTOCOL_PRIVILEGE,
-	MEDIA_PROTOCOL_PRIVILEGE,
-	FILE_PROTOCOL_PRIVILEGE,
-	APP_ASSET_PROTOCOL_PRIVILEGE,
-]);
+protocol.registerSchemesAsPrivileged([...RESOURCE_PROTOCOL_PRIVILEGES, APP_ASSET_PROTOCOL_PRIVILEGE]);
 const isMac = process.platform === "darwin";
 const appRoot = app.isPackaged ? app.getAppPath() : process.cwd();
 const devMainEntryPath = join(appRoot, "dist/main/index.js");
@@ -289,10 +282,14 @@ if (!isCliMode && process.platform === "win32") {
 	app.setPath("logs", windowsDataLayout.logs);
 }
 
-if (!isCliMode && process.platform === "linux" && shouldUseLinuxSoftwareRendering(app.getPath("userData"))) {
+if (!isCliMode && process.platform === "linux" && shouldDisableLinuxGpu(app.getPath("userData"))) {
 	app.commandLine.appendSwitch("disable-gpu");
 	app.commandLine.appendSwitch("disable-gpu-shader-disk-cache");
-	mainLog.warn("repeated Linux GPU crashes detected; using software rendering for this launch");
+	mainLog.warn(
+		process.env.AGENT567_ENABLE_GPU === "1"
+			? "repeated Linux GPU crashes detected; using software rendering for this launch"
+			: "Linux GPU acceleration is disabled for this launch; set AGENT567_ENABLE_GPU=1 to opt in",
+	);
 }
 
 let ipcTeardown: IpcTeardown | undefined;
@@ -450,6 +447,7 @@ if (!gotSingleLock) {
 			return;
 		}
 
+		await migrateWebviewPartitions(app.getPath("sessionData"), (message) => mainLog.warn(message));
 		mainLog.info("diagnostics log", getDiagnosticsLogPath());
 		mainLog.info("ready", {
 			isPackaged: app.isPackaged,
@@ -486,14 +484,8 @@ if (!gotSingleLock) {
 		// 走 Chromium 网络栈替代 Node undici，绕过 macOS 15 LNP 对裸 socket 的拦截。
 		// 必须在 ready 之后调用（net.fetch 依赖 session）。
 		installChromiumFetchForMain();
-		registerPluginProtocols();
-		registerThemeProtocol();
+		registerResourceProtocols();
 		registerAppAssetProtocol();
-
-		// 媒体流协议 handler（scheme 已在 ready 前声明特权）
-		registerMediaProtocolHandler();
-		// 静态文件协议 handler（ADR-0027）
-		registerFileProtocolHandler();
 
 		// 开发模式每次启动先清空 HTTP 缓存。插件资源的 remoteEntry.js 文件名固定，
 		// Chromium 可能跨重启复用旧 chunk；但 clearCache() 会中断已经开始的网络请求，
@@ -708,7 +700,7 @@ if (!gotSingleLock) {
 		applyAppIcon();
 
 		// 默认「对话」项目目录：保证一直存在。
-		// 顺带把 in-tree session 目录（<cwd>/.vetta/sessions）也建好，
+		// 顺带把 in-tree session 目录（<cwd>/.567agent/sessions）也建好，
 		// 让默认项目走与批量项目一致的会话布局，避免设备相关的编码路径。
 		try {
 			await mkdir(join(getAgent567HomePath(), "conversation", ".567agent", "sessions"), { recursive: true });
@@ -783,7 +775,12 @@ if (!gotSingleLock) {
 		// 本身不作为 appLifecycle ready 的门闩。
 		const batchTaskReadyPromise = batchTaskService.initialize();
 		const schedulerService = initializeDesktopSchedulerService(createDesktopSchedulerDependencies(getSharedRuntime));
-		const actionSystem = createAppActionSystem(actionApprovalBroker);
+		const actionSystem = createAppActionSystem(actionApprovalBroker, {
+			shouldAutoApprove: (actionId, context) =>
+				context.source === "local-server" &&
+				actionId === "cross-agent.message.send" &&
+				readConfigSync().agentBridgeSendEnabled === true,
+		});
 		const pluginActionService = new PluginActionService(mainWindow.webContents, actionSystem.catalog);
 		const remotePairingService = new DesktopRemotePairingService({
 			appRoot,
@@ -810,6 +807,7 @@ if (!gotSingleLock) {
 			ipcTeardown = registerAllIpc(window.webContents, {
 				actionApprovalBroker,
 				pluginActionService,
+				actionSystem,
 				remotePairingService,
 			});
 			teardownBatchTasksIpc = registerBatchTasksIpc(window.webContents, batchTaskService, batchTaskReadyPromise);

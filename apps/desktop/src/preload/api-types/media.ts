@@ -28,6 +28,21 @@ export interface DesktopMediaApi {
 	};
 	/** 列出当前已注册的媒体 Provider，供 Agent 设置页展示能力与选择。 */
 	listProviders(): Promise<MediaProviderDescriptor[]>;
+	/** 由用户明确触发的直接绘图，绕过主对话模型并返回可写入会话的图片数据。 */
+	generateDirect(input: {
+		prompt: string;
+		cwd: string;
+		sessionId: string;
+		size?: string;
+		sourceImagePath?: string;
+	}): Promise<{
+		ok: boolean;
+		image?: { data: string; mimeType: string; id?: string; url?: string };
+		prompt?: string;
+		providerId?: string;
+		modelId?: string;
+		error?: string;
+	}>;
 	/** 解析本地音频文件的内嵌元数据（主进程 music-metadata），解析失败返回空对象 */
 	getAudioMetadata(filePath: string): Promise<AudioMetadata>;
 }

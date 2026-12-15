@@ -1,8 +1,12 @@
 package org.agent567.android.ui.connect
 
-import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -12,7 +16,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.animation.AnimatedVisibility
@@ -22,38 +31,49 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Computer
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import org.agent567.android.domain.device.DesktopDevice
 import org.agent567.android.domain.device.DeviceStatus
 import org.agent567.android.domain.remote.remoteDesktopViewerTarget
-import androidx.compose.foundation.layout.aspectRatio
 import org.agent567.android.ui.components.MobileIconTile
 import org.agent567.android.ui.components.Agent567Card
+import org.agent567.android.ui.components.Agent567ConfirmDialog
+import org.agent567.android.ui.components.Agent567ErrorBanner
 import org.agent567.android.ui.components.SecondaryOutlineButton
 import org.agent567.android.ui.components.FilterChipRow
 import org.agent567.android.ui.components.EmptyState
 import org.agent567.android.ui.components.ListRow
-import org.agent567.android.ui.components.PrimaryBlackButton
+import org.agent567.android.ui.components.PageActionButton
+import org.agent567.android.ui.components.PrimaryActionButton
 import org.agent567.android.ui.components.SectionHeader
 import org.agent567.android.ui.components.StatusChip
 import org.agent567.android.ui.components.StatusDot
@@ -63,6 +83,9 @@ import org.agent567.android.ui.theme.agent567Extra
 import org.agent567.android.ui.remote.RemotePreviewPhase
 import org.agent567.android.ui.remote.RemoteDesktopSurface
 import org.agent567.android.ui.remote.PairingScannerButton
+import org.agent567.android.ui.remote.rememberOpenPairingScanner
+
+private const val AddDeviceLabel = "添加设备"
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -76,15 +99,39 @@ fun DiscoverConnectScreen(
     remoteConnecting: Boolean = false,
     error: org.agent567.android.domain.error.UiError? = null,
     onClearError: () -> Unit = {},
+    onBack: (() -> Unit)? = null,
+    onOpenDrawer: (() -> Unit)? = null,
+    onContinueDesktopSession: ((String, String) -> Unit)? = null,
+    identityWarnings: Set<String> = emptySet(),
+    errorDeviceId: String? = null,
 ) {
+    var addingDevice by rememberSaveable { mutableStateOf(false) }
     var host by remember { mutableStateOf("") }
-    val channels = listOf(Str.channelLan, Str.channelRemote, Str.channelCloud)
+    val listState = rememberLazyListState()
+    val labels = remember(devices) { duplicateDeviceLabels(devices) }
+    val rowErrorId = errorDeviceId?.takeIf { id -> devices.any { it.id == id } }
+    val pageError = error.takeIf { rowErrorId == null }
+    val showConnecting = remoteConnecting && devices.none { it.status == DeviceStatus.Online }
+    LaunchedEffect(pageError, showConnecting) {
+        if (pageError != null || showConnecting) listState.scrollToItem(0)
+    }
 
     Scaffold(
         containerColor = MaterialTheme.agent567Extra.pageBackground,
         topBar = {
             TopAppBar(
+                navigationIcon = {
+                    if (onOpenDrawer != null) IconButton(onClick = onOpenDrawer) { Icon(Icons.Default.Menu, "打开导航") }
+                    else if (onBack != null) IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, Str.back) }
+                },
                 title = { Text(Str.tabDiscover, style = MaterialTheme.typography.titleLarge) },
+                actions = {
+                    PageActionButton(
+                        onClick = { addingDevice = true },
+                        label = AddDeviceLabel,
+                        modifier = Modifier.padding(end = 12.dp),
+                    )
+                },
                 colors =
                     TopAppBarDefaults.topAppBarColors(
                         containerColor = MaterialTheme.agent567Extra.pageBackground,
@@ -92,127 +139,254 @@ fun DiscoverConnectScreen(
             )
         },
     ) { padding ->
-        Column(
-            Modifier
-                .padding(padding)
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp),
-        ) {
-            Text(
-                Str.discoverSubtitle,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.agent567Extra.secondaryText,
-            )
-            if (error != null) {
-                Spacer(Modifier.height(10.dp))
-                org.agent567.android.ui.components.Agent567ErrorBanner(error = error, onDismiss = onClearError)
-            }
-            if (remoteConnecting) {
-                Spacer(Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    androidx.compose.material3.CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp,
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(Str.connectingDesktop, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.agent567Extra.secondaryText)
-                }
-            }
-            Spacer(Modifier.height(14.dp))
-            FilterChipRow(options = channels, selectedIndex = channelIndex, onSelect = onChannelChange)
-            Spacer(Modifier.height(16.dp))
-
-            when (channelIndex) {
-                2 -> {
-                    SectionHeader(title = Str.channelCloud)
-                    Text(
-                        Str.featureCloudDesc,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.agent567Extra.secondaryText,
-                        modifier = Modifier.padding(horizontal = 4.dp),
-                    )
-                    Spacer(Modifier.height(18.dp))
-                    PrimaryBlackButton(text = Str.useCloudAi, onClick = onUseCloud)
-                }
-                else -> {
-                    val remote = channelIndex == 1
-                    SectionHeader(
-                        title =
-                            if (remote) {
-                                if (devices.isEmpty()) Str.remoteDesktopSection else Str.connectedDesktop
-                            } else {
-                                Str.lanDevices
-                            },
-                    )
-                    if (remote) {
-                        PairingScannerButton(
-                            onScanned = onConnectManual,
-                            modifier = Modifier.fillMaxWidth().height(48.dp),
-                            label = Str.scanDesktop,
-                        )
-                        Spacer(Modifier.height(12.dp))
+        Box(Modifier.padding(padding).fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+            LazyColumn(
+                modifier = Modifier.widthIn(max = 640.dp).fillMaxSize(),
+                state = listState,
+                contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 24.dp),
+            ) {
+                if (pageError != null) {
+                    item {
+                        Agent567ErrorBanner(error = pageError, onDismiss = onClearError, modifier = Modifier.padding(bottom = 12.dp))
                     }
-                    if (devices.isEmpty()) {
+                }
+                if (showConnecting) {
+                    item {
+                        Row(
+                            Modifier.padding(start = 12.dp, bottom = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Text(Str.connectingDesktop, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.agent567Extra.secondaryText)
+                        }
+                    }
+                }
+                if (devices.isEmpty()) {
+                    item {
                         EmptyState(
-                            title = if (remote) Str.noRemoteDevices else Str.disconnected,
-                            subtitle = if (remote) Str.noRemoteDevicesHint else Str.noDevicesHint,
+                            title = "还没有设备",
+                            subtitle = Str.noRemoteDevicesHint,
                             icon = Icons.Default.Computer,
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
-                    if (devices.isNotEmpty()) Agent567Card(contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
-                        devices.forEachIndexed { index, device ->
-                            ListRow(
-                                title = device.name,
-                                subtitle =
-                                    "${if (remote) Str.remoteDesktop else Str.lanDesktop} · " +
-                                        if (device.status == DeviceStatus.Online) Str.online else Str.offline,
-                                leading = { MobileIconTile(Icons.Default.Computer) },
-                                trailing = {
-                                    StatusDot(online = device.status == DeviceStatus.Online)
-                                    Spacer(Modifier.width(12.dp))
-                                    Icon(Icons.Default.ChevronRight, contentDescription = null, tint = MaterialTheme.agent567Extra.secondaryText)
-                                },
-                                onClick = { onOpenDevice(device.id) },
-                                showDivider = index < devices.lastIndex,
-                            )
-                        }
+                } else {
+                    item {
+                        val online = devices.count { it.status == DeviceStatus.Online }
+                        Text(
+                            "共 ${devices.size} 台 · $online 台在线",
+                            modifier = Modifier.padding(start = 16.dp, bottom = 8.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.agent567Extra.secondaryText,
+                        )
                     }
-                    Spacer(Modifier.height(22.dp))
-                    if (!remote) {
-                        SectionHeader(title = Str.manualConnect)
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Agent567TextField(
-                                value = host,
-                                onValueChange = { host = it },
-                                modifier = Modifier.weight(1f),
-                                singleLine = true,
-                                placeholder = { Text(Str.lanAddressHint) },
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            PairingScannerButton(onScanned = { value ->
-                                if (value.startsWith("vetta://pair") || value.startsWith("agent567://pair")) {
-                                    onConnectManual(value)
-                                } else {
-                                    host = value
-                                }
-                            })
-                        }
-                        Spacer(Modifier.height(10.dp))
-                        PrimaryBlackButton(
+                    itemsIndexed(devices, key = { _, device -> device.id }) { index, device ->
+                        DeviceRow(
+                            device = device,
+                            label = labels[device.id],
+                            first = index == 0,
+                            last = index == devices.lastIndex,
+                            onClick = { onOpenDevice(device.id) },
+                            onContinue = onContinueDesktopSession,
+                            warning = if (device.status != DeviceStatus.Offline) null else when (device.id) {
+                                in identityWarnings -> Str.remoteIdentityReview
+                                rowErrorId -> error?.title
+                                else -> null
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+    if (addingDevice) {
+        ModalBottomSheet(
+            onDismissRequest = { addingDevice = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.agent567Extra.pageBackground,
+        ) {
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(AddDeviceLabel, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                    TextButton(onClick = { addingDevice = false }) { Text(Str.close) }
+                }
+                FilterChipRow(
+                    options = listOf(Str.manualConnect, "扫码连接", Str.channelCloud),
+                    selectedIndex = channelIndex,
+                    onSelect = onChannelChange,
+                )
+                val connect: (String) -> Unit = { target ->
+                    addingDevice = false
+                    onConnectManual(target)
+                }
+                when (channelIndex) {
+                    2 -> {
+                        Text(Str.featureCloudDesc, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.agent567Extra.secondaryText)
+                        PrimaryActionButton(text = Str.useCloudAi, onClick = {
+                            addingDevice = false
+                            onUseCloud()
+                        })
+                    }
+                    1 -> {
+                        val openScanner = rememberOpenPairingScanner(connect)
+                        Text(Str.welcomeTaskDesktopDesc, style = MaterialTheme.typography.bodyMedium)
+                        SecondaryOutlineButton(
+                            text = Str.scanDesktop,
+                            onClick = openScanner,
+                            leadingIcon = { Icon(Icons.Default.QrCodeScanner, contentDescription = null) },
+                        )
+                    }
+                    else -> {
+                        Text(Str.manualDesktopHint, style = MaterialTheme.typography.bodyMedium)
+                        Agent567TextField(
+                            value = host,
+                            singleLine = true,
+                            onValueChange = { host = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            placeholder = { Text(Str.lanAddressHint) },
+                            trailingIcon = {
+                                PairingScannerButton(onScanned = { value ->
+                                    if (value.startsWith("vetta://pair") || value.startsWith("agent567://pair")) {
+                                        connect(value)
+                                    } else {
+                                        host = value
+                                    }
+                                })
+                            },
+                        )
+                        PrimaryActionButton(
                             text = Str.connectAction,
-                            onClick = { onConnectManual(host.trim()) },
+                            onClick = { connect(host.trim()) },
                             enabled = host.isNotBlank(),
                         )
                     }
                 }
             }
-            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+internal fun duplicateDeviceLabels(devices: List<DesktopDevice>): Map<String, String> = buildMap {
+    for (group in devices.groupBy { it.name }.values) {
+        if (group.size < 2) continue
+        for ((suffix, matches) in group.groupBy { it.id.takeLast(6) }) {
+            matches.sortedBy { it.id }.forEachIndexed { index, device ->
+                put(device.id, if (matches.size == 1) "ID $suffix" else "ID $suffix · ${index + 1}")
+            }
+        }
+    }
+}
+
+internal fun List<DesktopDevice>.withDistinctDeviceNames(): List<DesktopDevice> {
+    val labels = duplicateDeviceLabels(this)
+    if (labels.isEmpty()) return this
+    return map { device ->
+        val label = labels[device.id]
+        if (label == null) device else device.copy(name = "${device.name} · $label")
+    }
+}
+
+@Composable
+internal fun DesktopTargetPicker(
+    devices: List<DesktopDevice>,
+    selectedDeviceId: String?,
+    enabled: Boolean = true,
+    onSelectDevice: (String) -> Unit,
+) {
+    val labels = remember(devices) { duplicateDeviceLabels(devices) }
+    for (candidate in devices) {
+        val selected = candidate.id == selectedDeviceId
+        val online = candidate.status == DeviceStatus.Online
+        Row(
+            modifier = Modifier.fillMaxWidth().selectable(
+                selected = selected,
+                enabled = online && enabled,
+                role = Role.RadioButton,
+                onClick = { onSelectDevice(candidate.id) },
+            ).heightIn(min = 48.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            DeviceSummary(candidate, labels[candidate.id], Modifier.weight(1f).padding(vertical = 8.dp, horizontal = 4.dp))
+            RadioButton(selected = selected, enabled = online && enabled, onClick = null)
+        }
+    }
+}
+
+@Composable
+private fun DeviceSummary(device: DesktopDevice, label: String?, modifier: Modifier) {
+    val status = when (device.status) {
+        DeviceStatus.Online -> Str.online
+        DeviceStatus.Connecting -> Str.draftHandoffDeviceConnecting
+        DeviceStatus.Offline -> Str.offline
+    }
+    val secondary = MaterialTheme.agent567Extra.secondaryText
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(device.name, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+            if (label != null) {
+                Text(label, modifier = Modifier.align(Alignment.CenterVertically), style = MaterialTheme.typography.bodySmall, color = secondary)
+            }
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                StatusDot(online = device.status == DeviceStatus.Online)
+                Text(status, style = MaterialTheme.typography.bodySmall, color = secondary)
+            }
+            Text(device.osLabel.ifBlank { Str.desktopDevice }, style = MaterialTheme.typography.bodySmall, color = secondary)
+            if (device.temporary) Text(Str.temporaryDesktop, style = MaterialTheme.typography.bodySmall, color = secondary)
+        }
+    }
+}
+
+@Composable
+private fun DeviceRow(
+    device: DesktopDevice,
+    label: String?,
+    first: Boolean,
+    last: Boolean,
+    onClick: () -> Unit,
+    onContinue: ((String, String) -> Unit)?,
+    warning: String?,
+) {
+    val top = if (first) 22.dp else 0.dp
+    val bottom = if (last) 22.dp else 0.dp
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(top, top, bottom, bottom))
+            .background(MaterialTheme.colorScheme.surface),
+    ) {
+        if (!first) {
+            HorizontalDivider(Modifier.padding(start = 68.dp), thickness = Dp.Hairline, color = MaterialTheme.colorScheme.outlineVariant)
+        }
+        Row(
+            Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick)
+                .padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            MobileIconTile(Icons.Default.Computer)
+            Column(Modifier.weight(1f)) {
+                DeviceSummary(device, label, Modifier.fillMaxWidth())
+                if (warning != null) {
+                    Text(warning, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
+            }
+            Icon(Icons.Default.ChevronRight, contentDescription = null, modifier = Modifier.size(20.dp), tint = MaterialTheme.agent567Extra.secondaryText)
+        }
+        val active = device.activeConversation
+        if (onContinue != null && device.status == DeviceStatus.Online && active != null) {
+            TextButton(onClick = { onContinue(device.id, active.id) }, modifier = Modifier.padding(start = 54.dp, end = 12.dp)) {
+                val action = when (active.status) {
+                    "waiting" -> Str.desktopWaiting
+                    "running" -> Str.desktopRunning
+                    "failed", "interrupted" -> Str.desktopFailed
+                    else -> Str.desktopOpenConversation
+                }
+                Text("$action · ${active.title}", maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            }
         }
     }
 }
@@ -226,7 +400,10 @@ fun DeviceDetailScreen(
     onDisconnect: () -> Unit,
     onNewChat: () -> Unit,
     onOpenCapabilities: () -> Unit,
+    onReconnect: (() -> Unit)? = null,
+    identityWarning: Boolean = false,
 ) {
+    var confirmingRemoval by remember(device.id) { mutableStateOf(false) }
     var desktopPreviewRequested by remember(device.id) { mutableStateOf(autoRequestDesktopScreen) }
     var desktopPreviewPhase by remember(device.id) { mutableStateOf(RemotePreviewPhase.Waiting) }
     val resetOverlayPositions = org.agent567.android.ui.remote.rememberResetRemoteOverlayPositions()
@@ -241,6 +418,20 @@ fun DeviceDetailScreen(
             DeviceStatus.Connecting -> Str.connectingDesktop
             DeviceStatus.Offline -> Str.disconnected
         }
+    if (confirmingRemoval) {
+        Agent567ConfirmDialog(
+            title = "移除设备？",
+            message = if (device.temporary) "将结束与「${device.name}」的临时连接。"
+                else "将断开与「${device.name}」的连接，并删除本机上的配对记录。再次连接需要重新配对。",
+            confirmLabel = "确认移除",
+            onConfirm = {
+                confirmingRemoval = false
+                onDisconnect()
+            },
+            onDismiss = { confirmingRemoval = false },
+            destructive = true,
+        )
+    }
     Scaffold(
         containerColor = MaterialTheme.agent567Extra.pageBackground,
         topBar = {
@@ -270,6 +461,17 @@ fun DeviceDetailScreen(
                 Spacer(Modifier.width(12.dp))
                 Text(device.osLabel, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.agent567Extra.secondaryText, modifier = Modifier.weight(1f))
             }
+            if (device.temporary) {
+                Spacer(Modifier.height(8.dp))
+                Text(Str.temporaryDesktopHint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.agent567Extra.secondaryText)
+            } else if (device.status == DeviceStatus.Offline && onReconnect != null) {
+                if (identityWarning) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(Str.remotePairingChangedHint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
+                Spacer(Modifier.height(12.dp))
+                PrimaryActionButton(text = Str.remoteReconnect, onClick = onReconnect)
+            }
             Spacer(Modifier.height(12.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Metric(Str.duration, device.connectedDuration ?: Str.notAvailable)
@@ -283,7 +485,7 @@ fun DeviceDetailScreen(
                         Text(Str.deviceConversationTitle, style = MaterialTheme.typography.titleSmall)
                         Text(Str.deviceConversationHint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.agent567Extra.secondaryText)
                     }
-                    Button(
+                    FilledTonalButton(
                         onClick = onNewChat,
                         enabled = device.status == DeviceStatus.Online,
                         modifier = Modifier.heightIn(min = 48.dp),
@@ -329,6 +531,7 @@ fun DeviceDetailScreen(
                             } else {
                                 RemoteDesktopSurface(
                                     target = it.url,
+                                    deviceId = device.id,
                                     modifier = Modifier.fillMaxWidth(),
                                     onExit = { desktopPreviewRequested = false },
                                     onStateChange = { desktopPreviewPhase = it },
@@ -356,7 +559,9 @@ fun DeviceDetailScreen(
             }
 
             Spacer(Modifier.height(20.dp))
-            TextButton(onClick = onDisconnect, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(Str.disconnect, color = MaterialTheme.colorScheme.error) }
+            TextButton(onClick = { confirmingRemoval = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                Text("移除设备", color = MaterialTheme.colorScheme.error)
+            }
             Spacer(Modifier.height(24.dp))
         }
     }

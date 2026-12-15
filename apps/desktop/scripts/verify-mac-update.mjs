@@ -137,7 +137,7 @@ async function verifySignedZip(zipPath, expectedVersion) {
 	if (process.platform !== "darwin") {
 		throw new Error("[verify-mac-update] signed Mac verification must run on macOS");
 	}
-	const extractDir = await mkdtemp(join(tmpdir(), "vetta-mac-update-"));
+	const extractDir = await mkdtemp(join(tmpdir(), "567-agent-mac-update-"));
 	try {
 		await execFileAsync("ditto", ["-x", "-k", zipPath, extractDir]);
 		const appPath = await findTopLevelApp(extractDir);

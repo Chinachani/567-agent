@@ -2,6 +2,7 @@ import {
 	CODING_AGENT_COMPACTION_CONFIGURATION,
 	CODING_AGENT_COMPACTION_CONFIGURATION_ID,
 	CODING_AGENT_MODEL_CALL_LIMIT_CONFIGURATION_ID,
+	CODING_AGENT_TOOL_ROUND_LIMIT_CONFIGURATION,
 } from "@567agent/coding-agent/settings";
 import { CODING_IMAGE_CONFIGURATION_ID, VETTA_OCR_CONFIGURATION_ID } from "@567agent/runtime-tools";
 import { describe, expect, it, vi } from "vitest";
@@ -38,6 +39,7 @@ describe("DesktopRuntimeConfigurationService", () => {
 			CODING_AGENT_COMPACTION_CONFIGURATION_ID,
 			CODING_IMAGE_CONFIGURATION_ID,
 			CODING_AGENT_MODEL_CALL_LIMIT_CONFIGURATION_ID,
+			CODING_AGENT_TOOL_ROUND_LIMIT_CONFIGURATION.id,
 			VETTA_OCR_CONFIGURATION_ID,
 		]);
 		expect(
@@ -48,6 +50,25 @@ describe("DesktopRuntimeConfigurationService", () => {
 			support: "native",
 		});
 		await harness.service.close();
+	});
+
+	it("applies tool rounds only to interactive conversations and keeps independent model budgets", async () => {
+		const harness = createHarness({ toolRoundLimit: { enabled: true, maxRounds: -1 } });
+		const { service } = harness;
+		const id = CODING_AGENT_TOOL_ROUND_LIMIT_CONFIGURATION.id;
+		expect(service.readTurnLimits("conversation")).toEqual({ maxModelCalls: null, maxToolCalls: null });
+		await service.set(id, { enabled: true, maxRounds: 8 });
+		await service.set(CODING_AGENT_MODEL_CALL_LIMIT_CONFIGURATION_ID, { enabled: true, maxCalls: 42 });
+		for (const maxRounds of [0, -1, 1.5, "2", Number.MAX_SAFE_INTEGER + 1]) {
+			await expect(service.set(id, { maxRounds })).rejects.toThrow();
+		}
+		for (const scope of ["conversation", "project"] as const) {
+			expect(service.readTurnLimits(scope)).toEqual({ maxModelCalls: 42, maxToolCalls: null, maxToolRounds: 8 });
+		}
+		for (const scope of ["subagent", "automation", "batch", "im-claw", "kb-processing", "cli"] as const) {
+			expect(service.readTurnLimits(scope)).toEqual({ maxModelCalls: 42 });
+		}
+		await service.close();
 	});
 
 	it("presents the existing 20% free-space setting as an 80% used-context threshold", async () => {

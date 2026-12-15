@@ -3,6 +3,7 @@ import { i18n } from "@shared/i18n";
 import { showToast } from "@shared/store/toast-atoms";
 import { useAtom, useStore } from "jotai";
 import { useCallback, useEffect, useState } from "react";
+import { accountBalance } from "../format-balance";
 import {
 	api567AuthModalOpenAtom,
 	api567AvailableGroupsAtom,
@@ -395,17 +396,17 @@ export function useApi567() {
 			try {
 				const res = await window.agent567.api567.refreshQuota(force);
 				if (res.success) {
+					const latest = await window.agent567.api567.getStatus();
+					applyStatus(latest);
 					if (!silent) {
 						showToast({
 							variant: "success",
 							title: i18n.t("settings:api567Messages.quotaSuccess"),
 							message: i18n.t("settings:api567Messages.quota", {
-								amount: res.quotaUsd !== undefined ? res.quotaUsd.toFixed(2) : "0.00",
+								amount: accountBalance(latest),
 							}),
 						});
 					}
-					const latest = await window.agent567.api567.getStatus();
-					applyStatus(latest);
 					return res;
 				} else {
 					if (!silent) {

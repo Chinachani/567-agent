@@ -17,7 +17,7 @@ describe.skipIf(!helperBinary)("远端 edit 的并发保护（由 helper 在远�
 	};
 
 	it("读与写之间文件被别人改了：拒绝覆盖，并让模型重新读", async () => {
-		const dir = realpathSync(mkdtempSync(join(tmpdir(), "vetta-edit-conflict-")));
+		const dir = realpathSync(mkdtempSync(join(tmpdir(), "567-edit-conflict-")));
 		const file = join(dir, "config.ts");
 		writeFileSync(file, "export const port = 3000;\n");
 		const operations = createSshEditOperations(await connect());
@@ -38,7 +38,7 @@ describe.skipIf(!helperBinary)("远端 edit 的并发保护（由 helper 在远�
 	});
 
 	it("没有外人插手时，edit 工具连续改同一个文件不受影响", async () => {
-		const dir = realpathSync(mkdtempSync(join(tmpdir(), "vetta-edit-conflict-")));
+		const dir = realpathSync(mkdtempSync(join(tmpdir(), "567-edit-conflict-")));
 		writeFileSync(join(dir, "main.ts"), "const a = 1;\nconst b = 2;\n");
 		const environment = createSshCodingToolEnvironment({
 			connection: await connect(),

@@ -8,8 +8,14 @@ import type {
 	AbilityLedger,
 	AbilityLedgerEntry,
 	AbilityLedgerType,
+	MarketplaceSource,
 } from "../../preload/api-types/abilities.js";
 import { ABILITY_LEDGER_SCHEMA_VERSION, migrateAbilityLedgerConfig } from "./ability-ledger-migrations.js";
+import { MarketplaceSourceStore } from "./open-marketplace/marketplace-source-store.js";
+import {
+	DEFAULT_MARKETPLACE_SOURCE_ID,
+	LEGACY_MARKETPLACE_SOURCE_ID,
+} from "./open-marketplace/official-marketplace-source.js";
 
 /**
  * 能力安装台账（ADR-0049）。
@@ -110,6 +116,33 @@ function normalizeLedgerConfig(value: unknown): PersistedAbilityLedger {
 	return { schemaVersion: ABILITY_LEDGER_SCHEMA_VERSION, entries };
 }
 
+function migrateMarketplaceOrigins(entries: AbilityLedger): boolean {
+	const legacy = Object.values(entries).filter(
+		(entry) => entry.origin?.kind === "github-marketplace" && entry.origin.sourceId === LEGACY_MARKETPLACE_SOURCE_ID,
+	);
+	if (!legacy.length) return false;
+	let source: MarketplaceSource | undefined;
+	try {
+		source = new MarketplaceSourceStore().resolve(LEGACY_MARKETPLACE_SOURCE_ID);
+	} catch {
+		// Keep the ledger usable if source metadata cannot be read.
+		return false;
+	}
+	if (!source?.builtin || source.id !== DEFAULT_MARKETPLACE_SOURCE_ID) return false;
+	const prefix = `github:${LEGACY_MARKETPLACE_SOURCE_ID}:`;
+	let changed = false;
+	for (const entry of legacy) {
+		const origin = entry.origin;
+		if (origin?.kind !== "github-marketplace" || origin.repository.toLowerCase() !== source.repository.toLowerCase())
+			continue;
+		if (entry.catalogId && !entry.catalogId.startsWith(prefix)) continue;
+		if (entry.catalogId) entry.catalogId = `github:${source.id}:${entry.catalogId.slice(prefix.length)}`;
+		entry.origin = { ...origin, sourceId: source.id };
+		changed = true;
+	}
+	return changed;
+}
+
 /** 原样读盘（不做漂移剔除），并把旧版扁平台账迁移为带 schemaVersion 的配置。 */
 function readLedgerFile(): AbilityLedger {
 	if (!existsSync(ledgerPath)) return {};
@@ -117,7 +150,14 @@ function readLedgerFile(): AbilityLedger {
 		const parsed: unknown = JSON.parse(readFileSync(ledgerPath, "utf-8"));
 		const migration = migrateAbilityLedgerConfig(parsed);
 		const config = normalizeLedgerConfig(migration.config);
-		if (migration.migrated) atomicWriteJSON(ledgerPath, config);
+		const renamed = migrateMarketplaceOrigins(config.entries);
+		if (migration.migrated || renamed) {
+			try {
+				atomicWriteJSON(ledgerPath, config);
+			} catch {
+				// Keep all parsed entries in memory and retry migration on the next read.
+			}
+		}
 		return config.entries;
 	} catch {
 		// 台账损坏时按空台账处理：下一次安装会重新写出（与 skills-manifest / plugins-manifest 同惯例）。

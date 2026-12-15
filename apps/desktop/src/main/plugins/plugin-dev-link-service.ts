@@ -13,6 +13,7 @@ import type {
 	PluginManifest,
 	PluginsChangedEvent,
 } from "../../preload/api-types/plugins.js";
+import { PLUGIN_PROTOCOL_SCHEME } from "../../shared/resource-protocols.js";
 import { normalizePluginDevServerUrls } from "./plugin-dev-protocol.js";
 import { readPluginLocales, resolvePluginIcon } from "./plugin-package.js";
 import { effectivePluginCommands, effectivePluginPermissions } from "./plugin-permission-policy.js";
@@ -262,5 +263,5 @@ export class PluginDevLinkService {
 
 function toDevPluginUrl(pluginId: string, relativePath: string, token: string): string {
 	const normalized = validatePluginRelativePath(relativePath, "path");
-	return `vetta-plugin://${pluginId}/${normalized}?v=dev&reload=${token}`;
+	return `${PLUGIN_PROTOCOL_SCHEME}://${pluginId}/${normalized}?v=dev&reload=${token}`;
 }

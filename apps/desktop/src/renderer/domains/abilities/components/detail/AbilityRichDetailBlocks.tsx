@@ -9,7 +9,7 @@ const LOGO_BASENAME = /^(icon|logo)\.(png|jpe?g|webp|gif|svg)$/i;
 function resourceBasename(value: string): string {
 	const normalized = value.trim().replace(/\\/g, "/");
 	try {
-		const path = new URL(normalized, "https://vetta.local/").pathname;
+		const path = new URL(normalized, "https://agent567.local/").pathname;
 		return (path.split("/").pop() ?? normalized).split("?")[0]?.toLowerCase() ?? "";
 	} catch {
 		return (normalized.split("/").pop() ?? normalized).split("?")[0]?.toLowerCase() ?? "";

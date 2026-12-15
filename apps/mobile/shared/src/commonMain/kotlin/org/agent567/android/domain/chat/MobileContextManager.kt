@@ -42,7 +42,7 @@ class MobileContextManager(
             context.copy(resetThroughMessageId = context.throughMessageId, resetThroughCreatedAtEpochMs = context.throughCreatedAtEpochMs)
         else context
 
-    fun select(messages: List<LocalMessage>, context: MobileSessionContext): List<LocalMessage> {
+    private fun includedHistory(messages: List<LocalMessage>, context: MobileSessionContext): List<LocalMessage> {
         val bounded = withResetBoundary(context)
         val afterReset = afterBoundary(messages, bounded.resetThroughMessageId, bounded.resetThroughCreatedAtEpochMs).map { it.id }.toHashSet()
         val selected = afterBoundary(messages, context.throughMessageId, context.throughCreatedAtEpochMs).filter { it.id in afterReset }
@@ -52,7 +52,22 @@ class MobileContextManager(
             if (message.role == ChatRole.User) turnId = message.id
             turnId !in excluded
         }
-            .filter { it.status != MessageStatus.Error && it.status != MessageStatus.Streaming && it.hasReplayableContextContent }
+    }
+
+    fun canContinue(messages: List<LocalMessage>, context: MobileSessionContext, assistantId: String): Boolean {
+        if (messages.lastOrNull()?.id != assistantId) return false
+        return continuableAssistantId(includedHistory(messages, context)) == assistantId
+    }
+
+    fun select(messages: List<LocalMessage>, context: MobileSessionContext): List<LocalMessage> {
+        val included = includedHistory(messages, context)
+        return included.mapIndexedNotNull { index, message ->
+            val next = included.getOrNull(index + 1)
+            if (next?.continuesAssistantId == message.id && next.role == ChatRole.User && next.sessionId == message.sessionId) {
+                message.continuationContext()?.let { return@mapIndexedNotNull it }
+            }
+            message.takeIf { it.status != MessageStatus.Error && it.status != MessageStatus.Streaming && it.hasReplayableContextContent }
+        }
     }
 
     fun selectForPrompt(messages: List<LocalMessage>, context: MobileSessionContext, prompt: LocalMessage): List<LocalMessage> {

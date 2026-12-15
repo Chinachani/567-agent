@@ -254,6 +254,7 @@ export function createSystemApi(
 		},
 		media: {
 			listProviders: () => ipc.invoke("vetta:media:list-providers"),
+			generateDirect: (input) => ipc.invoke("vetta:media:generate-direct", input),
 			customImageProviders: {
 				list: () => ipc.invoke("vetta:media:custom-image-providers:list"),
 				save: (input) => ipc.invoke("vetta:media:custom-image-providers:save", input),

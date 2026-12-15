@@ -1,40 +1,19 @@
 import { useEffect } from "react";
 import { useTranslation } from "react-i18next";
-import {
-	CAPABILITIES_TOUR_STORAGE_KEY,
-	TOUR_ANCHORS,
-	tourSelector,
-} from "./constants";
-import { runProductTour, waitForTourAnchor } from "./runTour";
-import { isTourCompleted } from "./storage";
+import { CAPABILITIES_TOUR_STORAGE_KEY, TOUR_ANCHORS, tourSelector } from "./constants";
+import { runProductTour } from "./runTour";
 
-/** Module lock: survives StrictMode remount within the same page load. */
-let capabilitiesTourLaunchLocked = false;
-
-/**
- * First visit to the capabilities page: 4-step explanation tour.
- * Click Next to advance; completed state is stored in localStorage.
- */
 export function CapabilitiesTour(): null {
 	const { t } = useTranslation(["skills", "common"]);
 
-	useEffect(() => {
-		if (capabilitiesTourLaunchLocked || isTourCompleted(CAPABILITIES_TOUR_STORAGE_KEY)) return;
-
-		let cancelled = false;
-		const start = async () => {
-			const banner = await waitForTourAnchor(tourSelector(TOUR_ANCHORS.capabilitiesBanner));
-			if (cancelled || !banner) return;
-
-			await new Promise((r) => window.setTimeout(r, 320));
-			if (cancelled || capabilitiesTourLaunchLocked) return;
-			if (isTourCompleted(CAPABILITIES_TOUR_STORAGE_KEY)) return;
-
-			capabilitiesTourLaunchLocked = true;
+	useEffect(
+		() =>
 			runProductTour({
+				readySelector: tourSelector(TOUR_ANCHORS.capabilitiesBanner),
 				storageKey: CAPABILITIES_TOUR_STORAGE_KEY,
 				labels: {
 					next: t("common:tour.next"),
+					skip: t("common:tour.skip"),
 					prev: t("common:tour.prev"),
 					done: t("common:tour.done"),
 					progress: t("common:tour.progress"),
@@ -77,18 +56,9 @@ export function CapabilitiesTour(): null {
 						},
 					},
 				],
-			});
-		};
-
-		const timer = window.setTimeout(() => {
-			void start();
-		}, 400);
-
-		return () => {
-			cancelled = true;
-			window.clearTimeout(timer);
-		};
-	}, [t]);
+			}),
+		[t],
+	);
 
 	return null;
 }

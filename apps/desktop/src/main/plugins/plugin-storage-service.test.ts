@@ -9,17 +9,57 @@ vi.mock("@567agent/action-rpc", () => ({ getAgent567HomePath: () => mockState.ho
 import {
 	commitPluginStorage,
 	listPluginFiles,
+	putPluginBlob,
+	readPluginBlob,
 	readPluginFile,
 	readPluginStorageSnapshot,
 } from "./plugin-storage-service.js";
 
 describe("plugin storage commits", () => {
 	beforeAll(async () => {
-		mockState.home = await mkdtemp(join(tmpdir(), "vetta-plugin-storage-"));
+		mockState.home = await mkdtemp(join(tmpdir(), "agent567-plugin-storage-"));
 	});
 
 	afterAll(async () => {
 		await rm(mockState.home, { recursive: true, force: true });
+	});
+
+	it("migrates complete built-in revisions and never replaces newer data", async () => {
+		const old = await commitPluginStorage("vetta-ui-design", [
+			{ type: "write", path: "gallery.json", data: "gallery", encoding: "utf8" },
+		]);
+		await putPluginBlob("vetta-ui-design", { id: "cover", data: "YWJj", mimeType: "image/png" });
+		// The engine may start before plugin activation and create its own cache directory.
+		const engine = join(mockState.home, "plugin-data", "agent567-ui-design", "design-engine");
+		await mkdir(engine, { recursive: true });
+		await writeFile(join(engine, "version"), "current");
+		const restored = await readPluginStorageSnapshot("agent567-ui-design", ["gallery.json"], "utf8");
+		expect(restored.revision).toBe(old.revision);
+		expect((await readPluginBlob("agent567-ui-design", "cover"))?.data).toBe("YWJj");
+		expect(await readFile(join(engine, "version"), "utf8")).toBe("current");
+		expect(restored.files["gallery.json"]).toBe("gallery");
+		for (const id of ["cowart-vetta", "cowart-agent567"]) {
+			const root = join(mockState.home, "plugin-data", id);
+			await mkdir(root, { recursive: true });
+			await writeFile(join(root, "id.txt"), id);
+		}
+		expect((await readPluginStorageSnapshot("cowart-agent567", ["id.txt"], "utf8")).files["id.txt"]).toBe(
+			"cowart-agent567",
+		);
+	});
+
+	it("leaves data belonging to a registered third-party id in its original namespace", async () => {
+		const registry = join(mockState.home, "plugins-manifest.json");
+		await writeFile(registry, JSON.stringify({ "vetta-actions": { source: "archive" } }));
+		try {
+			await commitPluginStorage("vetta-actions", [
+				{ type: "write", path: "settings", data: "external", encoding: "utf8" },
+			]);
+			expect(await readPluginFile("agent567-actions", "settings", "utf8")).toBeNull();
+			expect(await readPluginFile("vetta-actions", "settings", "utf8")).toBe("external");
+		} finally {
+			await rm(registry);
+		}
 	});
 
 	it("publishes multiple logical files through one revision", async () => {

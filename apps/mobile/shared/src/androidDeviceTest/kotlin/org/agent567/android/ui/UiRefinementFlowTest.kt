@@ -43,7 +43,8 @@ class UiRefinementFlowTest {
         rule.onNodeWithContentDescription(Str.accountRefresh).performClick()
         rule.onNodeWithText("$10.00").assertIsDisplayed()
         rule.onNodeWithText(Str.mobileTopupAction).assertIsDisplayed()
-        rule.onNodeWithText(Str.accountBalanceSection).assertDoesNotExist()
+        rule.onAllNodesWithText(Str.accountBalanceSection).assertCountEquals(1)
+        rule.onNode(hasText(Str.accountBalanceSection) and hasAnySibling(hasText("$10.00"))).assertIsDisplayed()
         assertEquals(1, profile)
         assertEquals(1, refreshed)
     }
@@ -66,6 +67,35 @@ class UiRefinementFlowTest {
         assertEquals(1, compacted)
     }
 
+    @Test fun pausedToolTurnShowsReasonAndOffersContinueBesideRetry() {
+        val question = LocalMessage("user", "session", ChatRole.User, "安装 Python", MessageStatus.Complete, 1)
+        val stopped = LocalMessage("reply", "session", ChatRole.Assistant, "已开始安装", MessageStatus.Aborted, 2,
+            errorMessage = "已达到你设置的 1 轮工具调用上限。")
+        var continued = ""
+        var retried = ""
+        var busy by mutableStateOf(false)
+        rule.setContent { Agent567Theme(ThemeMode.Light) {
+            ChatScreen(
+                title = "Chat", surface = ChatSurface.Cloud, messages = listOf(question, stopped), draft = "草稿",
+                pendingImages = emptyList(), isStreaming = busy, models = emptyList(), selectedModel = null,
+                modelPickerOpen = false, chatError = null,
+                onErrorAction = {}, onDismissError = {},
+                onRetryAssistant = { retried = it }, onContinueAssistant = { continued = it },
+                onDraftChange = {}, onSend = {}, onStop = {}, onBack = {}, onOpenModelPicker = {},
+                onCloseModelPicker = {}, onSelectModel = {}, onImagesPicked = {}, onRemovePendingImage = {},
+            )
+        } }
+        rule.onNodeWithText(stopped.errorMessage!!).performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText(Str.continueResponse).performScrollTo().performClick()
+        assertEquals("reply", continued)
+        assertEquals("", retried)
+        rule.onNodeWithText(Str.retry).performScrollTo().performClick()
+        assertEquals("reply", retried)
+        rule.runOnIdle { busy = true }
+        rule.onNodeWithText(Str.continueResponse).assertDoesNotExist()
+        rule.onNodeWithText(Str.retry).assertDoesNotExist()
+    }
+
     @Test fun cloudErrorKeepsRouteRetryAndDismissInsideTheErrorActions() {
         var routes = 0
         var workbenchOpened = 0
@@ -83,7 +113,8 @@ class UiRefinementFlowTest {
                 onCloseModelPicker = {}, onSelectModel = {}, onImagesPicked = {}, onRemovePendingImage = {},
             )
         } }
-        rule.onNodeWithContentDescription(Str.workbenchTitle).performClick()
+        rule.onNodeWithContentDescription("对话选项").performClick()
+        rule.onNodeWithText(Str.workbenchTitle).performScrollTo().performClick()
         assertEquals(1, workbenchOpened)
         rule.onNodeWithText(Str.serviceRouteErrorAction).performClick()
         rule.onNodeWithText(Str.actionRetry).performClick()
@@ -95,6 +126,9 @@ class UiRefinementFlowTest {
         rule.onNodeWithText(Str.serviceRouteErrorAction).assertDoesNotExist()
         rule.onNodeWithText(Str.contextManage).performClick()
         assertEquals(UiErrorAction.OpenContext, action)
+        rule.runOnIdle { error = error.copy(title = Str.outgoingSaveFailed, action = UiErrorAction.None) }
+        rule.onNodeWithText(Str.outgoingSaveFailed).assertIsDisplayed()
+        rule.onNodeWithText(Str.serviceRouteErrorAction).assertDoesNotExist()
         rule.onNode(hasText("Saved draft") and hasSetTextAction()).assertIsDisplayed()
     }
 
@@ -110,7 +144,7 @@ class UiRefinementFlowTest {
         rule.onNodeWithText("32 GB").performScrollTo().assertIsDisplayed()
     }
 
-    @Test fun compactMessageCopyControlRetainsItsExpandedTouchTargetAndCopiesTheReply() {
+    @Test fun messageCopyControlHasFullTouchTargetAndCopiesTheReply() {
         rule.setContent { Agent567Theme(ThemeMode.Light) {
             ChatScreen(
                 title = "Chat", surface = ChatSurface.Desktop,
@@ -122,7 +156,7 @@ class UiRefinementFlowTest {
             )
         } }
         val copy = rule.onNodeWithContentDescription(Str.copyContent)
-        copy.assertHeightIsEqualTo(28.dp)
+        copy.assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
         val touch = copy.fetchSemanticsNode().touchBoundsInRoot
         with(rule.density) { assertTrue(touch.height >= 48.dp.toPx()); assertTrue(touch.width >= 48.dp.toPx()) }
         copy.performClick()

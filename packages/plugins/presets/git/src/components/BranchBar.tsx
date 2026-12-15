@@ -91,7 +91,7 @@ export function BranchBar({ root }: { root: string }): JSX.Element {
 							<ChevronIcon className="h-3 w-3 shrink-0 text-muted-foreground/70" />
 						</Button>
 					</DropdownMenuTrigger>
-					<DropdownMenuContent align="start" className="max-h-80 overflow-y-auto" data-vetta-plugin-root="git">
+					<DropdownMenuContent align="start" className="max-h-80 overflow-y-auto" data-agent567-plugin-root="git">
 						<DropdownMenuItem onSelect={() => setCreating(true)}>{t("branch.create")}</DropdownMenuItem>
 						{locals.length > 0 && (
 							<>
@@ -120,7 +120,7 @@ export function BranchBar({ root }: { root: string }): JSX.Element {
 			</>
 
 			<Dialog open={creating} onOpenChange={(open) => !open && setCreating(false)}>
-				<DialogContent data-vetta-plugin-root="git" className="max-w-sm">
+				<DialogContent data-agent567-plugin-root="git" className="max-w-sm">
 					<DialogHeader>
 						<DialogTitle>{t("branch.createTitle")}</DialogTitle>
 						<DialogDescription>{t("branch.createDescription")}</DialogDescription>

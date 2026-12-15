@@ -1,17 +1,17 @@
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@shared/components/ui/tooltip";
 import { Button } from "@vetta-org/ui";
-import { Tooltip, TooltipContent, TooltipTrigger, TooltipProvider } from "@shared/components/ui/tooltip";
+import type { ReactNode } from "react";
+import type { ContextRingModel } from "../../hooks/useContextRingModel";
+import type { ModelSelectorScope } from "../../hooks/useModelSelectorModel";
 import { ContextRing } from "../ContextRing";
 import { ExecutionModeSelector } from "../ExecutionModeSelector";
-import { ModelSelectorFooterProvider } from "../model-selector-footer";
+import type { ExecutionModeSelectorViewProps } from "../execution-mode-selector/types";
 import { ModelSelector } from "../ModelSelector";
+import { ModelSelectorFooterProvider } from "../model-selector-footer";
 import { SendButton } from "../SendButton";
-import type { ReactNode } from "react";
-import { ActiveActionCapsules, type ActiveActionCapsule } from "./ActiveActionCapsules";
+import { type ActiveActionCapsule, ActiveActionCapsules } from "./ActiveActionCapsules";
 import { InputBarToolbarButton } from "./InputBarToolbarButton";
 import type { SpeechInputModel } from "./types";
-import type { ContextRingModel } from "../../hooks/useContextRingModel";
-import type { ExecutionModeSelectorViewProps } from "../execution-mode-selector/types";
-import type { ModelSelectorScope } from "../../hooks/useModelSelectorModel";
 
 /** hover / press 缩放走 CSS，与 InputBarToolbarButton 保持一致。 */
 const QUEUE_BUTTON_INTERACTION =
@@ -137,7 +137,7 @@ export function InputBarModelAction({
 	readonly executionMode?: ExecutionModeSelectorViewProps;
 }): JSX.Element {
 	return (
-		<div className={visible ? "min-w-0 shrink" : "hidden"}>
+		<div data-tour="conversation-model" className={visible ? "min-w-0 shrink" : "hidden"}>
 			<ModelSelectorFooterProvider value={{ active: visible, executionMode }}>
 				<ModelSelector updateActiveSession={updateActiveSession} scope={scope} />
 			</ModelSelectorFooterProvider>

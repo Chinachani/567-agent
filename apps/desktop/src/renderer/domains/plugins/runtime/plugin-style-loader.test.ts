@@ -19,9 +19,9 @@ describe("loadPluginStyles", () => {
 			styleUrls: ["vetta-plugin://demo/one.css?v=1", "vetta-plugin://demo/two.css?v=1"],
 		} as InstalledPlugin);
 
-		expect(document.head.querySelectorAll('style[data-vetta-plugin-id="demo"]')).toHaveLength(2);
+		expect(document.head.querySelectorAll('style[data-agent567-plugin-id="demo"]')).toHaveLength(2);
 		handle.dispose();
-		expect(document.head.querySelectorAll('style[data-vetta-plugin-id="demo"]')).toHaveLength(0);
+		expect(document.head.querySelectorAll('style[data-agent567-plugin-id="demo"]')).toHaveLength(0);
 		expect(federationLink.isConnected).toBe(false);
 		expect(nextVersionLink.isConnected).toBe(true);
 	});

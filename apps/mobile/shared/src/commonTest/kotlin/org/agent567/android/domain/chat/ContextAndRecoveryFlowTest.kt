@@ -18,6 +18,7 @@ import org.agent567.android.domain.remote.connection.RemoteTransport
 import org.agent567.android.domain.remote.protocol.*
 import org.agent567.android.domain.session.*
 import org.agent567.android.ui.AppViewModel
+import org.agent567.android.ui.withTestLogin
 import org.agent567.android.ui.navigation.ChatSurface
 import kotlin.coroutines.CoroutineContext
 import kotlin.test.*
@@ -28,6 +29,49 @@ class ContextAndRecoveryFlowTest {
     private val dispatcher = StandardTestDispatcher()
     @BeforeTest fun before() { Dispatchers.setMain(dispatcher) }
     @AfterTest fun after() { Dispatchers.resetMain() }
+
+    @Test fun onlyExplicitContinuationReusesInterruptedProgressInsideContextBoundaries() = runTest(dispatcher) {
+        val settings = MapSettings()
+        val store = SettingsSessionStore(settings, dispatcher, MemoryImages())
+        val session = store.createSession("Continue")
+        val user = LocalMessage("user", session.id, ChatRole.User, "Install", MessageStatus.Complete, 1)
+        val failed = LocalMessage("reply", session.id, ChatRole.Assistant, "Partial", MessageStatus.Error, 2,
+            toolEvents = listOf(ToolTrace("updated", "t", "workspace_install_tool", result = "运行 ID：known-run")),
+            replayState = AssistantReplayState("responses", "service", modelId = "model", reasoningItems = listOf("private")))
+        val original = listOf(user, failed)
+        val manager = MobileContextManager(store) { _, _, _ -> error("no summarization") }
+        val context = session.context
+        assertEquals(listOf(user), manager.select(original, context))
+        assertTrue(manager.canContinue(original, context, failed.id))
+        assertFalse(manager.canContinue(original, context.copy(excludedTurnIds = listOf(user.id)), failed.id))
+        assertFalse(manager.canContinue(original, context.copy(throughMessageId = failed.id), failed.id))
+        assertFalse(manager.canContinue(original, context.copy(resetThroughMessageId = failed.id), failed.id))
+        val prompt = user.copy(id = "continue", content = CONTINUE_PROMPT, continuesAssistantId = failed.id, createdAtEpochMs = 3)
+        store.replaceMessages(session.id, original + prompt)
+        val reloaded = SettingsSessionStore(settings, dispatcher, MemoryImages()).getMessages(session.id)
+        val selected = manager.selectForPrompt(reloaded, context, prompt)
+        assertEquals(listOf(user.id, failed.id, prompt.id), selected.map { it.id })
+        val partial = selected[1].toChatMessage()
+        assertTrue(partial.textContent.contains("Partial") && partial.textContent.contains("known-run"))
+        assertNull(partial.replayState)
+        assertEquals(listOf(prompt), manager.select(reloaded, context.copy(excludedTurnIds = listOf(user.id))))
+        assertNull(continuableAssistantId(reloaded))
+        assertNull(prepareRetryTurn(reloaded))
+    }
+
+    @Test fun continueRequiresUsefulProgressAndTheLatestResolvedLocalTurn() {
+        val user = LocalMessage("u", "s", ChatRole.User, "Question", MessageStatus.Complete, 1)
+        val failed = LocalMessage("a", "s", ChatRole.Assistant, "", MessageStatus.Aborted, 2)
+        val done = ToolTrace("completed", "call", "workspace_write_file", result = "index.html")
+        val progress = failed.copy(toolEvents = listOf(done))
+        assertEquals("a", continuableAssistantId(listOf(user, progress)))
+        assertNull(continuableAssistantId(listOf(user, failed)))
+        assertNull(continuableAssistantId(listOf(user, progress.copy(awaitingDesktopHistory = true))))
+        assertNull(continuableAssistantId(listOf(user, progress.copy(sessionId = "other"))))
+        assertNull(continuableAssistantId(listOf(user, progress.copy(status = MessageStatus.Streaming))))
+        assertNull(continuableAssistantId(listOf(user, progress.copy(toolEvents = listOf(done.copy(toolName = "generate_image"))))))
+        assertNull(continuableAssistantId(listOf(user, progress, user.copy(id = "later"))))
+    }
 
     @Test fun resetThenRetryKeepsExcludedHistoryOut() = runTest(dispatcher) {
         val store = SettingsSessionStore(MapSettings(), dispatcher, MemoryImages())
@@ -189,7 +233,7 @@ class ContextAndRecoveryFlowTest {
         gateway.connect("wss://review.invalid/relay")
         val store = SettingsSessionStore(MapSettings(), dispatcher, MemoryImages())
 		val container = AppContainer(
-			preferences = AppPreferences(MapSettings()),
+			preferences = AppPreferences(MapSettings()).withTestLogin(),
 			tokenStore = InMemoryTokenStore(),
 			sessionStore = store,
 			remoteConversationGateway = gateway,
@@ -242,7 +286,7 @@ class ContextAndRecoveryFlowTest {
         gateway.connect("wss://review.invalid/relay")
         val store = SettingsSessionStore(MapSettings(), dispatcher, MemoryImages())
 		val container = AppContainer(
-			preferences = AppPreferences(MapSettings()),
+			preferences = AppPreferences(MapSettings()).withTestLogin(),
 			tokenStore = InMemoryTokenStore(),
 			sessionStore = store,
 			remoteConversationGateway = gateway,
@@ -287,7 +331,7 @@ class ContextAndRecoveryFlowTest {
             LocalMessage("a-error", a.id, ChatRole.Assistant, "", MessageStatus.Error, 2),
         ))
 		val container = AppContainer(
-			preferences = AppPreferences(MapSettings()),
+			preferences = AppPreferences(MapSettings()).withTestLogin(),
 			tokenStore = InMemoryTokenStore(),
 			sessionStore = store,
 			remoteConversationGateway = gateway,
@@ -369,6 +413,7 @@ private class ReviewTransport(private val recoverQuestion: Boolean, private val 
                             })
                         })
                     }
+                    RemoteRequestMethod.SessionRespond -> buildJsonObject { put("responded", true) }
                     RemoteRequestMethod.SessionTurnRead -> buildJsonObject {
                         snapshotReads++
                         put("found", true); put("state", if (largeRecovery) "completed" else "running"); put("text", if (largeRecovery) "Recovered prefix" else "")

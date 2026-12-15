@@ -38,7 +38,7 @@ class ChatUsagePersistenceHostTest {
                 chat -> """{"choices":[{"message":{"content":"Answer"},"finish_reason":"stop"}],"usage":$usage}"""
                 request.requestURI.path == "/api/user/models" -> """{"success":true,"data":["test-model"]}"""
                 request.requestURI.path == "/api/user/self" -> """{"success":true,"data":{"id":7,"username":"test","quota":500000,"group":"default"}}"""
-                request.requestURI.path == "/api/user/groups" -> """{"success":true,"data":{"":{"desc":"","ratio":1}}}"""
+                request.requestURI.path == "/api/user/self/groups" -> """{"success":true,"data":{"":{"desc":"","ratio":1}}}"""
                 else -> """{"success":true,"data":{}}"""
             }
             request.requestBody.close()

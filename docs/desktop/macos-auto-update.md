@@ -431,7 +431,7 @@ launchctl print "gui/$(id -u)/com.api567.agent.ShipIt"
 | 报错「Could not find service」 | Squirrel 还没提交作业。应用退得太早（交棒后立刻 `app.exit(0)` 实测只需 41ms）。 |
 | `runs = 0` + `port = 0x0` + `active = 0` | 作业提交了但从没被启动。它是按需 mach service，需要有人连上去或 `launchctl kickstart`。 |
 | `runs = 1` + `last exit code = 0` | ShipIt 跑过了，去看它的日志。 |
-| `state = running` 但版本没变 | ShipIt 在等目标进程退出——检查是不是还有 Vetta 进程活着。 |
+| `state = running` 但版本没变 | ShipIt 在等目标进程退出——检查是不是还有 567 Agent 进程活着。 |
 
 **② ShipIt 自己的日志**——Squirrel 只在作业真正 spawn 后才创建这两个文件，**文件不存在本身就是结论**：
 

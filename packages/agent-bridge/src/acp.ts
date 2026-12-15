@@ -12,6 +12,10 @@ import { parseAgentTurnUsage } from "./usage.js";
 
 type AcpClient = "opencode" | "antigravity";
 
+// The CLI timeout is an inactivity window for ACP streams. The request itself
+// gets a longer protocol deadline so a live thinking stream is not cut off.
+const ACP_PROTOCOL_REQUEST_TIMEOUT_MS = 60 * 60 * 1_000;
+
 interface AcpInitialization {
 	readonly canLoad: boolean;
 	readonly canList: boolean;
@@ -425,10 +429,20 @@ export async function openAcp(
 			const stopWatchingInteractions = client.onDeniedInteraction((sessionId) => {
 				if (!sessionId || sessionId === externalSessionId) interactionDenied = true;
 			});
+			let idleTimer: ReturnType<typeof setTimeout> | undefined;
+			let rejectIdle!: (error: Error) => void;
+			const idleTimeout = new Promise<never>((_, reject) => {
+				rejectIdle = reject;
+			});
+			const touchActivity = () => {
+				if (idleTimer !== undefined) clearTimeout(idleTimer);
+				idleTimer = setTimeout(() => rejectIdle(new Error("ACP session prompt idle timeout")), observer.timeoutMs);
+			};
 			const unsubscribe = client.onFrame((frame) => {
 				if (frame.method !== "session/update") return;
 				const params = record(frame.params);
 				if (text(params.sessionId) !== externalSessionId) return;
+				touchActivity();
 				const update = record(params.update);
 				const kind = text(update.sessionUpdate);
 				const textValue = updateText(update);
@@ -456,15 +470,21 @@ export async function openAcp(
 					);
 				}
 				const result = record(
-					await client.untilExit(
-						client.request(
-							"session/prompt",
-							{ sessionId: externalSessionId, prompt: [{ type: "text", text: prompt }] },
-							{ timeoutMs: observer.timeoutMs, onSettled: stopApprovals },
-						),
-						observer.timeoutMs,
-						"ACP session prompt",
-					),
+					await (async () => {
+						touchActivity();
+						try {
+							return await Promise.race([
+								client.request(
+									"session/prompt",
+									{ sessionId: externalSessionId, prompt: [{ type: "text", text: prompt }] },
+									{ timeoutMs: ACP_PROTOCOL_REQUEST_TIMEOUT_MS, onSettled: stopApprovals },
+								),
+								idleTimeout,
+							]);
+						} finally {
+							if (idleTimer !== undefined) clearTimeout(idleTimer);
+						}
+					})(),
 				);
 				const stopReason = text(result.stopReason);
 				usableForApproval = ["end_turn", "cancelled", "max_tokens", "max_turn_requests", "refusal"].includes(

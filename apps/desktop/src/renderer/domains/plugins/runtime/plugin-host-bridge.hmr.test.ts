@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const RUNTIME_STATE_KEY = "__vettaPluginHostBridgeRuntimeState_v2";
+const RUNTIME_STATE_KEY = "__agent567PluginHostBridgeRuntimeState_v2";
 
 // This flow exercises handler ownership across bridge reloads; the model picker
 // has separate UI coverage and is not rendered by the host bridge installation.

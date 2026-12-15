@@ -150,7 +150,7 @@ function ModelsList({ model }: { model: SubscriptionCardsViewModel }): JSX.Eleme
 	);
 }
 
-function VettaGoCard({
+function Agent567GoCard({
 	model,
 	beforeWindows,
 	children,
@@ -202,8 +202,8 @@ export function SubscriptionCardsView({
 		) : null;
 	}
 	return (
-		<VettaGoCard model={model} beforeWindows={beforeWindows}>
+		<Agent567GoCard model={model} beforeWindows={beforeWindows}>
 			{children}
-		</VettaGoCard>
+		</Agent567GoCard>
 	);
 }

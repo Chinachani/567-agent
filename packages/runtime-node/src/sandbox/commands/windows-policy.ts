@@ -51,6 +51,7 @@ export function getWindowsSensitiveDenyRoots(env: HostEnvironment | undefined = 
 			join(homeDir, ".kube"),
 			join(homeDir, ".docker"),
 			appData ? join(appData, "gcloud") : undefined,
+			appData ? join(appData, "567-agent") : undefined,
 			appData ? join(appData, "Vetta") : undefined,
 			join(homeDir, getAgent567ConfigDirName(), "agent"),
 			join(homeDir, ".pi"),

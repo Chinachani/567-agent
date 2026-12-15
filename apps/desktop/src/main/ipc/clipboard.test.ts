@@ -60,7 +60,7 @@ describe("clipboard IPC", () => {
 		await handler?.({}, { text: "hello", images: [{ kind: "data-url", dataUrl: "data:image/png;base64,AQID" }] });
 		expect(mocks.write).toHaveBeenCalledWith({
 			text: "hello",
-			html: expect.stringContaining('data-vetta-user-message="1"'),
+			html: expect.stringContaining('data-agent567-user-message="1"'),
 			image: expect.objectContaining({ isEmpty: expect.any(Function) }),
 		});
 		await expect(mocks.handlers.get("vetta:clipboard:paste-user-message")?.({}, "session-1")).resolves.toEqual({

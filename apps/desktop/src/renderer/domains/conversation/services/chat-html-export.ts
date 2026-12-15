@@ -86,13 +86,13 @@ function buildShareNav(iconDataUrl: string, nickname?: string): string {
 		? i18n.t("chat:export.shareNavDescriptionWithNickname", { nickname: escapeHtml(nickname) })
 		: i18n.t("chat:export.shareNavDescription");
 	const brandName = escapeHtml(i18n.t("common:appName"));
-	const icon = iconDataUrl ? `<img class="vetta-share-nav__icon" src="${iconDataUrl}" alt="${brandName}" />` : "";
-	return `<nav class="vetta-share-nav" data-share-nav>
-		<div class="vetta-share-nav__inner">
+	const icon = iconDataUrl ? `<img class="agent567-share-nav__icon" src="${iconDataUrl}" alt="${brandName}" />` : "";
+	return `<nav class="agent567-share-nav" data-share-nav>
+		<div class="agent567-share-nav__inner">
 			${icon}
-			<div class="vetta-share-nav__meta">
-				<span class="vetta-share-nav__brand">${brandName}</span>
-				<span class="vetta-share-nav__desc">${desc}</span>
+			<div class="agent567-share-nav__meta">
+				<span class="agent567-share-nav__brand">${brandName}</span>
+				<span class="agent567-share-nav__desc">${desc}</span>
 			</div>
 		</div>
 	</nav>`;
@@ -139,7 +139,7 @@ export async function buildChatHtmlDocument(root: HTMLElement, title: string, ni
 	const shareNav = buildShareNav(iconDataUrl, nickname);
 
 	return `<!doctype html>
-<html lang="zh-CN" class="${escapeHtml(document.documentElement.className)}" style="${escapeHtml(document.documentElement.getAttribute("style") ?? "")}">
+<html lang="${i18n.resolvedLanguage === "en" ? "en" : "zh-CN"}" class="${escapeHtml(document.documentElement.className)}" style="${escapeHtml(document.documentElement.getAttribute("style") ?? "")}">
 <head>
 	<meta charset="UTF-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1">
@@ -152,7 +152,7 @@ export async function buildChatHtmlDocument(root: HTMLElement, title: string, ni
 		body { margin: 0; background: var(--background); color: var(--foreground); }
 		[data-export-collapse-panel][hidden] { display: none !important; }
 		.chat-export-document { min-height: 100vh; }
-		.vetta-share-nav {
+		.agent567-share-nav {
 			position: sticky;
 			top: 0;
 			z-index: 50;
@@ -161,14 +161,14 @@ export async function buildChatHtmlDocument(root: HTMLElement, title: string, ni
 			border-bottom: 1px solid transparent;
 			transition: background .25s ease, backdrop-filter .25s ease, border-color .25s ease, box-shadow .25s ease;
 		}
-		.vetta-share-nav.is-scrolled {
+		.agent567-share-nav.is-scrolled {
 			background: color-mix(in srgb, var(--background) 70%, transparent);
 			backdrop-filter: saturate(180%) blur(16px);
 			-webkit-backdrop-filter: saturate(180%) blur(16px);
 			border-bottom-color: var(--border);
 			box-shadow: 0 1px 14px -8px rgba(0, 0, 0, .35);
 		}
-		.vetta-share-nav__inner {
+		.agent567-share-nav__inner {
 			display: flex;
 			align-items: center;
 			gap: 10px;
@@ -178,10 +178,10 @@ export async function buildChatHtmlDocument(root: HTMLElement, title: string, ni
 			padding: 0 20px;
 			box-sizing: border-box;
 		}
-		.vetta-share-nav__icon { width: 30px; height: 30px; border-radius: 8px; flex: none; }
-		.vetta-share-nav__meta { display: flex; flex-direction: column; line-height: 1.25; }
-		.vetta-share-nav__brand { font-weight: 600; font-size: 14px; color: var(--foreground); }
-		.vetta-share-nav__desc { font-size: 12px; color: var(--muted-foreground); }
+		.agent567-share-nav__icon { width: 30px; height: 30px; border-radius: 8px; flex: none; }
+		.agent567-share-nav__meta { display: flex; flex-direction: column; line-height: 1.25; }
+		.agent567-share-nav__brand { font-weight: 600; font-size: 14px; color: var(--foreground); }
+		.agent567-share-nav__desc { font-size: 12px; color: var(--muted-foreground); }
 	</style>
 </head>
 <body class="${escapeHtml(document.body.className)}" style="${escapeHtml(document.body.getAttribute("style") ?? "")}">

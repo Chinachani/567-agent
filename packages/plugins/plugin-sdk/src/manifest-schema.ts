@@ -478,7 +478,7 @@ export const PluginManifestSchema = Type.Object(
 	{
 		$id: "PluginManifest",
 		additionalProperties: true,
-		description: "Vetta desktop plugin manifest (plugin.json).",
+		description: "567 Agent desktop plugin manifest (plugin.json).",
 	},
 );
 

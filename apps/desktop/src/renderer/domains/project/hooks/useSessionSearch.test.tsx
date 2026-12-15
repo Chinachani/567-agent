@@ -28,6 +28,26 @@ afterEach(() => {
 });
 
 describe("useSessionSearch", () => {
+	it("retries a failed search immediately and ignores its old subscription", async () => {
+		vi.useFakeTimers();
+		const searchSessions = vi.fn(
+			(_request: DesktopSessionSearchRequest, _emit: (event: DesktopSessionSearchEvent) => void) => vi.fn(),
+		);
+		vi.stubGlobal("vetta", { session: { searchSessions } });
+		const { result: state } = renderHook(() => useSessionSearch(true, { query: "hello", projectCwd: "cwd" }));
+		await act(() => vi.advanceTimersByTimeAsync(180));
+		const first = searchSessions.mock.calls[0][1];
+		act(() => first({ requestId: "one", done: true, error: "search-failed" }));
+		expect(state.current.error).toBe(true);
+		act(() => state.current.retry());
+		await act(() => vi.advanceTimersByTimeAsync(0));
+		expect(searchSessions.mock.calls[1][0]).toEqual(searchSessions.mock.calls[0][0]);
+		act(() => first({ requestId: "one", done: true, error: "search-failed" }));
+		expect(state.current.loading).toBe(true);
+		act(() => searchSessions.mock.calls[1][1]({ requestId: "two", results: [result], done: true }));
+		expect(state.current).toMatchObject({ error: false, loading: false, results: [result] });
+	});
+
 	it("debounces input, streams immediately, restarts filters, and rejects stale events after close/unmount", async () => {
 		vi.useFakeTimers();
 		const calls: {

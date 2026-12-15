@@ -4,11 +4,14 @@ import type { DesktopRemotePairingService } from "../remote-control/desktop-remo
 import { installLinuxInputDependencies } from "../remote-control/install-linux-input-dependencies.js";
 
 export function registerRemotePairingIpc(service: DesktopRemotePairingService): () => void {
-	const run = async (operation: () => Promise<ReturnType<typeof service.getState>>) => {
+	const run = async (
+		operation: () => Promise<ReturnType<typeof service.getState>>,
+		scope: "pairing" | "preference" = "pairing",
+	) => {
 		try {
 			return await operation();
 		} catch (error) {
-			return service.reportOperationError(error);
+			return service.reportOperationError(error, scope);
 		}
 	};
 	ipcMain.handle(REMOTE_PAIRING_CHANNELS.getState, () => service.getState());
@@ -19,10 +22,10 @@ export function registerRemotePairingIpc(service: DesktopRemotePairingService): 
 		run(() => service.resetCertificate(typeof relayBaseUrl === "string" ? relayBaseUrl : undefined)),
 	);
 	ipcMain.handle(REMOTE_PAIRING_CHANNELS.setAutoShareScreen, (_event, enabled: unknown) =>
-		run(() => service.setAutoShareScreen(enabled === true)),
+		run(() => service.setAutoShareScreen(enabled === true), "preference"),
 	);
 	ipcMain.handle(REMOTE_PAIRING_CHANNELS.setInputEnabled, (_event, enabled: unknown) =>
-		run(() => service.setInputEnabled(enabled === true)),
+		run(() => service.setInputEnabled(enabled === true), "preference"),
 	);
 	ipcMain.handle(REMOTE_PAIRING_CHANNELS.installInputDependencies, () => installLinuxInputDependencies());
 	ipcMain.handle(REMOTE_PAIRING_CHANNELS.revoke, () =>

@@ -11,6 +11,7 @@ function createFixture(initial?: Partial<DesktopConfig>) {
 		...initial,
 	};
 	const createDirectory = vi.fn(async () => {});
+	const createEmptyLocalDirectory = vi.fn(async () => {});
 	const allowProjectRoot = vi.fn();
 	const broadcastChanged = vi.fn();
 	const nonDirectoryPaths = new Set<string>();
@@ -18,6 +19,7 @@ function createFixture(initial?: Partial<DesktopConfig>) {
 		isKnownSshHost: async (hostId) => (config.sshHosts ?? []).some((host) => host.id === hostId),
 		allowProjectRoot,
 		createDirectory,
+		createEmptyLocalDirectory,
 		readConfig: async () => structuredClone(config),
 		updateConfig: async (mutate) => {
 			config = structuredClone(await mutate(config));
@@ -31,6 +33,7 @@ function createFixture(initial?: Partial<DesktopConfig>) {
 		broadcastChanged,
 		nonDirectoryPaths,
 		createDirectory,
+		createEmptyLocalDirectory,
 		getConfig: () => config,
 		service,
 	};
@@ -53,6 +56,41 @@ describe("ProjectService", () => {
 		const fixture = createFixture();
 
 		await expect(fixture.service.create("../escape")).rejects.toThrow("Invalid project name.");
+		expect(fixture.createDirectory).not.toHaveBeenCalled();
+	});
+
+	it("does not reuse an archived or renamed project when the user asks for an empty folder", async () => {
+		const fixture = createFixture({
+			projects: [{ path: "C:/workspace/demo", name: "renamed" }],
+			archivedProjects: [{ path: "C:\\workspace\\Old", name: "archived" }],
+		});
+		await expect(fixture.service.create("demo", undefined, "reject")).rejects.toThrow("PROJECT_PATH_REGISTERED");
+		await expect(fixture.service.create("old", undefined, "reject")).rejects.toThrow("PROJECT_PATH_ARCHIVED");
+		expect(fixture.createEmptyLocalDirectory).not.toHaveBeenCalled();
+		expect(fixture.createDirectory).not.toHaveBeenCalled();
+		expect(fixture.allowProjectRoot).not.toHaveBeenCalled();
+		expect(fixture.broadcastChanged).not.toHaveBeenCalled();
+	});
+
+	it("checks registration again if another window opens the folder during creation", async () => {
+		const fixture = createFixture();
+		fixture.createEmptyLocalDirectory.mockImplementationOnce(async () => {
+			await fixture.service.open("C:\\workspace\\demo", "other window");
+		});
+		await expect(fixture.service.create("demo", undefined, "reject")).rejects.toThrow("PROJECT_PATH_REGISTERED");
+		expect(fixture.getConfig().projects).toEqual([{ path: "C:\\workspace\\demo", name: "other window" }]);
+		expect(fixture.broadcastChanged).toHaveBeenCalledOnce();
+	});
+
+	it("only registers a fresh project after successfully creating its directory", async () => {
+		const fixture = createFixture();
+		fixture.createEmptyLocalDirectory.mockRejectedValueOnce(new Error("occupied"));
+		await expect(fixture.service.create("demo", undefined, "reject")).rejects.toThrow("occupied");
+		expect(fixture.getConfig().projects).toEqual([]);
+		expect(fixture.allowProjectRoot).not.toHaveBeenCalled();
+		expect(fixture.broadcastChanged).not.toHaveBeenCalled();
+		await fixture.service.create("new", undefined, "reject");
+		expect(fixture.getConfig().projects).toEqual([{ path: "C:\\workspace\\new", name: "new" }]);
 		expect(fixture.createDirectory).not.toHaveBeenCalled();
 	});
 

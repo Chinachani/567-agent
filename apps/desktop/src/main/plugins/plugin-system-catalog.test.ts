@@ -59,6 +59,7 @@ describe("SystemPluginCatalog", () => {
 		preferences.write({ "system-demo": { enabled: false } });
 
 		const plugin = createCatalog(new Set(["system-demo"])).list()[0];
+		expect(plugin?.entryUrl).toBe("agent567-plugin://system-demo/dist/mf-manifest.json?v=1.0.0");
 		expect(plugin).toMatchObject({ id: "system-demo", enabled: true, required: true, trustLevel: "official" });
 	});
 

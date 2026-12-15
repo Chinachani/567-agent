@@ -1,9 +1,5 @@
 import { cpus, platform, release, totalmem } from "node:os";
 import { collectTextSources } from "@567agent/ai/protocol";
-import type {
-	CodingAgentQuestionFunctionRequest,
-	CodingAgentQuestionResult,
-} from "@567agent/coding-agent/function-extensions";
 import {
 	isCodingAgentMcpReloadStarted,
 	readCodingAgentBackgroundTasksObservation,
@@ -45,6 +41,7 @@ import type { RemoteFiles } from "./remote-files.js";
 import { storeRemotePromptFile } from "./remote-prompt-attachment.js";
 
 interface ManagedSession {
+	readonly canInteract: boolean;
 	readonly session: DesktopConversationSession;
 }
 
@@ -54,16 +51,13 @@ export class DesktopRemoteConversationState {
 	readonly activeTurns = new Map<string, AbortController>();
 	readonly deletingSessions = new Set<string>();
 	readonly sessionLocations = new Map<string, { readonly cwd: string; readonly sessionDir?: string }>();
-	readonly questionResolvers = new Map<
-		string,
-		{ readonly sessionId: string; readonly resolve: (result: CodingAgentQuestionResult) => void }
-	>();
 }
 
 export interface DesktopConversationRemoteOperationsOptions {
 	readonly files?: RemoteFiles;
 	readonly readDeviceStatus?: () => DesktopDeviceStatusSnapshot;
 	readonly pairingId?: string;
+	readonly canInteract?: () => boolean;
 	readonly canAppendDraft?: boolean;
 	readonly cwd: string;
 	readonly sessionRoots?: readonly { readonly cwd: string; readonly sessionDir?: string }[];
@@ -114,7 +108,6 @@ export class DesktopConversationRemoteOperations implements DesktopRemoteOperati
 	private readonly deletingSessions: DesktopRemoteConversationState["deletingSessions"];
 	private readonly resolveSessionRoots: () => readonly { readonly cwd: string; readonly sessionDir?: string }[];
 	private readonly sessionLocations: DesktopRemoteConversationState["sessionLocations"];
-	private readonly questionResolvers: DesktopRemoteConversationState["questionResolvers"];
 	private readonly turnTimeoutMs: number | null;
 	readonly readDeviceStatus?: () => DesktopDeviceStatusSnapshot;
 	readonly canManageContext: boolean;
@@ -137,6 +130,7 @@ export class DesktopConversationRemoteOperations implements DesktopRemoteOperati
 			Partial<
 				Pick<
 					DesktopConversationService,
+					| "resolveSessionAccess"
 					| "readSessionWorkbench"
 					| "readSessionWorkbenchDetail"
 					| "readSessionAttachmentChunk"
@@ -146,6 +140,7 @@ export class DesktopConversationRemoteOperations implements DesktopRemoteOperati
 					| "compactSessionContext"
 					| "subscribe"
 					| "readRemoteModelCatalog"
+					| "assertPromptModel"
 					| "readRemoteSessionHistory"
 					| "hasRemoteSessionContent"
 					| "selectRemoteSessionModel"
@@ -165,7 +160,6 @@ export class DesktopConversationRemoteOperations implements DesktopRemoteOperati
 		this.activeTurns = state.activeTurns;
 		this.deletingSessions = state.deletingSessions;
 		this.sessionLocations = state.sessionLocations;
-		this.questionResolvers = state.questionResolvers;
 		this.canReadWorkbench = Boolean(conversations.readSessionWorkbench && conversations.readSessionWorkbenchDetail);
 		this.canSelectContext = Boolean(conversations.updateContextSelection);
 		this.canManageContext = Boolean(
@@ -427,7 +421,7 @@ export class DesktopConversationRemoteOperations implements DesktopRemoteOperati
 			}
 			await this.conversations.selectRemoteSessionModel(session.sessionId, defaultModelKey);
 		}
-		this.sessions.set(session.sessionId, { session });
+		this.sessions.set(session.sessionId, { session, canInteract: true });
 		this.sessionLocations.set(session.sessionId, { cwd: session.listCwd || this.options.cwd });
 		return { sessionId: session.sessionId };
 	}
@@ -437,7 +431,10 @@ export class DesktopConversationRemoteOperations implements DesktopRemoteOperati
 		if (known) return { sessionId };
 		const { root, record } = await this.findSession(sessionId);
 		const session = await this.conversations.openSession(record.path, "sandbox", "interactive");
-		this.sessions.set(session.sessionId, { session });
+		this.sessions.set(session.sessionId, {
+			session,
+			canInteract: record.access?.resume === true && record.access.readHistory,
+		});
 		this.sessionLocations.set(sessionId, root);
 		return { sessionId: session.sessionId };
 	}
@@ -584,6 +581,10 @@ export class DesktopConversationRemoteOperations implements DesktopRemoteOperati
 		}
 	}
 
+	assertPromptModel(sessionId: string): void {
+		this.conversations.assertPromptModel?.(sessionId);
+	}
+
 	readModels(sessionId: string): unknown {
 		if (!this.sessions.has(sessionId)) {
 			throw new DesktopRemoteOperationError(
@@ -608,7 +609,7 @@ export class DesktopConversationRemoteOperations implements DesktopRemoteOperati
 		return this.options.readGeneratedImageChunk(imageId, offset, length);
 	}
 
-	async selectModel(sessionId: string, modelKey: string): Promise<void> {
+	async selectModel(sessionId: string, modelKey: string, reasoningLevel?: string | null): Promise<void> {
 		if (!this.sessions.has(sessionId)) {
 			throw new DesktopRemoteOperationError(
 				"SESSION_NOT_OPEN",
@@ -618,7 +619,14 @@ export class DesktopConversationRemoteOperations implements DesktopRemoteOperati
 		if (!this.conversations.selectRemoteSessionModel) {
 			throw new DesktopRemoteOperationError("MODEL_UNAVAILABLE", "Desktop model selection is unavailable");
 		}
-		await this.conversations.selectRemoteSessionModel(sessionId, modelKey);
+		const pairingId = this.options.pairingId;
+		if (pairingId || reasoningLevel !== undefined) {
+			if (!pairingId || !this.canInteract(sessionId, pairingId)) {
+				throw new RemoteOperationError("forbidden", mainT("remote.questionUnavailable"));
+			}
+			await this.checkInteractionAccess(sessionId);
+		}
+		await this.conversations.selectRemoteSessionModel(sessionId, modelKey, reasoningLevel);
 	}
 
 	async readSuggestions(sessionId: string, signal?: AbortSignal): Promise<readonly string[]> {
@@ -680,12 +688,10 @@ export class DesktopConversationRemoteOperations implements DesktopRemoteOperati
 			}
 			if (mapped) queue.push(mapped);
 		});
-		const unregisterQuestion = getDesktopUserQuestionBroker().registerRemoteHandler(sessionId, async (request) => {
-			queue.push({ type: "input", payload: questionPayload(request) });
-			return await new Promise<CodingAgentQuestionResult>((resolve) => {
-				this.questionResolvers.set(request.requestId, { sessionId, resolve });
-			});
-		});
+		const endRemoteTurn =
+			this.options.pairingId && this.canInteract(sessionId, this.options.pairingId)
+				? getDesktopUserQuestionBroker().beginRemoteTurn(sessionId)
+				: undefined;
 		const turn = this.conversations
 			.runTurn({
 				session: managed.session,
@@ -711,13 +717,8 @@ export class DesktopConversationRemoteOperations implements DesktopRemoteOperati
 				throw error;
 			})
 			.finally(() => {
-				for (const [requestId, pending] of this.questionResolvers) {
-					if (pending.sessionId !== sessionId) continue;
-					this.questionResolvers.delete(requestId);
-					pending.resolve({ cancelled: true, answers: [] });
-				}
 				unsubscribe?.();
-				unregisterQuestion();
+				endRemoteTurn?.();
 				queue.close();
 				this.activeTurns.delete(sessionId);
 			});
@@ -753,13 +754,30 @@ export class DesktopConversationRemoteOperations implements DesktopRemoteOperati
 		this.activeTurns.get(sessionId)?.abort();
 	}
 
-	async respond(sessionId: string, requestId: string, result: CodingAgentQuestionResult): Promise<void> {
-		if (!this.sessions.has(sessionId)) throw new Error("Desktop session must be opened before responding");
-		const pending = this.questionResolvers.get(requestId);
-		if (!pending || pending.sessionId !== sessionId)
-			throw new Error("Question request is no longer pending for this session");
-		this.questionResolvers.delete(requestId);
-		pending.resolve(result);
+	canInteract(sessionId: string, pairingId: string): boolean {
+		const managed = this.sessions.get(sessionId);
+		return Boolean(
+			pairingId &&
+				pairingId === this.options.pairingId &&
+				this.options.canInteract?.() &&
+				managed?.canInteract &&
+				managed.session.sessionId === sessionId &&
+				managed.session.source === "interactive" &&
+				!this.deletingSessions.has(sessionId),
+		);
+	}
+
+	async checkInteractionAccess(sessionId: string): Promise<void> {
+		const session = this.sessions.get(sessionId)?.session;
+		const access = session && (await this.conversations.resolveSessionAccess?.(session.sessionPath, session.cwd));
+		if (
+			!access?.readHistory ||
+			!access.resume ||
+			session !== this.sessions.get(sessionId)?.session ||
+			!this.canInteract(sessionId, this.options.pairingId ?? "")
+		) {
+			throw new RemoteOperationError("forbidden", mainT("remote.questionUnavailable"));
+		}
 	}
 
 	async resume(_sessionId: string, _lastEventSequence: number): Promise<void> {
@@ -969,10 +987,6 @@ function mapRuntimeEvent(event: SessionEvent, observedText = ""): DesktopRemoteP
 	}
 }
 
-function questionPayload(request: CodingAgentQuestionFunctionRequest): Record<string, unknown> {
-	return { kind: "question", requestId: request.requestId, questions: request.questions };
-}
-
 function preview(value: unknown): string {
 	let text: string;
 	try {
@@ -1000,9 +1014,9 @@ function preview(value: unknown): string {
 function extractGeneratedImageRefs(value: unknown): Array<{ id: string; mimeType: string }> {
 	let parsed: unknown = value;
 	if (typeof parsed === "string") {
-		const marker = /<vetta-images>([\s\S]*?)<\/vetta-images>/.exec(parsed);
+		const marker = /<(agent567|vetta)-images>([\s\S]*?)<\/\1-images>/.exec(parsed);
 		try {
-			parsed = JSON.parse(marker?.[1] ?? parsed);
+			parsed = JSON.parse(marker?.[2] ?? parsed);
 		} catch {
 			return [];
 		}

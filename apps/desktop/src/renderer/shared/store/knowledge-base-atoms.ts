@@ -1,4 +1,5 @@
 import { isKnowledgeDirLoaded, mergeKnowledgeDirChildren } from "@domains/knowledge-base/lib/knowledge-base";
+import { readPreference, removePreference, writePreference } from "@shared/lib/local-preferences";
 import type { KnowledgeBase, KnowledgeFileStatus, KnowledgeImportDraft } from "@shared/types/knowledge-base";
 import { atom } from "jotai";
 
@@ -10,8 +11,8 @@ export type {
 	KnowledgeProcessStatus,
 } from "@shared/types/knowledge-base";
 
-const ACTIVE_KNOWLEDGE_BASE_STORAGE_KEY = "vetta-active-knowledge-base";
-const KNOWLEDGE_VIEW_MODE_STORAGE_KEY = "vetta-knowledge-view-mode";
+const ACTIVE_KNOWLEDGE_BASE_STORAGE_KEY = "agent567-active-knowledge-base";
+const KNOWLEDGE_VIEW_MODE_STORAGE_KEY = "agent567-knowledge-view-mode";
 
 /** 文件区视图：宫格 / 列表。 */
 export type KnowledgeViewMode = "grid" | "list";
@@ -134,7 +135,7 @@ export const refreshKnowledgeBasesAtom = atom(null, async (get, set) => {
 	await statusesPromise;
 });
 
-const activeKnowledgeBaseIdBaseAtom = atom<string | null>(localStorage.getItem(ACTIVE_KNOWLEDGE_BASE_STORAGE_KEY));
+const activeKnowledgeBaseIdBaseAtom = atom<string | null>(readPreference(ACTIVE_KNOWLEDGE_BASE_STORAGE_KEY) ?? null);
 
 /** 当前选中知识库 id（纯 UI 偏好，存 localStorage）。 */
 export const activeKnowledgeBaseIdAtom = atom(
@@ -146,8 +147,8 @@ export const activeKnowledgeBaseIdAtom = atom(
 	},
 	(_get, set, id: string | null) => {
 		set(activeKnowledgeBaseIdBaseAtom, id);
-		if (id) localStorage.setItem(ACTIVE_KNOWLEDGE_BASE_STORAGE_KEY, id);
-		else localStorage.removeItem(ACTIVE_KNOWLEDGE_BASE_STORAGE_KEY);
+		if (id) writePreference(ACTIVE_KNOWLEDGE_BASE_STORAGE_KEY, id);
+		else removePreference(ACTIVE_KNOWLEDGE_BASE_STORAGE_KEY);
 	},
 );
 
@@ -167,7 +168,7 @@ export const knowledgeNavTargetAtom = atom<{ fileId: string } | null>(null);
 export const knowledgeBrowsePathByBaseAtom = atom<Record<string, string[]>>({});
 
 const knowledgeViewModeBaseAtom = atom<KnowledgeViewMode>(
-	localStorage.getItem(KNOWLEDGE_VIEW_MODE_STORAGE_KEY) === "list" ? "list" : "grid",
+	readPreference(KNOWLEDGE_VIEW_MODE_STORAGE_KEY) === "list" ? "list" : "grid",
 );
 
 /** 文件区视图偏好（纯 UI 偏好，存 localStorage）。 */
@@ -175,6 +176,6 @@ export const knowledgeViewModeAtom = atom(
 	(get) => get(knowledgeViewModeBaseAtom),
 	(_get, set, mode: KnowledgeViewMode) => {
 		set(knowledgeViewModeBaseAtom, mode);
-		localStorage.setItem(KNOWLEDGE_VIEW_MODE_STORAGE_KEY, mode);
+		writePreference(KNOWLEDGE_VIEW_MODE_STORAGE_KEY, mode);
 	},
 );

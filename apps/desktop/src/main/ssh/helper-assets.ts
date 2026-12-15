@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { SshHelperTarget } from "@567agent/ssh-transport";
 
@@ -14,16 +14,22 @@ export function resolveSshHelperBinary(
 	environment: { readonly resourcesPath?: string; readonly cwd: string; readonly override?: string } = {
 		resourcesPath: (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath,
 		cwd: process.cwd(),
-		override: process.env.VETTA_SSH_HELPER_DIR,
+		override: process.env.AGENT567_SSH_HELPER_DIR || process.env.VETTA_SSH_HELPER_DIR,
 	},
 ): string | undefined {
-	const relative = join(`${target.os}-${target.arch}`, "vetta-ssh-helper");
-	const candidates = [
-		environment.override ? join(environment.override, relative) : undefined,
-		environment.resourcesPath ? join(environment.resourcesPath, "ssh-helper", relative) : undefined,
+	const roots = [
+		environment.override,
+		environment.resourcesPath ? join(environment.resourcesPath, "ssh-helper") : undefined,
 		// dev：主进程的 cwd 是 apps/desktop，也可能是仓库根。
-		resolve(environment.cwd, "../ssh-helper/dist", relative),
-		resolve(environment.cwd, "apps/ssh-helper/dist", relative),
+		resolve(environment.cwd, "../ssh-helper/dist"),
+		resolve(environment.cwd, "apps/ssh-helper/dist"),
 	];
-	return candidates.find((candidate): candidate is string => candidate !== undefined && existsSync(candidate));
+	for (const root of roots) {
+		if (!root) continue;
+		for (const name of ["567-agent-ssh-helper", "vetta-ssh-helper"]) {
+			const path = join(root, `${target.os}-${target.arch}`, name);
+			if (statSync(path, { throwIfNoEntry: false })?.isFile()) return path;
+		}
+	}
+	return undefined;
 }

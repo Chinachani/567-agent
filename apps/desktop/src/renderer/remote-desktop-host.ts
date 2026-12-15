@@ -1,23 +1,31 @@
 import { RemoteInputOwnership } from "../shared/remote-input-ownership.js";
 import { RemoteDesktopCapture } from "./remote-desktop-capture.js";
 import { RemoteDesktopRoute } from "./remote-desktop-route.js";
+import { captureSystemScreen, releaseSystemScreen, type SystemScreenBridge } from "./wayland-screen-stream.js";
 
 declare global {
 	interface Window {
-		vettaRemoteDesktop?: {
+		agent567RemoteDesktop?: SystemScreenBridge & {
 			requestCapture(routeIndex: number): void;
 			onInput(message: unknown): void;
 		};
-		agent567RemoteDesktop?: Window["vettaRemoteDesktop"];
 	}
 }
 
 const params = new URLSearchParams(window.location.search);
 const sessionId = params.get("sessionId");
-const capture = new RemoteDesktopCapture(() => navigator.mediaDevices.getDisplayMedia({ video: true, audio: false }));
-capture.setRetained(params.get("retainCapture") === "true");
-window.addEventListener("vetta:remote-desktop:retain-capture", (event) => {
-	capture.setRetained((event as CustomEvent<unknown>).detail === true);
+let retained = params.get("retainCapture") === "true";
+const capture = new RemoteDesktopCapture(async () => {
+	if (params.get("systemScreen") === "true" && window.agent567RemoteDesktop) {
+		const stream = await captureSystemScreen(window.agent567RemoteDesktop);
+		if (stream) return stream;
+	}
+	return navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+}, releaseSystemScreen);
+capture.setRetained(retained);
+window.addEventListener("agent567:remote-desktop:retain-capture", (event) => {
+	retained = (event as CustomEvent<unknown>).detail === true;
+	capture.setRetained(retained);
 });
 let targets: string[];
 try {
@@ -48,7 +56,7 @@ const routes = targets.map(
 
 let inputEnabled = false;
 let pointerMode: "absolute" | "relative" = params.get("pointerMode") === "relative" ? "relative" : "absolute";
-window.addEventListener("vetta:remote-desktop:input-permission", (event) => {
+window.addEventListener("agent567:remote-desktop:input-permission", (event) => {
 	const detail = (event as CustomEvent<unknown>).detail;
 	if (typeof detail === "boolean") inputEnabled = detail;
 	else if (
@@ -70,7 +78,7 @@ for (const route of routes) {
 	void route.connect();
 }
 
-window.addEventListener("vetta:remote-desktop:capture-request", (event) => {
+window.addEventListener("agent567:remote-desktop:capture-request", (event) => {
 	const routeIndex = (event as CustomEvent<unknown>).detail;
 	if (typeof routeIndex !== "number" || !Number.isSafeInteger(routeIndex)) return;
 	void routes[routeIndex]?.startHost();

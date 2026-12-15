@@ -3,6 +3,7 @@ import type { ResponseCreateParamsStreaming } from "openai/resources/responses/r
 import type { Context, Model, Usage } from "../../types.js";
 import { buildCopilotDynamicHeaders, hasCopilotVisionInput } from "../github-copilot-headers.js";
 import { resolveProviderMaxRetries } from "../retry-policy.js";
+import { sseHeaders } from "../sse.js";
 import { convertResponsesMessages, convertResponsesTools } from "./messages.js";
 import type { OpenAIResponsesOptions } from "./options.js";
 
@@ -32,7 +33,7 @@ export function createOpenAIResponsesClient(
 		apiKey,
 		baseURL: model.gatewayUrl || model.baseUrl,
 		dangerouslyAllowBrowser: true,
-		defaultHeaders: headers,
+		defaultHeaders: sseHeaders(headers),
 		fetch: options?.fetch,
 		maxRetries: resolveProviderMaxRetries(options?.maxRetries),
 	});

@@ -88,7 +88,27 @@ describe("session migration backup", () => {
 		}
 	});
 
-	it("rejects duplicate sessions and unknown message references", () => {
+	it("recognizes the 567 envelope and rejects unknown headers and truncated backups", () => {
+		const archive = encryptSessionMigrationArchive(Buffer.from("{}"), "passphrase-567");
+		expect(archive.subarray(0, 14).toString("ascii")).toBe("567CHATBACKUP1");
+		expect(() => decryptSessionMigrationArchive(archive.subarray(0, 30), "passphrase-567")).toThrow(
+			/unsupported|not a supported/i,
+		);
+		archive[0] ^= 1;
+		expect(() => decryptSessionMigrationArchive(archive, "passphrase-567")).toThrow(/unsupported|not a supported/i);
+	});
+
+	it("accepts the original unversioned payload and v1 but rejects unknown versions and dangling messages", () => {
+		const payload = { exportedAtEpochMs: 1, sessions: [], messages: [] };
+		const parse = (fields: Record<string, unknown>) =>
+			parseSessionMigrationArchive(Buffer.from(JSON.stringify({ ...payload, ...fields })));
+		expect(parse({})).toEqual({ ...payload, schemaVersion: 1 });
+		expect(parse({ schemaVersion: 1 })).toEqual({ ...payload, schemaVersion: 1 });
+		expect(() => parse({ schemaVersion: 2 })).toThrow(/version/i);
+		expect(() => parse({ messages: [{ sessionId: "missing", items: [] }] })).toThrow(/unknown session reference/i);
+	});
+
+	it("rejects duplicate sessions", () => {
 		const duplicate = {
 			schemaVersion: 1,
 			exportedAtEpochMs: 1,

@@ -1,7 +1,7 @@
 import type { ConversationEvent } from "@vetta-org/plugin-sdk";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const RUNTIME_STATE_KEY = "__vettaPluginHostBridgeRuntimeState_v2";
+const RUNTIME_STATE_KEY = "__agent567PluginHostBridgeRuntimeState_v2";
 
 // This fixture exercises conversation events and never renders the picker UI.
 vi.mock("./PluginModelPicker", () => ({ PluginModelPicker: () => null }));

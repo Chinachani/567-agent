@@ -45,7 +45,7 @@ export interface SshAskpassChannel {
 export function createSshAskpassChannel(resolve: SshPromptResolver): SshAskpassChannel {
 	const token = randomBytes(32).toString("hex");
 	// 路径要短：Unix socket 的 sun_path 在 macOS 上只有 104 字节。
-	const socketPath = join(tmpdir(), `vetta-askpass-${randomBytes(8).toString("hex")}.sock`);
+	const socketPath = join(tmpdir(), `567-askpass-${randomBytes(8).toString("hex")}.sock`);
 	rmSync(socketPath, { force: true });
 
 	const server: Server = createServer((socket) => handleConnection(socket, token, resolve));

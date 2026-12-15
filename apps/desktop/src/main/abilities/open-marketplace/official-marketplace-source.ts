@@ -6,7 +6,8 @@
  */
 
 /** 内置来源的固定 id：缓存目录、升级对账和默认 IPC 参数都以它为准。 */
-export const DEFAULT_MARKETPLACE_SOURCE_ID = "vetta-official";
+export const DEFAULT_MARKETPLACE_SOURCE_ID = "567-official";
+export const LEGACY_MARKETPLACE_SOURCE_ID = "vetta-official";
 export const OFFICIAL_MARKETPLACE_REPOSITORY = "https://github.com/Chinachani/567-agent-marketplace";
 export const OFFICIAL_MARKETPLACE_NAME = "567 Agent 官方能力市场";
 export const OFFICIAL_MARKETPLACE_REF = "main";

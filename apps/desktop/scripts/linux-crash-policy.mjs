@@ -1,11 +1,11 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-// The legacy path is also read by current Apport. Exact executable matching
-// prevents a crash dialog from respawning Chromium child arguments, without
-// disabling crash reporting for any other application.
+// Match the packaged Electron executable exactly. This prevents a crash
+// notifier from respawning Chromium child arguments as a standalone app
+// without disabling crash reporting for any other application.
 export const APPORT_POLICY_PATH = "/etc/apport/blacklist.d/567-agent";
-export const LINUX_EXECUTABLE_PATH = "/opt/567-agent/567-agent";
+export const LINUX_EXECUTABLE_PATH = "/opt/567-agent/567-agent-gui";
 export const APPORT_POLICY_CONTENT = `# Chromium child processes must not be restarted as standalone applications.\n${LINUX_EXECUTABLE_PATH}\n`;
 
 export async function stageLinuxCrashPolicy(stageDirectory) {

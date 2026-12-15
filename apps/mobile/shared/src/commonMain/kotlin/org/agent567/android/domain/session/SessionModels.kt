@@ -34,11 +34,19 @@ data class ChatSession(
     val remoteSessionId: String? = null,
     /** This mirror represents a new Desktop session initiated from the mobile app. */
     val remoteSessionCreatedOnMobile: Boolean = false,
+    /** The local Android project visible to this conversation, if any. */
+    val workspaceProjectId: String? = null,
+    /** False only for records written before conversation-level project binding existed. */
+    val workspaceBindingInitialized: Boolean = true,
     /** A desktop turn whose prompt may have been accepted while the mobile stream was lost. */
     val pendingRemoteTurn: PendingRemoteTurn? = null,
     val titleManuallyEdited: Boolean = false,
     val context: MobileSessionContext = MobileSessionContext(),
-)
+    /** Owner of a long-lived assistant conversation. Zero represents the signed-out workspace. */
+    val assistantOwnerId: Long? = null,
+) {
+    fun isVisibleTo(userId: Long): Boolean = assistantOwnerId == null || assistantOwnerId == userId
+}
 
 data class PendingRemoteTurn(
     val turnId: String,
@@ -95,6 +103,9 @@ data class LocalMessage(
     val toolCallId: String? = null,
     /** 保留只有终态回执、尚未匹配到电脑历史的本机回复。 */
     val awaitingDesktopHistory: Boolean = false,
+    val continuesAssistantId: String? = null,
+    /** Committed additions to this prompt, used to reconcile a draft after a process exit. */
+    val insertedInputIds: List<String> = emptyList(),
 ) {
     /** A projection only: old records retain their original source and image attachments. */
     val conversationText: String
@@ -136,6 +147,8 @@ data class ToolTrace(
     val arguments: String? = null,
     val result: String? = null,
     val phaseLabel: String? = null,
+    /** UTF-16 position in the displayed reply when the call first appeared. Older traces have no anchor. */
+    val textOffset: Int? = null,
 )
 
 data class PendingQuestion(
@@ -143,6 +156,8 @@ data class PendingQuestion(
     val requestId: String,
     val questions: List<ChatQuestion>,
     val selections: Map<String, List<String>> = emptyMap(),
+    val isSandboxApproval: Boolean = false,
+    val customAnswers: Map<String, String> = emptyMap(),
 )
 
 expect fun nowEpochMs(): Long

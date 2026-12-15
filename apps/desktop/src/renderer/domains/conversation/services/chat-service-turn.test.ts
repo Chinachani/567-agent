@@ -2,7 +2,9 @@ import { createConversationAgentMessage, createConversationUserMessage } from "@
 import type { ChatConversationItem } from "@shared/store/atoms";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+	appendError,
 	appendTextDelta,
+	finalizeMessage,
 	finishAssistantTurn,
 	getActiveAssistantTurnStartedAt,
 	resetStreamState,
@@ -102,10 +104,39 @@ describe("assistant turn projection", () => {
 	it("keeps aborted then agent_end terminal events idempotent", () => {
 		const startedAt = 1_700_000_000_000;
 		const started = startAssistantTurn([createConversationUserMessage({ id: "user-1", text: "work" })], startedAt);
-		const aborted = finishAssistantTurn(started, startedAt + 5_000);
+		const aborted = finishAssistantTurn(started, startedAt + 5_000, true);
 
 		expect(getActiveAssistantTurnStartedAt(aborted)).toBeUndefined();
 		expect(finishAssistantTurn(aborted, startedAt + 8_000)).toBe(aborted);
-		expect(aborted.at(-1)).toMatchObject({ kind: "agent", durationSeconds: 5 });
+		expect(aborted.at(-1)).toMatchObject({ kind: "agent", phase: "aborted", durationSeconds: 5 });
+	});
+
+	it.each(["length", "aborted", "error"])("keeps %s from the final message through agent_end", (reason) => {
+		const started = startAssistantTurn([createConversationUserMessage({ id: "user", text: "work" })], 10);
+		const final = finalizeMessage(appendTextDelta(started, "partial"), [], undefined, reason);
+		expect(finishAssistantTurn(final, 20).at(-1)).toMatchObject({
+			phase: reason === "length" ? "completed" : reason === "error" ? "failed" : "aborted",
+			outputTruncated: reason === "length",
+			text: "partial",
+		});
+	});
+
+	it("keeps the partial response and its error together when a failed receipt arrives after agent_end", () => {
+		const started = startAssistantTurn([createConversationUserMessage({ id: "user", text: "work" })], 10);
+		const failed = appendError(appendTextDelta(started, "partial"), "offline", undefined, "turn");
+		resetStreamState();
+		const ended = finishAssistantTurn(failed, 20);
+		const receipt = appendError(ended, "offline", undefined, "turn", { origin: "provider" });
+		expect(receipt).toHaveLength(2);
+		expect(receipt.at(-1)).toMatchObject({
+			phase: "failed",
+			blocks: [
+				{ type: "text", text: "partial" },
+				{ type: "error", turnId: "turn", details: { origin: "provider" } },
+			],
+		});
+		const next = createConversationUserMessage({ id: "new", text: "new question" });
+		const later = appendError([...receipt, next], "offline", undefined, "turn");
+		expect(later.at(-1)).toBe(next);
 	});
 });

@@ -20,9 +20,9 @@ export function readDeclaredSkillIconReference(content: string): string | undefi
 	if (!frontmatter) return undefined;
 	const parsed: unknown = parse(frontmatter);
 	if (!isRecord(parsed) || !isRecord(parsed.metadata)) return undefined;
-	const vetta = parsed.metadata.vetta;
-	if (!isRecord(vetta) || !isRecord(vetta.presentation)) return undefined;
-	const icon = vetta.presentation.icon;
+	const metadata = parsed.metadata.agent567 ?? parsed.metadata.vetta;
+	if (!isRecord(metadata) || !isRecord(metadata.presentation)) return undefined;
+	const icon = metadata.presentation.icon;
 	return typeof icon === "string" && icon.trim() ? icon.trim() : undefined;
 }
 

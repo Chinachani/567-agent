@@ -28,6 +28,7 @@ vi.mock("@shared/components/ModelSelect/useModelOptions", () => {
 		option("cli-proxy-api.responses", "gpt-5.5"),
 		option("cli-proxy-api.google", "gemini-3.1-flash-image"),
 		option("openai", "gpt-image-2"),
+		{ ...option("proxy", "relay/Nano Banana Pro/4K"), imageOnly: false },
 		option("567api_image", "nano-banana-2.1"),
 		option("567api_image", "seedream-v5.5"),
 	];
@@ -78,9 +79,9 @@ it("hides pure image generation models from the conversation picker", () => {
 });
 
 
-it("replaces a saved drawing model with a conversational default", () => {
+it.each(["567api_image/seedream-v5.5", "567api_image/legacy", "proxy/relay/Nano Banana Pro/4K"])("replaces saved drawing model %s with a conversational default", (key) => {
 	const store = createStore();
-	store.set(selectedModelAtom, "567api_image/seedream-v5.5");
+	store.set(selectedModelAtom, key);
 	const wrapper = ({ children }: { children: ReactNode }) => <Provider store={store}>{children}</Provider>;
 	renderHook(() => useModelSelectorModel({ updateActiveSession: false }), { wrapper });
 	expect(store.get(selectedModelAtom)).toBe("cli-proxy-api.google/gemini-3.8-flash-high");

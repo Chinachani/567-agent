@@ -7,7 +7,7 @@
 | 范围 | 路径 |
 |------|------|
 | 全局 | `~/.567agent/agent/mcp.json` |
-| 项目 | `<cwd>/.vetta/mcp.json` |
+| 项目 | `<cwd>/.567agent/mcp.json`，仅在文件缺失时读取旧的 `<cwd>/.vetta/mcp.json` |
 
 项目覆盖同名全局项。示例：`mcp.example.json`。
 
@@ -48,12 +48,12 @@
   `server/discover`、CacheableResult、MRTR、取消和 subscriptions。
 - Modern Tool、Resource、Prompt 的 `input_required` 由统一 MRTR 状态机处理。Legacy Server Request 继续兼容
   Elicitation、Sampling 和 Roots；Desktop 只为当前项目暴露 Root，Sampling 必须由宿主显式注入审批策略。
-- MCP Tasks 与 Vetta 后台命令任务分开管理。Tool 创建 Task 后会轮询、处理输入、支持取消，并在 Desktop 活动面板投影
+- MCP Tasks 与 567 Agent 后台命令任务分开管理。Tool 创建 Task 后会轮询、处理输入、支持取消，并在 Desktop 活动面板投影
   最小可恢复状态；远端 taskId 和正文不进入 Renderer。
 
 ## ToolResult 内容与图片
 
-Vetta 支持 MCP ToolResult 中的 `text`、`image`、`audio`、`resource_link` 和嵌入 `resource` 内容。
+567 Agent 支持 MCP ToolResult 中的 `text`、`image`、`audio`、`resource_link` 和嵌入 `resource` 内容。
 
 - `image` 会进入 Runtime 的图片内容，并继续传给支持图片输入的 AI Provider；Desktop 工具结果展开区也会显示图片预览。
 - MIME 为 `image/*` 的嵌入资源 blob 会按图片处理。

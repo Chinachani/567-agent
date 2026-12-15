@@ -15,7 +15,7 @@
 权限：`ui.slot.header-action`、`agent.command.run`（只声明了 `open` 一个命令，用户可在插件设置里关掉），要求 Plugin API `^2.9.0`。
 
 ```bash
-bun run build   # 生成 dist/ 与 release/open-in-app-<version>.vettapkg
+bun run build   # 生成 dist/ 与 release/open-in-app-<version>.567plugin
 bun run test
 bun run check
 ```

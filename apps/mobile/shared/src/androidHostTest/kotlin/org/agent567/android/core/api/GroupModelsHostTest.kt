@@ -98,7 +98,7 @@ class GroupModelsHostTest {
                 preferences.authRefreshToken = outcome.refreshToken
                 outcome.user?.let { user ->
                     preferences.authUsername = user.nickname.ifBlank { user.username }
-                    preferences.authQuotaUsd = user.quotaUsd
+                    preferences.authQuota = user.quota
                     preferences.authUserId = user.id
                 }
             },

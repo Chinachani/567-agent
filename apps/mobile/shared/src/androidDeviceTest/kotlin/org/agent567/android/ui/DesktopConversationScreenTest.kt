@@ -1,17 +1,22 @@
 package org.agent567.android.ui
 
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasScrollAction
@@ -37,6 +42,7 @@ import org.agent567.android.domain.session.MessageStatus
 import org.agent567.android.domain.session.PendingQuestion
 import org.agent567.android.domain.session.ToolTrace
 import org.agent567.android.ui.chat.ChatScreen
+import org.agent567.android.ui.chat.MarkdownContent
 import org.agent567.android.ui.connect.DeviceDetailScreen
 import org.agent567.android.ui.connect.NewConversationScreen
 import org.agent567.android.ui.i18n.Str
@@ -121,19 +127,21 @@ class DesktopConversationScreenTest {
         }
 
         composeRule.onNodeWithContentDescription(Str.copyContent).assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
-        composeRule.onNodeWithText("val answer = 42").assertIsDisplayed()
+        composeRule.onNodeWithText("val answer = 42").performScrollTo().assertIsDisplayed()
         composeRule.waitUntil(5_000) {
             composeRule.onAllNodesWithText("状态", substring = true).fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithText("状态", substring = true).assertExists()
         composeRule.onNodeWithText("查看文档").assertExists()
-        composeRule.onNodeWithContentDescription(Str.copy).performClick()
+        composeRule.onNodeWithContentDescription(Str.copy).performScrollTo().performClick()
         composeRule.onNodeWithContentDescription(Str.copied).assertIsDisplayed()
         composeRule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).performScrollToNode(hasText(Str.toolActivity))
         composeRule.onNodeWithText(Str.toolActivity).performClick()
-        composeRule.onNodeWithText("读取文件 · README.md · 已完成 · 读取文件内容").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithContentDescription(Str.showToolDetails).performScrollTo().performClick()
-        composeRule.onNodeWithText("{\"path\":\"README.md\"}").assertIsDisplayed()
+        val fileRow = hasText("读取文件 · README.md · 已完成 · 读取文件内容")
+        composeRule.onNode(fileRow and hasContentDescription(Str.showToolDetails))
+            .performScrollTo().assertIsDisplayed().performTouchInput { click() }
+        composeRule.onNode(fileRow and hasContentDescription(Str.hideToolDetails)).assertIsDisplayed()
+        composeRule.onNodeWithText("{\"path\":\"README.md\"}").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("需要你的确认").assertIsDisplayed()
         composeRule.onNodeWithText("继续执行吗？").assertIsDisplayed()
         composeRule.onNodeWithText("提交").assertIsDisplayed().assertIsEnabled()
@@ -144,7 +152,7 @@ class DesktopConversationScreenTest {
     @Test
     fun desktopDetailShowsConnectedStateAndStartsConversation() {
         var started = false
-        var disconnected = false
+        var removals = 0
         var backed = false
         composeRule.setContent {
             Agent567Theme(ThemeMode.Light) {
@@ -160,7 +168,7 @@ class DesktopConversationScreenTest {
                             latencyMs = 12,
                         ),
                     onBack = { backed = true },
-                    onDisconnect = { disconnected = true },
+                    onDisconnect = { removals++ },
                     onNewChat = { started = true },
                     autoRequestDesktopScreen = false,
                     onOpenCapabilities = {},
@@ -173,10 +181,60 @@ class DesktopConversationScreenTest {
         composeRule.onNodeWithText(Str.mobileRequestPreview).performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText(Str.startConversation).performScrollTo().performClick()
         assertTrue(started)
-        composeRule.onNodeWithText(Str.disconnect).performScrollTo().performClick()
-        assertTrue(disconnected)
+        composeRule.onNodeWithText("移除设备").performScrollTo().performClick()
+        composeRule.onNodeWithText("删除本机上的配对记录", substring = true).assertIsDisplayed()
+        composeRule.runOnIdle { assertEquals(0, removals) }
+        composeRule.onNodeWithText(Str.cancel).performClick()
+        composeRule.onNodeWithText("确认移除").assertDoesNotExist()
+        composeRule.runOnIdle { assertEquals(0, removals) }
+        composeRule.onNodeWithText("移除设备").performScrollTo().performClick()
+        composeRule.onNodeWithText("确认移除").performClick()
+        composeRule.onNodeWithText("确认移除").assertDoesNotExist()
+        composeRule.runOnIdle { assertEquals(1, removals) }
         composeRule.onNodeWithContentDescription(Str.back).performClick()
         assertTrue(backed)
+    }
+
+    @Test
+    fun deviceDetailOffersReconnectOnlyForAnOfflineDeviceWithACallback() {
+        val device = mutableStateOf(DesktopDevice("pc", "工作电脑", "Linux", "", DeviceStatus.Offline))
+        val canReconnect = mutableStateOf(false)
+        var attempts = 0
+        val reconnect: () -> Unit = {
+            attempts++
+            device.value = device.value.copy(status = DeviceStatus.Connecting)
+        }
+        composeRule.setContent {
+            Agent567Theme(ThemeMode.Dark) {
+                DeviceDetailScreen(
+                    device = device.value,
+                    autoRequestDesktopScreen = false,
+                    onBack = {},
+                    onDisconnect = {},
+                    onNewChat = {},
+                    onOpenCapabilities = {},
+                    onReconnect = if (canReconnect.value) reconnect else null,
+                )
+            }
+        }
+
+        composeRule.onNodeWithText(Str.remoteReconnect).assertDoesNotExist()
+        composeRule.runOnIdle {
+            canReconnect.value = true
+            device.value = device.value.copy(temporary = true)
+        }
+        composeRule.onNodeWithText(Str.remoteReconnect).assertDoesNotExist()
+        composeRule.onNodeWithText(Str.temporaryDesktopHint).assertIsDisplayed()
+        composeRule.runOnIdle { device.value = device.value.copy(temporary = false) }
+        composeRule.onNodeWithText(Str.remoteReconnect).assertIsDisplayed().performClick()
+        composeRule.onNodeWithText(Str.connectingDesktop).assertIsDisplayed()
+        composeRule.onNodeWithText(Str.remoteReconnect).assertDoesNotExist()
+        composeRule.runOnIdle {
+            assertEquals(1, attempts)
+            device.value = device.value.copy(status = DeviceStatus.Online)
+        }
+        composeRule.onNodeWithText(Str.deviceConnected).assertIsDisplayed()
+        composeRule.onNodeWithText(Str.remoteReconnect).assertDoesNotExist()
     }
 
     @Test
@@ -481,6 +539,8 @@ class DesktopConversationScreenTest {
             }
         }
 
+        composeRule.onNodeWithText(Str.desktopToolsTitle).assertIsDisplayed()
+        composeRule.onNodeWithText(Str.desktopToolsDesc).assertIsDisplayed()
         assertEquals(0, composeRule.onAllNodesWithText(device.host).fetchSemanticsNodes().size)
         composeRule.onNodeWithText(Str.startConversation).performScrollTo().performClick()
         assertTrue(startedDevice == device.id)
@@ -506,6 +566,72 @@ class DesktopConversationScreenTest {
         composeRule.onNodeWithText(Str.noAvailableDesktop).assertIsDisplayed()
         composeRule.onNodeWithText(Str.connectDesktop).performClick()
         assertTrue(connectRequested)
+    }
+
+    @Test
+    fun desktopReplyShowsQuotedTextAndIndividualTableCellsWhileStreamingAndAfterwards() {
+        val streaming = mutableStateOf(true)
+        composeRule.setContent {
+            Agent567Theme(ThemeMode.Light) {
+                MarkdownContent("> **请确认**\r\n| 名称 | 状态 |\r\n| --- | --- |\r\n| 模型 | 可用 |", streaming = streaming.value)
+            }
+        }
+        for (live in listOf(true, false)) {
+            composeRule.runOnIdle { streaming.value = live }
+            composeRule.waitUntil(5_000) { composeRule.onAllNodesWithText("可用", substring = true).fetchSemanticsNodes().isNotEmpty() }
+            composeRule.onNodeWithText("请确认", substring = true).assertIsDisplayed()
+            composeRule.onNodeWithText("名称", substring = true).assertIsDisplayed()
+            composeRule.onNodeWithText("可用", substring = true).assertIsDisplayed()
+            composeRule.onAllNodesWithText("---", substring = true).assertCountEquals(0)
+        }
+    }
+
+    @Test
+    fun desktopModelPickerDisambiguatesMatchingNamesByGroup() {
+        val first = LlmModel("main/route", "route", "同名模型", "567", groupName = "主力")
+        val second = first.copy(id = "backup/route", groupName = "备用")
+        var selected: String? = null
+        composeRule.setContent {
+            Agent567Theme(ThemeMode.Light) {
+                ChatScreen(title = "电脑", surface = ChatSurface.Desktop, messages = emptyList(), draft = "",
+                    pendingImages = emptyList(), isStreaming = false, models = listOf(first, second), selectedModel = first,
+                    modelPickerOpen = true, chatError = null, onDraftChange = {}, onSend = {}, onStop = {}, onBack = {},
+                    onOpenModelPicker = {}, onCloseModelPicker = {}, onSelectModel = { selected = it.id },
+                    onErrorAction = {}, onDismissError = {}, onImagesPicked = {}, onRemovePendingImage = {})
+            }
+        }
+        composeRule.onNodeWithText("主力").assertIsDisplayed()
+        composeRule.onNodeWithText("备用").performScrollTo().assertIsDisplayed()
+        composeRule.onAllNodesWithText("同名模型")[1].performScrollTo().performClick()
+        assertEquals(second.id, selected)
+    }
+
+    @Test
+    fun pickerShowsCapabilitiesAndOnlySupportedEffortsAndResetsToDefault() {
+        val model = mutableStateOf(LlmModel("route", "model", "对话模型", "分组", reasoning = true,
+            reasoningLevels = listOf("none", "low", "high", "native"), input = listOf("text", "image"),
+            tools = true, contextWindow = 128000))
+        composeRule.setContent {
+            Agent567Theme(ThemeMode.Light) {
+                ChatScreen(title = "会话", surface = ChatSurface.Cloud, messages = emptyList(), draft = "",
+                    pendingImages = emptyList(), isStreaming = false, models = listOf(model.value), selectedModel = model.value,
+                    modelPickerOpen = true, chatError = null, onDraftChange = {}, onSend = {}, onStop = {}, onBack = {},
+                    onOpenModelPicker = {}, onCloseModelPicker = {}, onSelectModel = {},
+                    onSelectReasoning = { target, choice -> model.value = target.copy(selectedReasoningLevel = choice) },
+                    onErrorAction = {}, onDismissError = {}, onImagesPicked = {}, onRemovePendingImage = {})
+            }
+        }
+        composeRule.onNodeWithText("跟随模型默认").performScrollTo().assertIsSelected()
+        composeRule.onNodeWithText("高").performScrollTo().performClick().assertIsSelected()
+        assertEquals("high", model.value.selectedReasoningLevel)
+        composeRule.onNodeWithText("native").performScrollTo().performClick().assertIsSelected()
+        composeRule.onAllNodesWithText("极高").assertCountEquals(0)
+        composeRule.onNodeWithText("跟随模型默认").performScrollTo().performClick().assertIsSelected()
+        assertEquals(null, model.value.selectedReasoningLevel)
+        composeRule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex) and
+            androidx.compose.ui.test.hasAnyDescendant(hasText("跟随模型默认")))
+            .performScrollToNode(hasText("上下文 128,000 · 可调思考 · 识图 · 工具调用"))
+        composeRule.onNodeWithText("上下文 128,000 · 可调思考 · 识图 · 工具调用").assertIsDisplayed()
     }
 
     @Test

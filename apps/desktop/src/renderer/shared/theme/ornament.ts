@@ -1,3 +1,5 @@
+import { readPreference, writePreference } from "@shared/lib/local-preferences";
+
 /**
  * 装饰件（Ornament）：新会话页输入框上方那块「可任意替换的挂饰位」。
  *
@@ -9,7 +11,7 @@
 
 export type OrnamentId = "blaze" | "hand" | "mario" | "none" | "orbit" | "torch" | "well";
 
-export const ORNAMENT_STORAGE_KEY = "vetta-hero-ornament";
+export const ORNAMENT_STORAGE_KEY = "agent567-hero-ornament";
 
 /** 默认挂上「燃烧」：首次打开时它最能说明这块位置是活的，空着会让 hero 显得没做完。 */
 export const DEFAULT_ORNAMENT_ID: OrnamentId = "blaze";
@@ -50,14 +52,14 @@ export function isOrnamentId(value: string | null | undefined): value is Ornamen
 }
 
 export function getStoredOrnamentId(): OrnamentId {
-	const stored = localStorage.getItem(ORNAMENT_STORAGE_KEY);
+	const stored = readPreference(ORNAMENT_STORAGE_KEY);
 	if (stored === "vivi") {
-		localStorage.setItem(ORNAMENT_STORAGE_KEY, "none");
+		writePreference(ORNAMENT_STORAGE_KEY, "none");
 		return "none";
 	}
 	return isOrnamentId(stored) ? stored : DEFAULT_ORNAMENT_ID;
 }
 
 export function setStoredOrnamentId(id: OrnamentId): void {
-	localStorage.setItem(ORNAMENT_STORAGE_KEY, id);
+	writePreference(ORNAMENT_STORAGE_KEY, id);
 }

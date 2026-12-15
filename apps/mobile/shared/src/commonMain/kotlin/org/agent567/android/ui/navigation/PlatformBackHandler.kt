@@ -7,12 +7,3 @@ expect fun PlatformBackHandler(
     enabled: Boolean,
     onBack: () -> Unit,
 )
-
-fun AppRoute.hasInAppBackDestination(): Boolean =
-    when (this) {
-        AppRoute.Boot,
-        AppRoute.Welcome,
-        is AppRoute.Main,
-        -> false
-        else -> true
-    }

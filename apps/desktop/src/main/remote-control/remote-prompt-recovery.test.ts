@@ -50,15 +50,18 @@ describe("task recovery snapshots", () => {
 		const recovery = new RemotePromptRecovery();
 		recovery.start("t", "s", "fingerprint");
 		recovery.record("t", { type: "delta", text: "Hello" });
-		recovery.record("t", { type: "input", payload: { requestId: "q", questions: [] } });
-		expect(recovery.read("t", "other")).toEqual({ found: false });
-		expect(recovery.read("t", "s")).toMatchObject({ text: "Hello", input: { requestId: "q" }, truncated: false });
-		recovery.answered("other", "q");
-		expect(recovery.read("t", "s")).toMatchObject({ input: { requestId: "q" } });
-		recovery.answered("s", "q");
+		const readQuestion = vi.fn(() => ({ requestId: "q", questions: [] }));
+		expect(recovery.read("t", "other", undefined, readQuestion)).toEqual({ found: false });
+		expect(readQuestion).not.toHaveBeenCalled();
+		expect(recovery.read("t", "s", undefined, readQuestion)).toMatchObject({
+			text: "Hello",
+			input: { requestId: "q" },
+			truncated: false,
+		});
 		expect(recovery.read("t", "s")).toMatchObject({ input: null });
 		recovery.record("t", { type: "state", payload: { state: "completed" } });
-		expect(recovery.read("t", "s")).toMatchObject({ state: "completed", input: null });
+		expect(recovery.read("t", "s", undefined, readQuestion)).toMatchObject({ state: "completed", input: null });
+		expect(readQuestion).toHaveBeenCalledOnce();
 	});
 	it("bounds the complete serialized frame including escaped text and all tools", () => {
 		const recovery = new RemotePromptRecovery();
@@ -69,8 +72,7 @@ describe("task recovery snapshots", () => {
 				type: "tool",
 				payload: { toolCallId: `tool-${i}`, detail: "x".repeat(8000), result: "y".repeat(8000) },
 			});
-		recovery.record("t", { type: "input", payload: { requestId: "q", questions: [] } });
-		const response = recovery.read("t", "s");
+		const response = recovery.read("t", "s", undefined, () => ({ requestId: "q", questions: [] }));
 		expect(
 			Buffer.byteLength(
 				JSON.stringify({ type: "response", payload: response, eventCursor: { publisherId: "p", sequence: 3 } }),

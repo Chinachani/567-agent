@@ -458,7 +458,7 @@ class ResponsesSignatureRecoveryHostTest {
                         sendJson(exchange, 200, """{"success":true,"data":["$MODEL"]}""")
                     } else if (path == "/api/user/self") {
                         sendJson(exchange, 200, """{"success":true,"data":{"id":7,"username":"test","quota":500000,"group":"vip"}}""")
-                    } else if (path == "/api/user/groups") {
+                    } else if (path == "/api/user/self/groups") {
                         sendJson(exchange, 200, """{"success":true,"data":{"vip":{"desc":"","ratio":1}}}""")
                     } else {
                         sendJson(exchange, 200, """{"success":true,"data":{}}""")
@@ -599,7 +599,7 @@ class ResponsesSignatureRecoveryHostTest {
                     assertEquals(6, chatBodies.size)
                     val pairInput = chatBodies[4].getValue("input").jsonArray
                     assertEquals(
-                        listOf("user", "reasoning", "assistant", "function_call", "function_call_output", "user"),
+                        listOf("system", "user", "reasoning", "assistant", "function_call", "function_call_output", "user"),
                         inputTypes(pairInput),
                     )
                     assertFalse(pairInput.toString().contains("call_orphan"))
@@ -675,7 +675,7 @@ class ResponsesSignatureRecoveryHostTest {
                         }
                         path == "/api/user/models" -> sendJson(exchange, 200, """{"success":true,"data":["$MODEL","gpt-image-2"]}""")
                         path == "/api/user/self" -> sendJson(exchange, 200, """{"success":true,"data":{"id":7,"username":"test","quota":500000,"group":"vip"}}""")
-                        path == "/api/user/groups" -> sendJson(exchange, 200, """{"success":true,"data":{"vip":{"desc":"","ratio":1}}}""")
+                        path == "/api/user/self/groups" -> sendJson(exchange, 200, """{"success":true,"data":{"vip":{"desc":"","ratio":1}}}""")
                         else -> sendJson(exchange, 200, """{"success":true,"data":{}}""")
                     }
                 }

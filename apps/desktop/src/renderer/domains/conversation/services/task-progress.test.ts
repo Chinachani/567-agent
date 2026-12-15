@@ -1,6 +1,7 @@
 import type { ChatConversationItem } from "@shared/store/atoms";
 import { describe, expect, it } from "vitest";
-import { projectTaskProgress } from "./task-progress";
+import { historyToChat } from "./chat-service";
+import { continuationExcerpt, projectTaskProgress } from "./task-progress";
 
 const reply = (phase: "streaming" | "failed" | "aborted" | "completed" = "streaming"): ChatConversationItem => ({
 	kind: "agent",
@@ -19,7 +20,7 @@ describe("task progress from canonical conversation facts", () => {
 			expect(projectTaskProgress({ messages: [reply()], busy: true, [phase]: true })).toMatchObject({
 				phase,
 				running: false,
-				canContinue: false,
+				recovery: null,
 			});
 		},
 	);
@@ -41,7 +42,7 @@ describe("task progress from canonical conversation facts", () => {
 		message.phase = "completed";
 		expect(projectTaskProgress({ messages, busy: false })).toMatchObject({
 			phase: "replyComplete",
-			canContinue: true,
+			recovery: "history",
 		});
 	});
 	it("treats manual compaction as active even when the previous turn is idle or failed", () => {
@@ -52,15 +53,15 @@ describe("task progress from canonical conversation facts", () => {
 			expect(projectTaskProgress({ messages: [message], busy: false, compacting: true })).toEqual({
 				phase: "compacting",
 				running: true,
-				canContinue: false,
+				recovery: null,
 			});
 		}
 	});
 
 	it("offers explicit recovery for a failed/stopped reply, but protects persistence failure and paused input queues", () => {
 		const message = reply("failed");
-		expect(projectTaskProgress({ messages: [message], busy: false })?.canContinue).toBe(true);
-		expect(projectTaskProgress({ messages: [message], busy: false, queuePaused: true })?.canContinue).toBe(false);
+		expect(projectTaskProgress({ messages: [message], busy: false })?.recovery).toBe("partial");
+		expect(projectTaskProgress({ messages: [message], busy: false, queuePaused: true })?.recovery).toBeNull();
 		if (message.kind !== "agent") throw new Error("fixture");
 		message.blocks.push({
 			type: "error",
@@ -69,7 +70,7 @@ describe("task progress from canonical conversation facts", () => {
 			kind: "unknown",
 			details: { code: "TURN_PERSISTENCE" },
 		});
-		expect(projectTaskProgress({ messages: [message], busy: false })?.canContinue).toBe(false);
+		expect(projectTaskProgress({ messages: [message], busy: false })?.recovery).toBeNull();
 		expect(projectTaskProgress({ messages: [reply()], busy: false })?.phase).toBe("stopped");
 		expect(projectTaskProgress({ messages: [reply("aborted")], busy: false })?.phase).toBe("stopped");
 	});
@@ -86,7 +87,8 @@ describe("task progress from canonical conversation facts", () => {
 				text: "next",
 			},
 		];
-		expect(projectTaskProgress({ messages, busy: true })).toMatchObject({ phase: "waiting", canContinue: false });
+		expect(projectTaskProgress({ messages, busy: true })).toMatchObject({ phase: "waiting", recovery: null });
+		expect(projectTaskProgress({ messages, busy: false })).toBeNull();
 		expect(projectTaskProgress({ messages: [], busy: false })).toBeNull();
 	});
 	it("distinguishes a terminal tool failure from an earlier error the assistant has already handled", () => {
@@ -95,7 +97,7 @@ describe("task progress from canonical conversation facts", () => {
 		message.blocks.push({ type: "tool_call", toolCallId: "tool", toolName: "bash", args: {}, status: "error" });
 		expect(projectTaskProgress({ messages: [message], busy: false })).toMatchObject({
 			phase: "failed",
-			canContinue: true,
+			recovery: "partial",
 		});
 		message.blocks.push({
 			type: "text",
@@ -103,5 +105,49 @@ describe("task progress from canonical conversation facts", () => {
 			text: "Explained the failed check and completed the requested report.",
 		});
 		expect(projectTaskProgress({ messages: [message], busy: false })?.phase).toBe("replyComplete");
+	});
+	it.each(["length", "aborted", "error"])(
+		"restores a partial %s answer and quotes only the visible ending",
+		(stopReason) => {
+			const messages = historyToChat([
+				{
+					role: "assistant",
+					stopReason,
+					content: [
+						{ type: "thinking", thinking: "private" },
+						{ type: "text", text: `begin${"🍎".repeat(239)}尾` },
+					],
+				},
+			]);
+			const answer = messages.at(-1);
+			if (answer?.kind !== "agent") throw new Error("fixture");
+			expect(projectTaskProgress({ messages, busy: false })?.recovery).toBe("partial");
+			expect(continuationExcerpt(answer)).toBe(`${"🍎".repeat(239)}尾`);
+		},
+	);
+	it("never borrows progress from a previous turn or from diagnostics and thinking", () => {
+		const messages = historyToChat([
+			{ role: "assistant", content: [{ type: "text", text: "Previous result" }] },
+			{ role: "user", content: "new task" },
+			{
+				role: "assistant",
+				stopReason: "error",
+				errorMessage: "Offline",
+				content: [
+					{ type: "thinking", thinking: "planning" },
+					{ type: "text", text: "  " },
+				],
+			},
+		]);
+		expect(projectTaskProgress({ messages, busy: false })?.recovery).toBe("retry");
+	});
+	it("recognizes interrupted tool execution but not an empty pending call", () => {
+		const answer = reply("aborted");
+		if (answer.kind !== "agent") throw new Error("fixture");
+		const call = { type: "tool_call" as const, toolName: "write", toolCallId: "call", args: {} };
+		answer.blocks = [{ ...call, status: "pending" }];
+		expect(projectTaskProgress({ messages: [answer], busy: false })?.recovery).toBe("retry");
+		answer.blocks[0] = { ...call, status: "cancelled", startedAt: 1 };
+		expect(projectTaskProgress({ messages: [answer], busy: false })?.recovery).toBe("partial");
 	});
 });

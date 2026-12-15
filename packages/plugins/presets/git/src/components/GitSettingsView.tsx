@@ -110,7 +110,7 @@ export function GitSettingsView(): JSX.Element {
 						<SelectTrigger className="w-56">
 							<SelectValue />
 						</SelectTrigger>
-						<SelectContent data-vetta-plugin-root="git">
+						<SelectContent data-agent567-plugin-root="git">
 							<SelectItem value={FOLLOW_DEFAULT}>{t("settings.modelDefault")}</SelectItem>
 							{models.map((model) => (
 								<SelectItem key={model.modelKey} value={model.modelKey}>

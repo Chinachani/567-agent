@@ -11,6 +11,7 @@ import {
 import { resolveDesktopRemoteDesktopHostPaths } from "./desktop-remote-desktop-host-paths.js";
 import { createSystemInputAdapter, type SystemInputAdapter } from "./system-input.js";
 import type { WaylandInputTokens } from "./wayland-input.js";
+import { createWaylandScreen, type ScreenTokens } from "./wayland-screen.js";
 
 export interface DesktopRemoteDesktopHostOptions {
 	readonly signalingUrl?: string;
@@ -20,6 +21,7 @@ export interface DesktopRemoteDesktopHostOptions {
 	readonly inputEnabled: boolean;
 	readonly autoShareScreen?: boolean;
 	readonly waylandInputTokens?: WaylandInputTokens;
+	readonly waylandScreenTokens?: ScreenTokens;
 	readonly onAutoShareScreenChange?: (enabled: boolean) => Promise<void>;
 	readonly onInputCapabilityChange?: (supported: boolean, reason?: RemotePairingState["inputSupportReason"]) => void;
 	readonly appRoot: string;
@@ -60,7 +62,7 @@ export async function startDesktopRemoteDesktopHost(
 	const showCaptureDialog = dependencies?.showDialog ?? showRemoteDesktopDialog;
 	input.setEnabled(false);
 	const paths = resolveDesktopRemoteDesktopHostPaths(options);
-	const hostSession = session.fromPartition(`vetta-remote-desktop-${sessionId}`);
+	const hostSession = session.fromPartition(`agent567-remote-desktop-${sessionId}`);
 	const pinnedOrigins = new Map(
 		signalingTargets.flatMap((target) => {
 			const fingerprint = readTargetFingerprint(target);
@@ -80,12 +82,17 @@ export async function startDesktopRemoteDesktopHost(
 			preload: paths.preloadPath,
 		},
 	});
+	const wayland =
+		process.platform === "linux" &&
+		(process.env.XDG_SESSION_TYPE === "wayland" || Boolean(process.env.WAYLAND_DISPLAY));
 	let autoShareScreen = options.autoShareScreen === true;
+	let autoShareRevision = 0;
 	const loadHostPage = (): Promise<void> => {
 		const query = {
 			targets: JSON.stringify(signalingTargets),
 			sessionId,
 			retainCapture: String(autoShareScreen),
+			systemScreen: String(Boolean(systemScreen)),
 			pointerMode: input.pointerMode ?? "absolute",
 		};
 		if (options.isPackaged) return window.loadFile(paths.pagePath, { query });
@@ -96,7 +103,7 @@ export async function startDesktopRemoteDesktopHost(
 		if (!window.isDestroyed())
 			void window.webContents
 				.executeJavaScript(
-					`window.dispatchEvent(new CustomEvent("vetta:remote-desktop:retain-capture", { detail: ${autoShareScreen} }))`,
+					`window.dispatchEvent(new CustomEvent("agent567:remote-desktop:retain-capture", { detail: ${autoShareScreen} }))`,
 				)
 				.catch((error: unknown) => log.warn("capture retention update failed", { sessionId, error }));
 	};
@@ -176,13 +183,13 @@ export async function startDesktopRemoteDesktopHost(
 		log.info("remote desktop peer is ready; requesting display capture", { sessionId, routeIndex });
 		void window.webContents
 			.executeJavaScript(
-				`window.dispatchEvent(new CustomEvent("vetta:remote-desktop:capture-request", { detail: ${routeIndex} }))`,
+				`window.dispatchEvent(new CustomEvent("agent567:remote-desktop:capture-request", { detail: ${routeIndex} }))`,
 				true,
 			)
 			.catch((error: unknown) => log.warn("remote desktop capture activation failed", { sessionId, error }));
 	};
-	ipcMain.on("vetta:remote-desktop:input", onInput);
-	ipcMain.on("vetta:remote-desktop:request-capture", onRequestCapture);
+	ipcMain.on("agent567:remote-desktop:input", onInput);
+	ipcMain.on("agent567:remote-desktop:request-capture", onRequestCapture);
 	let displayMediaHandlerInstalled = false;
 	let stopped = false;
 	let rendererGone = false;
@@ -194,7 +201,7 @@ export async function startDesktopRemoteDesktopHost(
 		const enabled = inputEnabled && input.supported && captureSourceSupportsRemoteInput && input.granted !== false;
 		void window.webContents
 			.executeJavaScript(
-				`window.dispatchEvent(new CustomEvent("vetta:remote-desktop:input-permission", { detail: ${JSON.stringify({ enabled, pointerMode: input.pointerMode ?? "absolute" })} }))`,
+				`window.dispatchEvent(new CustomEvent("agent567:remote-desktop:input-permission", { detail: ${JSON.stringify({ enabled, pointerMode: input.pointerMode ?? "absolute" })} }))`,
 			)
 			.catch(() => log.warn("remote input permission update could not be delivered", { sessionId }));
 	};
@@ -226,8 +233,116 @@ export async function startDesktopRemoteDesktopHost(
 		updateInputPermission();
 		options.onInputCapabilityChange?.(false, "capture_source_not_selected");
 	};
+	async function askToShare() {
+		const consent = await showCaptureDialog({
+			type: "question",
+			title: mainT("remoteDesktopCapture.title"),
+			message: mainT("remoteDesktopCapture.message"),
+			detail: wayland ? mainT("remoteDesktopCapture.waylandDetail") : mainT("remoteDesktopCapture.detail"),
+			checkboxLabel: wayland
+				? mainT("remoteDesktopCapture.rememberScreen")
+				: mainT("remoteDesktopCapture.rememberDevice"),
+			checkboxChecked: false,
+			buttons: wayland
+				? [
+						mainT("remoteDesktopCapture.shareScreen"),
+						mainT("remoteDesktopCapture.cancel"),
+						mainT("remoteDesktopCapture.shareWindow"),
+					]
+				: [mainT("remoteDesktopCapture.allowOnce"), mainT("remoteDesktopCapture.cancel")],
+			defaultId: 0,
+			cancelId: 1,
+		});
+		const windowOnly = wayland && consent.response === 2;
+		if (consent.response !== 0 && !windowOnly) return undefined;
+		return { windowOnly, rememberScreen: consent.checkboxChecked && !windowOnly };
+	}
+	async function rememberShare(revision: number) {
+		if (revision !== autoShareRevision || stopped || rendererGone) return;
+		await options.onAutoShareScreenChange?.(true);
+		if (revision !== autoShareRevision || stopped || rendererGone) return;
+		autoShareScreen = true;
+		updateCaptureRetention();
+	}
+	// Carry the user's choice across the immediate fallback to getDisplayMedia.
+	// It can be consumed only once and only by the original frame.
+	let pendingElectronChoice:
+		| {
+				frame: Electron.WebFrameMain;
+				revision: number;
+				expires: number;
+				windowOnly: boolean;
+				rememberScreen: boolean;
+		  }
+		| undefined;
+	// Keep the system selection credential in the isolated helper and the vault. Only
+	// frames from the approved monitor cross into this host's main renderer frame.
+	const systemScreen =
+		wayland && options.waylandScreenTokens && window.webContents.ipc
+			? createWaylandScreen(options.waylandScreenTokens, clearCaptureSource)
+			: undefined;
+	if (systemScreen) {
+		let activeScreen: string | undefined;
+		const isHost = (event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent) =>
+			!stopped && !rendererGone && !window.isDestroyed() && event.senderFrame === window.webContents.mainFrame;
+		let opening = false;
+		window.webContents.ipc.handle("agent567:screen:open", async (event) => {
+			if (!isHost(event) || opening || pendingCapture.size) return { status: "cancelled" };
+			const revision = autoShareRevision;
+			const frame = event.senderFrame;
+			if (!frame) return { status: "cancelled" };
+			const current = () =>
+				isHost(event) && frame === window.webContents.mainFrame && revision === autoShareRevision;
+			opening = true;
+			pendingElectronChoice = undefined;
+			try {
+				const choice = autoShareScreen ? undefined : await askToShare();
+				if (!current() || (!autoShareScreen && !choice)) return { status: "cancelled" };
+				const result =
+					choice && !choice.rememberScreen
+						? "unavailable"
+						: await systemScreen.open(choice ? () => rememberShare(revision) : undefined);
+				if (!current()) {
+					if (result === "ready") systemScreen.close();
+					return { status: "cancelled" };
+				}
+				if (result === "unavailable" && choice) {
+					pendingElectronChoice = { ...choice, frame, revision, expires: performance.now() + 5000 };
+				}
+				if (result !== "ready") return { status: result };
+			} finally {
+				opening = false;
+			}
+			activeScreen = randomUUID();
+			const soleMonitor = screen.getAllDisplays().length === 1;
+			captureSourceSelected = true;
+			captureSourceSupportsRemoteInput = true;
+			input.setCaptureTarget?.(soleMonitor ? { ...screen.getPrimaryDisplay().bounds, soleMonitor } : undefined);
+			updateInputPermission();
+			options.onInputCapabilityChange?.(input.supported, input.unsupportedReason);
+			return { status: "ready", id: activeScreen };
+		});
+		window.webContents.ipc.handle("agent567:screen:frame", async (event, id: unknown) => {
+			if (!isHost(event) || !activeScreen || activeScreen !== id) return null;
+			const frame = await systemScreen.nextFrame();
+			return isHost(event) && activeScreen === id ? frame : null;
+		});
+		window.webContents.ipc.on("agent567:screen:close", (event, id: unknown) => {
+			if (!isHost(event) || !activeScreen || activeScreen !== id) return;
+			activeScreen = undefined;
+			systemScreen.close();
+		});
+		window.webContents.on("did-start-navigation", (_event, _url, sameDocument, mainFrame) => {
+			if (mainFrame && !sameDocument) {
+				pendingElectronChoice = undefined;
+				activeScreen = undefined;
+				systemScreen.close();
+			}
+		});
+	}
 	const onRendererGone = (_event: Electron.Event, details: Electron.RenderProcessGoneDetails) => {
 		rendererGone = true;
+		systemScreen?.close();
 		for (const deny of pendingCapture) deny();
 		clearCaptureSource();
 		autoShareScreen = false; // A replacement renderer must ask for the screen again.
@@ -295,29 +410,24 @@ export async function startDesktopRemoteDesktopHost(
 				return;
 			}
 			void (async () => {
-				if (!autoShareScreen) {
-					const consent = await showCaptureDialog({
-						type: "question",
-						title: mainT("remoteDesktopCapture.title"),
-						message: mainT("remoteDesktopCapture.message"),
-						detail: mainT("remoteDesktopCapture.detail"),
-						checkboxLabel: mainT("remoteDesktopCapture.rememberDevice"),
-						checkboxChecked: false,
-						buttons: [mainT("remoteDesktopCapture.allowOnce"), mainT("remoteDesktopCapture.cancel")],
-						defaultId: 0,
-						cancelId: 1,
-					});
-					if (consent.response !== 0 || settled || stopped || window.isDestroyed()) {
-						respond(null);
-						return;
-					}
-					if (consent.checkboxChecked) {
-						autoShareScreen = true;
-						updateCaptureRetention();
-						await options.onAutoShareScreenChange?.(true);
-					}
-				}
-				const sources = await desktopCapturer.getSources({ types: ["screen", "window"] });
+				const revision = autoShareRevision;
+				const fallback = pendingElectronChoice;
+				pendingElectronChoice = undefined;
+				const choice = autoShareScreen
+					? { windowOnly: false, rememberScreen: false }
+					: fallback &&
+							fallback.frame === request.frame &&
+							fallback.revision === revision &&
+							fallback.expires > performance.now()
+						? fallback
+						: await askToShare();
+				if (!choice || revision !== autoShareRevision) return deny();
+				const { windowOnly, rememberScreen } = choice;
+				if (settled || stopped || window.isDestroyed()) return deny();
+				// With both types PipeWire labels even an entire monitor as a window.
+				const sources = await desktopCapturer.getSources({
+					types: wayland ? [windowOnly ? "window" : "screen"] : ["screen", "window"],
+				});
 				if (settled || stopped || window.isDestroyed()) {
 					deny();
 					return;
@@ -338,11 +448,9 @@ export async function startDesktopRemoteDesktopHost(
 					(source) => source.id.startsWith("screen:") && source.display_id === primaryDisplayId,
 				);
 				// PipeWire returns the single source the user already chose in the system picker.
-				const systemSelectedSource =
-					process.platform === "linux" &&
-					(process.env.XDG_SESSION_TYPE === "wayland" || Boolean(process.env.WAYLAND_DISPLAY)) &&
-					sources.length === 1;
-				let source = systemSelectedSource ? sources[0] : autoShareScreen ? primaryScreen : undefined;
+				const systemSelectedSource = wayland && sources.length === 1;
+				const preferredScreen = autoShareScreen || rememberScreen ? primaryScreen : undefined;
+				let source = systemSelectedSource ? sources[0] : preferredScreen;
 				if (!source) {
 					const sourceChoice = await showCaptureDialog({
 						type: "question",
@@ -361,20 +469,22 @@ export async function startDesktopRemoteDesktopHost(
 					source = sources[sourceChoice.response - 1];
 				}
 				if (settled || stopped || window.isDestroyed()) return deny();
-				if (!source || !respond({ video: source })) {
+				if (!source || (windowOnly && !source.id.startsWith("window:")) || !respond({ video: source })) {
 					clearCaptureSource();
 					deny();
 					return;
 				}
 				captureSourceSelected = true;
 				const primaryDisplay = screen.getPrimaryDisplay();
-				const waylandSingleScreenWithoutDisplayId =
-					systemSelectedSource && source.id.startsWith("screen:") && source.display_id.length === 0;
+				const soleMonitor = systemSelectedSource && screen.getAllDisplays().length === 1;
 				const mapsToPrimaryDisplay =
 					source.id.startsWith("screen:") &&
-					(source.display_id === primaryDisplayId || waylandSingleScreenWithoutDisplayId);
-				input.setCaptureTarget?.(mapsToPrimaryDisplay ? primaryDisplay.bounds : undefined);
-				captureSourceSupportsRemoteInput = input.pointerMode === "relative" || mapsToPrimaryDisplay;
+					(source.display_id === primaryDisplayId || (soleMonitor && !source.display_id));
+				const target = soleMonitor ? { ...primaryDisplay.bounds, soleMonitor } : primaryDisplay.bounds;
+				input.setCaptureTarget?.(mapsToPrimaryDisplay ? target : undefined);
+				// The isolated helper can still have the previous monitor's mode while
+				// its parent is revoking that mapping. A portal can also grant relative input.
+				captureSourceSupportsRemoteInput = wayland || input.pointerMode === "relative" || mapsToPrimaryDisplay;
 				if (!captureSourceSupportsRemoteInput) {
 					grantRevision++;
 					inputEnabled = false;
@@ -393,6 +503,14 @@ export async function startDesktopRemoteDesktopHost(
 					displayMapped: Boolean(source.display_id),
 					pointerMode: input.pointerMode ?? "absolute",
 				});
+				// Closing the system picker or choosing a window must never opt in to future screen sharing.
+				if (rememberScreen && source.id.startsWith("screen:") && revision === autoShareRevision) {
+					try {
+						await rememberShare(revision);
+					} catch {
+						log.warn("could not remember screen sharing preference", { sessionId });
+					}
+				}
 			})().catch((error: unknown) => {
 				log.warn("remote desktop screen capture request failed", { sessionId, error });
 				respond(null);
@@ -403,6 +521,7 @@ export async function startDesktopRemoteDesktopHost(
 		await loadHostPage();
 	} catch (error) {
 		stopped = true;
+		systemScreen?.close();
 		clearTimeout(rendererRetry);
 		input.setEnabled(false);
 		unsubscribeInput?.();
@@ -411,8 +530,8 @@ export async function startDesktopRemoteDesktopHost(
 		unregisterHostMediaPermissions();
 		window.webContents.removeListener("render-process-gone", onRendererGone);
 		window.webContents.removeListener("certificate-error", onCertificateError);
-		ipcMain.removeListener("vetta:remote-desktop:input", onInput);
-		ipcMain.removeListener("vetta:remote-desktop:request-capture", onRequestCapture);
+		ipcMain.removeListener("agent567:remote-desktop:input", onInput);
+		ipcMain.removeListener("agent567:remote-desktop:request-capture", onRequestCapture);
 		if (displayMediaHandlerInstalled) hostSession.setDisplayMediaRequestHandler(null);
 		if (!window.isDestroyed()) window.destroy();
 		throw error;
@@ -456,12 +575,15 @@ export async function startDesktopRemoteDesktopHost(
 			}
 		},
 		setAutoShareScreen(enabled) {
+			autoShareRevision++;
 			autoShareScreen = enabled;
+			if (!enabled) systemScreen?.cancelPending();
 			updateCaptureRetention();
 		},
 		async stop() {
 			if (stopped) return;
 			stopped = true;
+			systemScreen?.close();
 			clearTimeout(rendererRetry);
 			unsubscribeInput?.();
 			detachDisplayMapping();
@@ -472,8 +594,8 @@ export async function startDesktopRemoteDesktopHost(
 			window.webContents.removeListener("render-process-gone", onRendererGone);
 			window.webContents.removeListener("certificate-error", onCertificateError);
 			hostSession.setDisplayMediaRequestHandler(null);
-			ipcMain.removeListener("vetta:remote-desktop:input", onInput);
-			ipcMain.removeListener("vetta:remote-desktop:request-capture", onRequestCapture);
+			ipcMain.removeListener("agent567:remote-desktop:input", onInput);
+			ipcMain.removeListener("agent567:remote-desktop:request-capture", onRequestCapture);
 			if (!window.isDestroyed()) window.destroy();
 			activeHost = undefined;
 			log.info("remote desktop host stopped", { sessionId });

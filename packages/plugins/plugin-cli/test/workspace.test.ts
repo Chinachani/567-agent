@@ -9,7 +9,7 @@ import { findPluginHub, findPluginProject, resolveManualDir } from "../src/works
 const created: string[] = [];
 
 function scratch(): string {
-	const root = mkdtempSync(join(tmpdir(), "vetta-plugin-cli-"));
+	const root = mkdtempSync(join(tmpdir(), "567-agent-plugin-cli-"));
 	created.push(root);
 	// 每个夹具都是一个独立仓库：向上查找必须停在这里，不能爬到真实的开发机目录。
 	mkdirSync(join(root, ".git"), { recursive: true });
@@ -67,6 +67,30 @@ describe("workspace resolution", () => {
 		expect(findPluginHub(join(root, "plugins", "demo"))?.manifestPath).toBe(
 			join(root, ".vetta", "marketplace.json"),
 		);
+	});
+
+	it("finds a legacy hub when .567agent is an unrelated file", () => {
+		const root = scratch();
+		const manifestPath = join(root, ".vetta", "marketplace.json");
+		write(manifestPath, "{}");
+		write(join(root, ".567agent"), "existing file");
+
+		expect(findPluginHub(root)).toEqual({ root, manifestPath });
+	});
+
+	it("selects the nearest hub first and prefers its .567agent manifest", () => {
+		const root = scratch();
+		const nested = join(root, "nested");
+		const from = join(nested, "abilities", "plugins", "demo");
+		write(join(root, ".567agent", "marketplace.json"), "{}");
+		const legacy = join(nested, ".vetta", "marketplace.json");
+		write(legacy, "{}");
+		expect(findPluginHub(from)).toEqual({ root: nested, manifestPath: legacy });
+		const primary = join(nested, ".567agent", "marketplace.json");
+		write(primary, "{}");
+		expect(findPluginHub(from)).toEqual({ root: nested, manifestPath: primary });
+		mkdirSync(join(from, ".git"), { recursive: true });
+		expect(findPluginHub(from)).toBeUndefined();
 	});
 
 	it("resolves a manual hoisted to the repository root", () => {
@@ -145,6 +169,7 @@ describe("installing the current project directory", () => {
 
 		expect(code).toBe(5);
 		expect(stderr).toContain("vetta-plugin pack");
+		expect(stderr).toContain("demo-1.0.0.567plugin");
 	});
 
 	it("refuses to guess which plugin a hub root means", async () => {

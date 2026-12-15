@@ -1,3 +1,4 @@
+import { isDrawingProvider } from "@shared/lib/chat-model";
 import { selectedModelAtom } from "@shared/store/atoms";
 import { useAtomValue } from "jotai";
 import { useEffect, useRef, useState } from "react";
@@ -9,6 +10,7 @@ import {
 	isModelInferenceApi,
 	type ModelInferenceApi,
 } from "../../../../shared/model-inference-api";
+import { modelOutputKind } from "../../../../shared/model-output-kind";
 
 export function useModelContextSettingsModel(config: ModelsConfigData, providerIds?: readonly string[]) {
 	const activeModel = useAtomValue(selectedModelAtom);
@@ -39,15 +41,18 @@ export function useModelContextSettingsModel(config: ModelsConfigData, providerI
 	}, []);
 	const options = Object.entries(current.providers)
 		.filter(([providerId]) => !providerIds || providerIds.includes(providerId))
+		.filter(([providerId, provider]) => !isDrawingProvider(providerId, provider))
 		.flatMap(([providerId, provider]) =>
-			(provider.models ?? []).map((model) => ({
-				value: JSON.stringify([providerId, model.id]),
-				providerId,
-				model,
-				label: `${model.name ?? model.id} · ${provider.displayName ?? providerId}`,
-				active: `${providerId}/${model.id}` === activeModel,
-				defaultModel: `${providerId}/${model.id}` === current.defaultModel,
-			})),
+			(provider.models ?? [])
+				.filter((model) => modelOutputKind(model.id, model) !== "image-only")
+				.map((model) => ({
+					value: JSON.stringify([providerId, model.id]),
+					providerId,
+					model,
+					label: `${model.name ?? model.id} · ${provider.displayName ?? providerId}`,
+					active: `${providerId}/${model.id}` === activeModel,
+					defaultModel: `${providerId}/${model.id}` === current.defaultModel,
+				})),
 		);
 	const selected =
 		options.find((entry) => entry.value === selection) ??

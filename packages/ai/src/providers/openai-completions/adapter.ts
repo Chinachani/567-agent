@@ -8,12 +8,7 @@ import {
 	createAssistantMessage as createProtocolAssistantMessage,
 } from "../../protocol/index.js";
 import { mergeTextSources, type TextSource } from "../../protocol/text-sources.js";
-import {
-	EmptyProviderStreamError,
-	normalizeProviderError,
-	requireProviderCredential,
-	validateWirePayload,
-} from "../../provider-kit/index.js";
+import { normalizeProviderError, requireProviderCredential, validateWirePayload } from "../../provider-kit/index.js";
 import {
 	failLanguageModelStream,
 	type LanguageModelAdapter,
@@ -34,6 +29,7 @@ import type {
 import { parseStreamingJson } from "../../utils/json-parse.js";
 import { createLinkedAbortSignal } from "../../utils/linked-abort-signal.js";
 import { buildBaseOptions } from "../simple-options.js";
+import { emptySseError } from "../sse.js";
 import { type ThinkingTagSegment, ThinkingTagSplitter } from "../thinking-tag-splitter.js";
 import type { OpenAICompletionsOptions } from "./options.js";
 import { buildOpenAICompletionsParams, createOpenAICompletionsClient } from "./request.js";
@@ -124,7 +120,9 @@ async function produceOpenAICompletions(
 		);
 		const params = buildOpenAICompletionsParams(model, context, options);
 		options?.onPayload?.(params);
-		const response = await client.chat.completions.create(params, { signal: requestAbort.signal });
+		const { data: response, response: httpResponse } = await client.chat.completions
+			.create(params, { signal: requestAbort.signal })
+			.withResponse();
 		stream.push({ type: "start", partial: output });
 
 		let currentBlock: TextContent | ThinkingContent | PartialToolCall | null = null;
@@ -274,7 +272,7 @@ async function produceOpenAICompletions(
 				}
 			}
 		}
-		if (!receivedProviderChunk) throw new EmptyProviderStreamError();
+		if (!receivedProviderChunk) throw emptySseError(httpResponse.headers.get("content-type"));
 
 		for (const segment of contentSplitter.flush()) emitContentSegment(segment);
 		// Choice-level annotations have no block identity. Do not guess between text blocks.

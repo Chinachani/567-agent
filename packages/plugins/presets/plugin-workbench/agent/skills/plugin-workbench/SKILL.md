@@ -3,7 +3,7 @@ name: plugin-workbench
 description: >
   Create, implement, build, pack, install, reload, and manage 567 Agent desktop plugins
   for non-developers. Use whenever the user wants a 567 Agent plugin, plugin scaffolding,
-  apply a `.vettapkg` package to 567 Agent, edit plugin.json name/guidingWords, or debug plugin load/install.
+  apply a `.567plugin` package to 567 Agent, edit plugin.json name/guidingWords, or debug plugin load/install.
   Requires the Plugin Workbench input-bar toggle (hard isolation). The plugin handbook ships
   inside the project's own @vetta-org/plugin-sdk; locate it with the bundled CLI's docs command.
 ---
@@ -26,7 +26,7 @@ workbenchRoot = listPlugins() 中 id === "plugin-workbench" 的 rootPath
 
 | 资源 | 绝对路径 |
 | --- | --- |
-| **插件 CLI（内置）** | `{workbenchRoot}/agent/cli/vetta-plugin-cli.js` |
+| **插件 CLI（内置）** | `{workbenchRoot}/agent/cli/567-agent-plugin-cli.js` |
 | 文档索引（本 skill 附件） | 本 skill 目录 `references/doc-index.md` |
 | 实现模板摘要 | 本 skill 目录 `references/templates.md` |
 | 标准脚本 | `{workbenchRoot}/scripts/*.mjs` |
@@ -36,7 +36,7 @@ workbenchRoot = listPlugins() 中 id === "plugin-workbench" 的 rootPath
 CLI 解析它的位置（工程 `npm install` 之后）：
 
 ```bash
-node "{workbenchRoot}/agent/cli/vetta-plugin-cli.js" docs --json
+node "{workbenchRoot}/agent/cli/567-agent-plugin-cli.js" docs --json
 ```
 
 返回 `manualDir`（手册目录绝对路径）、`entry`（README.md）、`sdkVersion`，以及当前命中的插件工程。
@@ -117,7 +117,7 @@ AskUserQuestion 收齐 §3；对照 README 能力矩阵选定扩展点 → 列�
 ### 4.2 Scaffold
 
 ```bash
-node "{workbenchRoot}/agent/cli/vetta-plugin-cli.js" init --id {id} --name "{name}" "{cwd}/{plugin-id}"
+node "{workbenchRoot}/agent/cli/567-agent-plugin-cli.js" init --id {id} --name "{name}" "{cwd}/{plugin-id}"
 cd "{cwd}/{plugin-id}" && npm install
 ```
 
@@ -163,7 +163,7 @@ node "{workbenchRoot}/scripts/check-manifest.mjs" "{pluginRoot}"
 node "{workbenchRoot}/scripts/build-and-pack.mjs" "{pluginRoot}"
 ```
 
-- 默认：patch bump → `npm install` → `npm run build` → `release/{id}-{version}.vettapkg`
+- 默认：patch bump → `npm install` → `npm run build` → `release/{id}-{version}.567plugin`
 - 解析 stdout JSON：`packagePath`、`id`、`version`
 - 失败：读 stderr，按 getting-started / styling 修；缺依赖或 registry 问题 → AskUserQuestion
 

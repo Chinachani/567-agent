@@ -1,10 +1,7 @@
-import { CONFIG_DIR_NAME } from "../../identity.js";
+import { PROJECT_SKILL_CONFIG_DIRS } from "../../identity.js";
 import type { ResourceDiagnostic } from "../contracts/diagnostics.js";
 import type { ResourceAccessPort } from "../contracts/resource-access.js";
 import { loadSkills, type Skill } from "../skills/index.js";
-
-const PROJECT_CONFIG_DIRECTORY = CONFIG_DIR_NAME;
-const LEGACY_PROJECT_CONFIG_DIRECTORY = ".vetta";
 
 export async function computeSkillsFingerprint(
 	access: ResourceAccessPort,
@@ -56,9 +53,8 @@ export async function computeSkillsFingerprint(
 	for (const path of paths) await walk(path);
 	if (options.includeDefaults) {
 		await walk(access.paths.join(options.agentDir, "skills"));
-		await walk(access.paths.join(options.cwd, PROJECT_CONFIG_DIRECTORY, "skills"));
-		if ((PROJECT_CONFIG_DIRECTORY as string) !== LEGACY_PROJECT_CONFIG_DIRECTORY) {
-			await walk(access.paths.join(options.cwd, LEGACY_PROJECT_CONFIG_DIRECTORY, "skills"));
+		for (const directory of PROJECT_SKILL_CONFIG_DIRS) {
+			await walk(access.paths.join(options.cwd, directory, "skills"));
 		}
 	}
 	if (options.includeAgentSkills) {

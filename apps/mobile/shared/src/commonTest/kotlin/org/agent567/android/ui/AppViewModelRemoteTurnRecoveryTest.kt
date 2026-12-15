@@ -2,17 +2,13 @@ package org.agent567.android.ui
 
 import com.russhwolf.settings.MapSettings
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
-import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.test.setMain
 import org.agent567.android.app.AppContainer
 import org.agent567.android.app.AppPreferences
 import org.agent567.android.core.auth.InMemoryTokenStore
@@ -39,8 +35,6 @@ import org.agent567.android.domain.session.PendingRemoteTurn
 import org.agent567.android.domain.session.ToolTrace
 import org.agent567.android.ui.i18n.Str
 import org.agent567.android.ui.navigation.ChatSurface
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -49,19 +43,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
-class AppViewModelRemoteTurnRecoveryTest {
-    private val dispatcher = StandardTestDispatcher()
-
-    @BeforeTest
-    fun setUp() {
-        Dispatchers.setMain(dispatcher)
-    }
-
-    @AfterTest
-    fun tearDown() {
-        Dispatchers.resetMain()
-    }
-
+class AppViewModelRemoteTurnRecoveryTest : AppViewModelTestFixture() {
     @Test
     fun completedRecoveryPersistsFinalMessageEvenAfterRestartReconcilesRowAsAborted() =
         runTest(dispatcher) {
@@ -97,7 +79,7 @@ class AppViewModelRemoteTurnRecoveryTest {
                     )
                 }
             }
-            val vm = AppViewModel(container(settings, restartedStore, gateway))
+            val vm = createViewModel(container(settings, restartedStore, gateway))
             advanceUntilIdle()
             vm.openChat(session.id, ChatSurface.Desktop, session.title, "desktop-1")
             advanceUntilIdle()
@@ -135,7 +117,7 @@ class AppViewModelRemoteTurnRecoveryTest {
                     )
                 }
             }
-            val vm = AppViewModel(container(settings, store, gateway))
+            val vm = createViewModel(container(settings, store, gateway))
             advanceUntilIdle()
             vm.openChat(session.id, ChatSurface.Desktop, session.title, "desktop-1")
             advanceUntilIdle()
@@ -171,7 +153,7 @@ class AppViewModelRemoteTurnRecoveryTest {
 
             val restartedStore = SettingsSessionStore(settings, dispatcher)
             val gateway = RecoveryGateway().apply { recoverError = RemoteTurnUnresolvedException() }
-            val vm = AppViewModel(container(settings, restartedStore, gateway))
+            val vm = createViewModel(container(settings, restartedStore, gateway))
             advanceUntilIdle()
             vm.openChat(session.id, ChatSurface.Desktop, session.title, "desktop-1")
             advanceUntilIdle()
@@ -211,7 +193,7 @@ class AppViewModelRemoteTurnRecoveryTest {
                 resolvedRemoteId = null
                 recoverError = RemoteTurnUnresolvedException()
             }
-            val vm = AppViewModel(container(settings, store, gateway))
+            val vm = createViewModel(container(settings, store, gateway))
             advanceUntilIdle()
             vm.openChat(session.id, ChatSurface.Desktop, session.title, "desktop-1")
             advanceUntilIdle()
@@ -262,7 +244,7 @@ class AppViewModelRemoteTurnRecoveryTest {
                 devices.value = listOf(DesktopDevice("desktop-1", "Desk", "Linux", "host", DeviceStatus.Offline, ConnectChannel.Lan))
                 recoverError = RemoteConversationException("等待桌面连接超时")
             }
-            val vm = AppViewModel(container(settings, store, gateway))
+            val vm = createViewModel(container(settings, store, gateway))
             advanceUntilIdle()
             vm.openChat(session.id, ChatSurface.Desktop, session.title, "desktop-1")
             advanceUntilIdle()
@@ -314,6 +296,20 @@ class AppViewModelRemoteTurnRecoveryTest {
             assertEquals("turn-missing", store.getSession(session.id)?.pendingRemoteTurn?.turnId)
             assertTrue(gateway.streamCalls.isEmpty())
             assertTrue(gateway.historyCalls.isEmpty())
+
+            // The OS can resume the app without any network or device state transitions.
+            gateway.recoverError = null
+            gateway.recoverHandler = {
+                listOf(ChatStreamEvent.Snapshot("后台完成", emptyList(), null, "completed", null), ChatStreamEvent.Done)
+            }
+            val attempts = gateway.recoverCalls.size
+            vm.recoverConnections()
+            vm.recoverConnections()
+            advanceUntilIdle()
+            assertEquals(attempts + 1, gateway.recoverCalls.size)
+            assertEquals("turn-missing", gateway.recoverCalls.last().turnId)
+            assertNull(store.getSession(session.id)?.pendingRemoteTurn)
+            assertTrue(gateway.streamCalls.isEmpty())
         }
 
     @Test
@@ -349,7 +345,7 @@ class AppViewModelRemoteTurnRecoveryTest {
                     )
                 }
             }
-            val vm = AppViewModel(container(settings, store, gateway))
+            val vm = createViewModel(container(settings, store, gateway))
             advanceUntilIdle()
             vm.openChat(session.id, ChatSurface.Desktop, session.title, "desktop-1")
             advanceUntilIdle()
@@ -394,7 +390,7 @@ class AppViewModelRemoteTurnRecoveryTest {
                 remoteSessionId = "remote-1",
             )
             val gateway = RecoveryGateway()
-            val vm = AppViewModel(container(settings, store, gateway))
+            val vm = createViewModel(container(settings, store, gateway))
             advanceUntilIdle()
             vm.openChat(session.id, ChatSurface.Desktop, session.title, "desktop-1")
             advanceUntilIdle()
@@ -421,7 +417,7 @@ class AppViewModelRemoteTurnRecoveryTest {
             assertNull(store.getSession(session.id)?.pendingRemoteTurn)
 
             val restartedStore = SettingsSessionStore(settings, dispatcher)
-            val restartedVm = AppViewModel(container(settings, restartedStore, gateway))
+            val restartedVm = createViewModel(container(settings, restartedStore, gateway))
             advanceUntilIdle()
             restartedVm.openChat(session.id, ChatSurface.Desktop, session.title, "desktop-1")
             advanceUntilIdle()
@@ -460,7 +456,7 @@ class AppViewModelRemoteTurnRecoveryTest {
                     throw RemoteTurnUnresolvedException(accepted = true)
                 }
             }
-            val vm = AppViewModel(container(settings, store, gateway))
+            val vm = createViewModel(container(settings, store, gateway))
             advanceUntilIdle()
             vm.openChat(session.id, ChatSurface.Desktop, session.title, "desktop-1")
             advanceUntilIdle()
@@ -499,7 +495,7 @@ class AppViewModelRemoteTurnRecoveryTest {
                     throw RemoteConversationException("网络中断")
                 }
             }
-            val vm = AppViewModel(container(settings, store, gateway))
+            val vm = createViewModel(container(settings, store, gateway))
             advanceUntilIdle()
             vm.openChat(session.id, ChatSurface.Desktop, session.title, "desktop-1")
             advanceUntilIdle()
@@ -525,7 +521,7 @@ class AppViewModelRemoteTurnRecoveryTest {
                 )
             }
             val restartedStore = SettingsSessionStore(settings, dispatcher)
-            val vm2 = AppViewModel(container(settings, restartedStore, gateway))
+            val vm2 = createViewModel(container(settings, restartedStore, gateway))
             advanceUntilIdle()
             vm2.openChat(session.id, ChatSurface.Desktop, session.title, "desktop-1")
             advanceUntilIdle()
@@ -556,7 +552,7 @@ class AppViewModelRemoteTurnRecoveryTest {
             val gateway = RecoveryGateway().apply {
                 recoverWait = gate
             }
-            val vm = AppViewModel(container(settings, store, gateway))
+            val vm = createViewModel(container(settings, store, gateway))
             advanceUntilIdle()
             vm.openChat(session.id, ChatSurface.Desktop, session.title, "desktop-1")
             runCurrent()
@@ -576,7 +572,7 @@ class AppViewModelRemoteTurnRecoveryTest {
         gateway: RecoveryGateway,
     ): AppContainer =
         AppContainer(
-            preferences = AppPreferences(settings),
+            preferences = AppPreferences(settings).withTestLogin(),
             tokenStore = InMemoryTokenStore(),
             sessionStore = store,
             remoteConversationGateway = gateway,

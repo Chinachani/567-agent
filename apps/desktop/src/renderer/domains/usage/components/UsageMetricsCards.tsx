@@ -3,6 +3,7 @@ import { formatTokenCount } from "@vetta-org/theme-ui/settings";
 import { Activity, Clock, Sparkles, Zap } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { UsageMetricsSummary } from "../types";
+import { formatEstimatedCost } from "../usage-cost";
 import {
 	USAGE_PRIMARY_ACCENT,
 	usageAccentTextStyle,
@@ -52,6 +53,18 @@ export function UsageMetricsCards({ metrics, className }: UsageMetricsCardsProps
 						<div className="text-[22px] font-bold leading-tight tracking-tight text-foreground tabular-nums">
 							{formattedTotalTokens}
 						</div>
+					</div>
+					<div className="mt-auto flex flex-wrap items-baseline justify-between gap-x-2 border-t border-border/40 pt-2 text-[12px] tabular-nums">
+						<span className="text-muted-foreground">{t("usageLog.metrics.estimatedCost")}</span>
+						<span className="break-all font-medium">{formatEstimatedCost(metrics.estimatedCostUsd)}</span>
+						{metrics.estimatedCalls < metrics.totalCalls && (
+							<span className="w-full text-[11px] text-muted-foreground">
+								{t("usageLog.metrics.estimatedCoverage", {
+									covered: metrics.estimatedCalls,
+									total: metrics.totalCalls,
+								})}
+							</span>
+						)}
 					</div>
 				</div>
 

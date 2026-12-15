@@ -17,6 +17,7 @@ import type { LocalUsageCallDetail } from "@/shared/local-usage-log";
 import { UNASSIGNED_GROUP_KEY } from "../hooks/useUsageLogData";
 import type { UsageCallRecord } from "../types";
 import { formatCallCacheHitRate, getCacheHitParts } from "../usage-cache-rate";
+import { formatEstimatedCost } from "../usage-cost";
 import {
 	USAGE_PRIMARY_ACCENT,
 	USAGE_TOKEN_SEGMENT_COLORS,
@@ -25,7 +26,7 @@ import {
 } from "../usage-palette";
 import { UsageCallDetail } from "./UsageCallDetail";
 
-const COLUMN_COUNT = 12;
+const COLUMN_COUNT = 13;
 
 export interface UsageCallDetailsTableProps {
 	records: UsageCallRecord[];
@@ -180,20 +181,21 @@ export function UsageCallDetailsTable({
 
 			{/* 表格内容 */}
 			<div className="@container overflow-x-auto">
-				<table className="w-full min-w-[960px] table-fixed text-left text-xs">
+				<table className="w-full min-w-[1100px] table-fixed text-left text-xs">
 					<colgroup>
-						<col className="w-[15%]" />
-						<col className="w-[12%]" />
+						<col className="w-[13%]" />
+						<col className="w-[10%]" />
+						<col className="w-[6%]" />
+						<col className="w-[10%]" />
 						<col className="w-[7%]" />
-						<col className="w-[12%]" />
-						<col className="w-[7%]" />
+						<col className="w-[11%]" />
 						<col className="w-[6%]" />
 						<col className="w-[6%]" />
 						<col className="w-[7%]" />
-						<col className="w-[8%]" />
-						<col className="w-[7%]" />
 						<col className="w-[7%]" />
 						<col className="w-[6%]" />
+						<col className="w-[6%]" />
+						<col className="w-[5%]" />
 					</colgroup>
 					<thead className="border-b border-border/50 bg-muted/45 text-[11px] font-medium text-muted-foreground">
 						<tr>
@@ -203,6 +205,9 @@ export function UsageCallDetailsTable({
 							<th className="px-3 py-2.5">{t("usageLog.table.colModel")}</th>
 							<th className="px-3 py-2.5 text-right">
 								{t("usageLog.table.colTotal")}
+							</th>
+							<th className="px-3 py-2.5 text-right">
+								{t("usageLog.metrics.estimatedCost")}
 							</th>
 							<th className="px-3 py-2.5 text-right">
 								{t("usageLog.table.colInput")}
@@ -326,6 +331,10 @@ export function UsageCallDetailsTable({
 										{/* 总 Tokens */}
 										<td className="px-3 py-2 text-right font-semibold text-foreground tabular-nums">
 											{totalTokens != null ? formatTokenCount(totalTokens) : "—"}
+										</td>
+
+										<td className="break-all px-3 py-2 text-right tabular-nums">
+											{formatEstimatedCost(r.estimatedCostUsd)}
 										</td>
 
 										{/* 提示词 */}

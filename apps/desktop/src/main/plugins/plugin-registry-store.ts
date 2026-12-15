@@ -3,6 +3,8 @@ import { dirname, join } from "node:path";
 import type { InstalledPlugin } from "../../preload/api-types/plugins.js";
 import { effectivePluginCommands, effectivePluginPermissions } from "./plugin-permission-policy.js";
 
+import { previousSystemPluginIds } from "./system-plugin-identity.js";
+
 export type PluginRegistry = Record<string, InstalledPlugin>;
 export type SystemPluginPreferences = Record<string, { enabled: boolean; disabledCommands?: string[] }>;
 
@@ -59,7 +61,13 @@ export class SystemPluginPreferenceStore {
 	read(): SystemPluginPreferences {
 		if (!existsSync(this.path)) return {};
 		try {
-			return JSON.parse(readFileSync(this.path, "utf-8")) as SystemPluginPreferences;
+			const preferences = JSON.parse(readFileSync(this.path, "utf-8")) as SystemPluginPreferences;
+			for (const [id, previous] of previousSystemPluginIds) {
+				if (!Object.hasOwn(preferences, previous)) continue;
+				preferences[id] ??= preferences[previous]!;
+				delete preferences[previous];
+			}
+			return preferences;
 		} catch {
 			return {};
 		}

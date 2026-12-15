@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isImageOnlyGroup, modelOutputKind } from "../../shared/model-output-kind.js";
 import { getBuiltinApi567Route } from "../../shared/service-routes.js";
 import { combineModelMetadata } from "../models/model-context-metadata.js";
 import type { ModelDefinition, ModelsConfig } from "../models/model-settings-service.js";
@@ -41,8 +42,19 @@ export function providerIdForGroupName(groupName: string): string {
 	return !groupName || groupName === "默认分组" ? "567api" : getProviderIdForGroup(groupName);
 }
 
-export function isImageOnlyGroup(name: string, desc?: string): boolean {
-	return /画图|绘图|生图|image|dall|draw|paint|flux/i.test(`${name} ${desc ?? ""}`);
+const NON_CHAT =
+	/embedding|embed|whisper|tts|audio|realtime|-live-|moderation|transcribe|rerank|veo-|lyria|deep-research|computer-use|-character|livetranslate/i;
+
+export function partitionGroupModels(groupName: string, models: ModelDefinition[], images: string[] = []) {
+	const dedicated = isImageOnlyGroup(groupName);
+	const imageIds = new Set(images);
+	const modelDefs = models.filter((model) => {
+		const kind = modelOutputKind(model.id, model);
+		const drawing = dedicated || kind === "image-only";
+		if (drawing || kind === "text-and-image") imageIds.add(model.id);
+		return !drawing && (kind === "text-and-image" || !NON_CHAT.test(model.id));
+	});
+	return { modelDefs, imageModelIds: [...imageIds] };
 }
 
 export function isGroupAvailable(
@@ -101,10 +113,11 @@ export function isValidModelKeyInConfig(config: ModelsConfig, modelKey: string |
 	if (!modelKey) return false;
 	const slash = modelKey.indexOf("/");
 	if (slash <= 0) return false;
-	const provider = config.providers[modelKey.slice(0, slash)];
-	if (!provider || provider.disabled) return false;
-	const models = provider.models ?? [];
-	return models.length > 0 && models.some((model) => model.id === modelKey.slice(slash + 1));
+	const providerId = modelKey.slice(0, slash);
+	const provider = config.providers[providerId];
+	if (!provider || provider.disabled || isImageOnlyGroup(providerId)) return false;
+	const model = provider.models?.find((item) => item.id === modelKey.slice(slash + 1));
+	return !!model && modelOutputKind(model.id, model) !== "image-only";
 }
 
 export function getAccountIdentityKey(session: {

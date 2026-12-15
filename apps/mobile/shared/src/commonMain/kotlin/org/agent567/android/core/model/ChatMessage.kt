@@ -122,6 +122,7 @@ sealed class ChatStreamEvent {
     data class UserInputRequired(
         val requestId: String,
         val questions: List<ChatQuestion>,
+        val isSandboxApproval: Boolean = false,
     ) : ChatStreamEvent()
 
     data class State(

@@ -20,7 +20,7 @@
 5. 准入通过后为该 SHA 创建 **annotated 新标签**，并单独推送这个标签。不得将未经准入的标签和首次候选一起推送，不移动已有标签。
 6. 跟进 `desktop-release` 至完成，核对公开 Release 的正文、资产、更新源和可取得的 APK 签名。只有发布完成才能宣布新版本可用。
 
-只提交源码时执行前两步，不创建标签。完整流程见[发布技能](../../.agents/skills/vetta-release/SKILL.md)。
+只提交源码时执行前两步，不创建标签。完整流程见[发布技能](../../.agents/skills/agent567-release/SKILL.md)。
 
 ## 开发阶段的跨平台验证
 

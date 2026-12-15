@@ -8,16 +8,20 @@ import { createVettaPluginPackage } from "./pack.js";
 
 type CliCommand = "dev" | "pack" | "validate";
 
+const USAGE = "567 Agent plugin tools\nUsage: 567-plugin <dev|validate|pack> [--root <plugin-directory>]";
+
 interface CliOptions {
 	command: CliCommand;
 	rootDir: string;
 }
 
-function parseCliOptions(argv: string[]): CliOptions {
-	const command = argv[0];
+function parseCliOptions(argv: string[]): CliOptions | undefined {
+	const [command, option] = argv;
+	if (command === "--help" || command === "-h") return undefined;
 	if (command !== "dev" && command !== "pack" && command !== "validate") {
-		throw new Error("Usage: vetta-plugin <dev|validate|pack> [--root <plugin-directory>]");
+		throw new Error(USAGE);
 	}
+	if (option === "--help" || option === "-h") return undefined;
 	let rootDir = process.cwd();
 	for (let index = 1; index < argv.length; index += 1) {
 		const argument = argv[index];
@@ -72,7 +76,7 @@ async function packPlugin(rootDir: string): Promise<void> {
 			id: manifest.id,
 			version: manifest.version,
 			packagePath: result.outputPath,
-			// Compatibility for workbench scripts built before .vettapkg became the public format.
+			// Older workbench scripts read zipPath for the same archive.
 			zipPath: result.outputPath,
 			files: result.files.map((file) => file.archivePath),
 		})}\n`,
@@ -82,6 +86,10 @@ async function packPlugin(rootDir: string): Promise<void> {
 async function main(): Promise<void> {
 	try {
 		const options = parseCliOptions(process.argv.slice(2));
+		if (!options) {
+			process.stdout.write(`${USAGE}\n`);
+			return;
+		}
 		if (options.command === "dev") {
 			await runDevServer(options.rootDir);
 			return;

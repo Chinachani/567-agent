@@ -90,8 +90,8 @@ func runFeishuRegister(args []string) int {
 	fmt.Printf("  App Secret: %s\n", res.AppSecret)
 	fmt.Println()
 	fmt.Println("推荐存入系统钥匙串：")
-	fmt.Println("  security add-generic-password -s vetta-im-gateway -a feishu_app_id     -w")
-	fmt.Println("  security add-generic-password -s vetta-im-gateway -a feishu_app_secret -w")
+	fmt.Println("  security add-generic-password -s 567-agent-im-gateway -a feishu_app_id     -w")
+	fmt.Println("  security add-generic-password -s 567-agent-im-gateway -a feishu_app_secret -w")
 	fmt.Println()
 	fmt.Println("或写入 ~/.567agent/im-gateway/credentials.yaml 的 feishu.appId / feishu.appSecret（文件权限 0600）。")
 	if res.TenantBrand == "lark" {

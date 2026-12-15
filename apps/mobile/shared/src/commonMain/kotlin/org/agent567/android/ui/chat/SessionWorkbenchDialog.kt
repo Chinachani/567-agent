@@ -11,6 +11,8 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.SpanStyle
@@ -25,6 +27,12 @@ import org.agent567.android.ui.components.ScrollableDetailDialog
 import org.agent567.android.ui.i18n.Str
 import org.agent567.android.ui.media.*
 import org.agent567.android.ui.theme.agent567Extra
+
+private sealed interface WorkbenchPreview {
+    data class Detail(val kind: String, val id: String) : WorkbenchPreview
+    data class Pending(val id: String) : WorkbenchPreview
+    data object Summary : WorkbenchPreview
+}
 
 @Composable
 internal fun SessionWorkbenchDialog(
@@ -59,11 +67,16 @@ internal fun SessionWorkbenchDialog(
 ) {
     val tabs = listOf(Str.workbenchContext, Str.workbenchAttachments, Str.workbenchTasks, Str.workbenchChanges) + if (desktop) listOf(Str.collaborationTitle, Str.sessionFiles) else emptyList()
     var tab by remember(desktop) { mutableIntStateOf(0) }
-    var selectedPending by remember { mutableStateOf<String?>(null) }
-    var selectedDetail by remember { mutableStateOf<Pair<String, String>?>(null) }
+    val overviewState = rememberSaveableStateHolder()
+    var preview by remember(desktop) { mutableStateOf<WorkbenchPreview?>(null) }
+    val currentPreview = preview
+    val closePreview = { preview = null }
+    fun openDetail(kind: String, id: String) {
+        preview = WorkbenchPreview.Detail(kind, id)
+        onSelect(kind, id)
+    }
     var confirmDiscard by remember { mutableStateOf(false) }
-    var saveNotice by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(selectedPending, selectedDetail) { saveNotice = null }
+    var saveNotice by remember(currentPreview) { mutableStateOf<String?>(null) }
     val originalReader: suspend (String) -> ByteArray = { id -> pendingFiles.firstOrNull { it.id == id }?.bytes ?: readOriginal(id) }
     val save = rememberOriginalAttachmentSaver(originalReader) { saveNotice = it }
     val opener = rememberOriginalAttachmentOpener(originalReader) { saveNotice = it }
@@ -76,8 +89,7 @@ internal fun SessionWorkbenchDialog(
     val currentContextKey = context?.let { it.sessionId to it.revision }
     val savingDraft = currentContextKey != null && savingContext == currentContextKey
     val dirty = context != null && (pinned != context.pinnedText || excluded.toSet() != context.excludedTurnIds.toSet())
-    val saveEnabled = context != null && dirty && !busy && !context.busy && !savingDraft
-    val selected = detail?.takeIf { selectedDetail == (it.kind to it.id) }
+    val readOnly = busy || savingDraft || context?.busy == true
     val requestClose = {
         when {
             savingDraft -> Unit
@@ -86,120 +98,116 @@ internal fun SessionWorkbenchDialog(
         }
     }
 
-    ScrollableDetailDialog(
-        title = Str.workbenchTitle,
-        onDismiss = requestClose,
-        header = {
-            val pendingAttachmentTotal = pendingFiles.size + pendingImages.size + (snapshot?.attachments?.size ?: 0)
-            val taskTotal = snapshot?.tasks?.size ?: 0
-            val changeTotal = snapshot?.changes?.size ?: 0
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                tabs.forEachIndexed { index, title ->
-                    val count = when (index) {
-                        1 -> pendingAttachmentTotal
-                        2 -> taskTotal
-                        3 -> changeTotal
-                        else -> 0
-                    }
-                    FilterChip(selected = tab == index, onClick = { tab = index; selectedDetail = null }, label = {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
-                            if (index == 0 && dirty) {
-                                Text("•", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.agent567Extra.amberAccent)
-                            } else if (count > 0) {
-                                Text("$count", style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"), color = MaterialTheme.colorScheme.onSurfaceVariant)
+    if (currentPreview == null) {
+        ScrollableDetailDialog(
+            title = Str.workbenchTitle,
+            onDismiss = requestClose,
+            header = {
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    tabs.forEachIndexed { index, title ->
+                        val count = when (index) {
+                            1 -> pendingFiles.size + pendingImages.size + (snapshot?.attachments?.size ?: 0)
+                            2 -> snapshot?.tasks?.size ?: 0
+                            3 -> snapshot?.changes?.size ?: 0
+                            else -> 0
+                        }
+                        FilterChip(selected = tab == index, onClick = { tab = index }, label = {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
+                                if (index == 0 && dirty) {
+                                    Text("•", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.agent567Extra.amberAccent)
+                                } else if (count > 0) {
+                                    Text("$count", style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
                             }
-                        }
-                    })
+                        })
+                    }
                 }
-            }
-        },
-        footer = when {
-            tab == 0 && context != null -> {
-                {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = when {
-                            savingDraft || busy || context.busy -> Str.contextReadOnlyRunning
-                            dirty -> Str.workbenchUnsaved
-                            else -> Str.contextSaveImpact
+            },
+            footer = when {
+                tab == 0 && context != null -> ({
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ContextWorkspaceStatus(readOnly, dirty)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = { pinned = context.pinnedText; excluded = context.excludedTurnIds },
+                                enabled = dirty && !readOnly,
+                                modifier = Modifier.weight(1f),
+                            ) { Text(Str.workbenchResetDraft) }
+                            FilledTonalButton(
+                                onClick = {
+                                    savingContext = context.sessionId to context.revision
+                                    onSaveContext(context.copy(pinnedText = pinned, excludedTurnIds = excluded))
+                                },
+                                enabled = dirty && !readOnly,
+                                modifier = Modifier.weight(1f),
+                            ) { Text(if (savingDraft || busy) Str.contextWorking else Str.contextSaveSelection) }
+                        }
+                    }
+                })
+                tab == 4 && desktop -> ({
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val paused = collaboration?.config?.paused == true
+                        OutlinedButton(onClick = { onControlCollaboration(ProjectCollaborationControl(if (paused) "resume" else "pause")) }, enabled = !collaborationLoading && collaboration?.config?.enabled == true) {
+                            Text(if (paused) Str.collaborationResume else Str.collaborationPause)
+                        }
+                        TextButton(onClick = onRefreshCollaboration, enabled = !collaborationLoading) { Text(Str.contextRefresh) }
+                    }
+                })
+                (tab == 0 && context == null && !loading) || tab in 1..3 -> ({
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = onRefresh, enabled = !loading) { Text(Str.contextRefresh) }
+                    }
+                })
+                else -> null
+            },
+        ) {
+            if (error != null) Text(error, color = MaterialTheme.colorScheme.error)
+            if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+            // The dialog owns its own saved-state registry. Keep each tab inside that registry.
+            overviewState.SaveableStateProvider(tab) {
+                when (tab) {
+                    0 -> if (context == null) Text(Str.contextSendFirst) else ContextWorkspaceBody(
+                        snapshot = context,
+                        readOnly = readOnly,
+                        pinned = pinned,
+                        excluded = excluded,
+                        pendingAttachmentCount = pendingFiles.size + pendingImages.size,
+                        onShowSummary = { preview = WorkbenchPreview.Summary },
+                        onPinnedChange = { pinned = it },
+                        onToggleVisible = { ids, include ->
+                            excluded = if (include) excluded - ids.toSet() else (excluded + ids).distinct()
                         },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (dirty || savingDraft || busy || context.busy) MaterialTheme.agent567Extra.amberAccent else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { pinned = context.pinnedText; excluded = context.excludedTurnIds }, enabled = dirty && !busy && !context.busy && !savingDraft, modifier = Modifier.weight(1f)) { Text(Str.workbenchResetDraft) }
-                        Button(onClick = { savingContext = context.sessionId to context.revision; onSaveContext(context.copy(pinnedText = pinned, excludedTurnIds = excluded)) }, enabled = saveEnabled, modifier = Modifier.weight(1f)) {
-                            Text(if (savingDraft || busy) Str.contextWorking else Str.contextSaveSelection)
-                        }
-                    }
+                    1 -> AttachmentList(
+                        pendingFiles, pendingImages, snapshot, loading, busy,
+                        onOpenPending = { preview = WorkbenchPreview.Pending(it) },
+                        onRemoveFile = onRemoveFile,
+                        onRemoveImage = onRemoveImage,
+                        onSelect = ::openDetail,
+                        onScope = onScope,
+                        images = messages.flatMap { it.images },
+                        readThumbnail = readThumbnail,
+                    )
+                    2 -> TaskList(snapshot, loading) { id -> openDetail("task", id) }
+                    3 -> ChangeList(snapshot) { id -> openDetail("change", id) }
+                    4 -> if (desktop) CollaborationList(collaboration, collaborationError, collaborationLoading, onControlCollaboration) else Unit
+                    5 -> if (desktop) SessionFilesPane(listFiles, readFile, uploadFile, onUseFilePath) else Unit
                 }
-                }
-            }
-            tab == 4 && desktop -> {
-                {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val paused = collaboration?.config?.paused == true
-                    OutlinedButton(onClick = { onControlCollaboration(ProjectCollaborationControl(if (paused) "resume" else "pause")) }, enabled = !collaborationLoading && collaboration?.config?.enabled == true) {
-                        Text(if (paused) Str.collaborationResume else Str.collaborationPause)
-                    }
-                    TextButton(onClick = onRefreshCollaboration, enabled = !collaborationLoading) { Text(Str.contextRefresh) }
-                }
-                }
-            }
-            (tab == 0 && context == null && !loading) || tab in 1..3 -> {
-                {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = onRefresh, enabled = !loading) { Text(Str.contextRefresh) }
-                }
-                }
-            }
-            else -> null
-        },
-    ) {
-        if (error != null) Text(error, color = MaterialTheme.colorScheme.error)
-        if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-        if (tab == 0) {
-            if (context != null) {
-                ContextWorkspaceBody(
-                    snapshot = context,
-                    busy = busy || savingDraft,
-                    pinned = pinned,
-                    excluded = excluded,
-                    pendingAttachmentCount = pendingFiles.size + pendingImages.size,
-                    onPinnedChange = { pinned = it },
-                    onToggleVisible = { ids, include ->
-                        excluded = if (include) excluded - ids.toSet() else (excluded + ids).distinct()
-                    },
-                )
-            } else Text(Str.contextSendFirst)
-        } else {
-            when (tab) {
-                1 -> AttachmentList(
-                    pendingFiles, pendingImages, snapshot, loading, busy,
-                    onOpenPending = { selectedPending = it },
-                    onRemoveFile = onRemoveFile,
-                    onRemoveImage = onRemoveImage,
-                    onSelect = { kind, id -> selectedDetail = kind to id; onSelect(kind, id) },
-                    onScope = onScope,
-                    images = messages.flatMap { it.images },
-                    readThumbnail = readThumbnail,
-                )
-                2 -> TaskList(snapshot, loading, onSelect = { id -> selectedDetail = "task" to id; onSelect("task", id) })
-                3 -> ChangeList(snapshot, onSelect = { id -> selectedDetail = "change" to id; onSelect("change", id) })
-                4 -> if (desktop) CollaborationList(collaboration, collaborationError, collaborationLoading, onControlCollaboration) else Unit
-                5 -> if (desktop) SessionFilesPane(listFiles, readFile, uploadFile, onUseFilePath) else Unit
             }
         }
     }
 
-    selectedDetail?.let { (kind, id) ->
-        val item = selected
+    if (currentPreview == WorkbenchPreview.Summary) ContextSummaryDialog(context, closePreview)
+
+    if (currentPreview is WorkbenchPreview.Detail) {
+        val (kind, id) = currentPreview
+        val item = detail?.takeIf { it.kind == kind && it.id == id }
         val taskMeta = if (kind == "task") snapshot?.tasks?.firstOrNull { it.id == id } else null
         val changeMeta = if (kind == "change") snapshot?.changes?.firstOrNull { it.id == id } else null
         ScrollableDetailDialog(
             title = item?.title ?: Str.workbenchDetailTitle,
-            onDismiss = { selectedDetail = null },
+            onDismiss = closePreview,
             header = {
                 if (item != null) {
                     FlowRow(
@@ -250,12 +258,7 @@ internal fun SessionWorkbenchDialog(
                         "binary" -> Str.workbenchBinaryPreview
                         else -> Str.workbenchUnavailable
                     }
-                    val sizeLabel = item.sizeBytes?.let(::formatWorkbenchBytes)
-                    Text(
-                        text = listOfNotNull(sizeLabel, previewHint).joinToString(" · "),
-                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    AttachmentPreviewInfo(item.sizeBytes, previewHint)
                     val localImage = messages.flatMap { it.images }.firstOrNull { it.id == item.id }
                     if (localImage != null) WorkbenchImage(localImage)
                     else validatedWorkbenchThumbnail(item.thumbnailDataUrl)?.let { data -> WorkbenchImage(MessageImage(id = item.id, mimeType = "image/png", base64Data = data)) }
@@ -311,12 +314,13 @@ internal fun SessionWorkbenchDialog(
         onDismiss = { confirmDiscard = false },
     )
 
-    selectedPending?.let { id ->
+    if (currentPreview is WorkbenchPreview.Pending) {
+        val id = currentPreview.id
         val pendingFile = pendingFiles.firstOrNull { it.id == id }
         val pendingImage = pendingImages.firstOrNull { it.id == id }
         ScrollableDetailDialog(
             title = pendingFile?.fileName ?: pendingImage?.fileName ?: Str.workbenchAttachmentPreview,
-            onDismiss = { selectedPending = null },
+            onDismiss = closePreview,
             footer = if (pendingFile != null) {
                 {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
@@ -334,15 +338,19 @@ internal fun SessionWorkbenchDialog(
                 Text(image.mimeType, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             pendingFile?.let { file ->
-                Text(
-                    "${file.fileName} · ${formatWorkbenchBytes(file.bytes.size.toLong())}",
-                    style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
-                )
                 val text = remember(file.id, file.bytes) { attachmentTextPreview(file.bytes) }
-                Text(if (text == null) Str.workbenchBinaryPreview else Str.workbenchTextPreview, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                AttachmentPreviewInfo(file.bytes.size.toLong(), if (text == null) Str.workbenchBinaryPreview else Str.workbenchTextPreview)
                 if (text != null) MonospacePreviewCard(text)
             }
         }
+    }
+}
+
+@Composable
+private fun AttachmentPreviewInfo(sizeBytes: Long?, hint: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        sizeBytes?.let { WorkbenchStatusBadge(formatWorkbenchBytes(it), tabular = true) }
+        Text(hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -479,7 +487,7 @@ private fun AttachmentList(
     images: List<MessageImage>,
     readThumbnail: suspend (String) -> String?,
 ) {
-    var query by remember { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf("") }
     val needle = query.trim().lowercase()
     val totalCount = pendingFiles.size + pendingImages.size + (snapshot?.attachments?.size ?: 0)
     val filteredImages = remember(pendingImages, needle) {
@@ -583,7 +591,7 @@ private fun AttachmentList(
 
 @Composable
 private fun TaskList(snapshot: SessionWorkbenchSnapshot?, loading: Boolean, onSelect: (String) -> Unit) {
-    var query by remember { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf("") }
     val needle = query.trim().lowercase()
     val tasks = snapshot?.tasks.orEmpty()
     val filtered = remember(tasks, needle) {
@@ -623,7 +631,7 @@ private fun TaskList(snapshot: SessionWorkbenchSnapshot?, loading: Boolean, onSe
 
 @Composable
 private fun ChangeList(snapshot: SessionWorkbenchSnapshot?, onSelect: (String) -> Unit) {
-    var query by remember { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf("") }
     val needle = query.trim().lowercase()
     val changes = snapshot?.changes.orEmpty()
     val filtered = remember(changes, needle) {

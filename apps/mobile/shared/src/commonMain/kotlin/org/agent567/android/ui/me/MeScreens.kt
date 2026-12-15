@@ -1,16 +1,17 @@
 package org.agent567.android.ui.me
 
 import org.agent567.android.AppVersion
-import org.agent567.android.ui.chat.RotatingRefreshIcon
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -21,25 +22,29 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.wrapContentHeight
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Animation
+import androidx.compose.material.icons.filled.BatterySaver
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Keyboard
+import androidx.compose.material.icons.filled.Pin
+import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FileUpload
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
-import kotlinx.coroutines.delay
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Scaffold
@@ -54,7 +59,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.Composable
@@ -73,11 +77,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import org.agent567.android.core.model.SubscriptionStatus
 import org.agent567.android.core.model.User
+import org.agent567.android.app.StartupPage
 import org.agent567.android.app.normalizeGitHubDownloadPrefix
 import org.agent567.android.data.session.MIGRATION_BACKUP_LIMIT_OPTIONS_MB
 import org.agent567.android.ui.components.MobileIconTile
 import androidx.compose.ui.text.style.TextOverflow
-import org.agent567.android.ui.components.PrimaryBlackButton
 import org.agent567.android.ui.components.EmptyState
 import org.agent567.android.ui.components.QuotaMeter
 import org.agent567.android.ui.components.SectionHeader
@@ -87,19 +91,15 @@ import org.agent567.android.ui.components.Agent567BrandIcon
 import org.agent567.android.ui.components.Agent567AmberBadge
 import org.agent567.android.ui.components.Agent567MainPageScaffold
 import org.agent567.android.ui.components.Agent567ConfirmDialog
-import org.agent567.android.ui.components.Agent567ChoiceDialog
+import org.agent567.android.ui.components.ScrollableDetailDialog
 import org.agent567.android.ui.components.Agent567InfoDialog
 import org.agent567.android.ui.components.groupDisplayName
+import org.agent567.android.domain.device.DesktopDevice
+import org.agent567.android.domain.device.DeviceStatus
+import org.agent567.android.ui.connect.DesktopTargetPicker
 import org.agent567.android.ui.i18n.Str
 import org.agent567.android.ui.theme.agent567Extra
 import org.agent567.android.ui.updates.ReleaseNotesBody
-
-fun formatUsd(usd: Double): String {
-    val cents = (usd * 100.0 + 0.5).toLong()
-    val intPart = cents / 100
-    val fracPart = (cents % 100).toString().padStart(2, '0')
-    return "$intPart.$fracPart"
-}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -108,11 +108,8 @@ fun MeScreen(
     subscription: SubscriptionStatus?,
     themeMode: org.agent567.android.app.ThemeMode,
     activeGroup: String? = null,
-    availableGroups: Map<String, org.agent567.android.core.api.ApiGroupInfoDto> = emptyMap(),
     onlineDeviceCount: Int,
-    onSelectGroup: (String) -> Unit = {},
     onRefreshQuota: () -> Unit = {},
-    catalogLoading: Boolean = false,
     quotaRefreshing: Boolean = false,
     accountVerifying: Boolean = false,
     accountVerificationMessage: String? = null,
@@ -124,25 +121,24 @@ fun MeScreen(
     onOpenAbout: () -> Unit = {},
     onOpenAccount: () -> Unit = {},
     onTopupWithKey: (String, (Boolean, String) -> Unit) -> Unit = { _, _ -> },
-    onCreatePayOrder: (Int, String, (org.agent567.android.core.PayOrderResult, Double) -> Unit, (String) -> Unit) -> Unit = { _, _, _, _ -> },
+    onCreatePayOrder: (Int, String, (org.agent567.android.core.PayOrderResult, Long) -> Unit, (String) -> Unit) -> Unit = { _, _, _, _ -> },
     serverUrl: String = "",
     onOpenServiceRoute: () -> Unit = {},
     serviceRoutes: List<org.agent567.android.core.ServiceRoute> = org.agent567.android.core.ServiceRoute.entries,
     hasUpdate: Boolean = false,
-    onOpenWelcome: (() -> Unit)? = null,
+    onReplayGuide: (() -> Unit)? = null,
     activeImageGroup: String? = null,
     imageGenEnabled: Boolean = true,
-    onOpenGroupWizard: (() -> Unit)? = null,
+    onOpenModelGroups: () -> Unit = {},
+    billingRepository: org.agent567.android.core.SubscriptionRepository? = null,
+    onBack: (() -> Unit)? = null,
 ) {
-    var showFeatureGuide by remember { mutableStateOf(false) }
-    var showGroupDialog by remember { mutableStateOf(false) }
-    var showTopupDialog by remember { mutableStateOf(false) }
     val name = user?.nickname?.ifBlank { user.username } ?: Str.notLoggedIn
     val contact = user?.email ?: user?.phone ?: ""
-    val usdFormatted = user?.let { formatUsd(it.quota.toDouble() / 500000.0) } ?: "0.00"
 
     Agent567MainPageScaffold(
         title = Str.me,
+        onBack = onBack,
     ) { padding ->
         Column(
             Modifier
@@ -152,16 +148,17 @@ fun MeScreen(
                 .padding(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 24.dp),
         ) {
             Agent567Card(
-                accentBorder = user != null,
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 10.dp),
             ) {
                 Row(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onOpenAccount).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    BoxAvatar(user?.username.orEmpty(), highlighted = user != null)
+                    BoxAvatar(user?.username.orEmpty(), highlighted = false)
                     Spacer(Modifier.width(14.dp))
                     Column(Modifier.weight(1f)) {
                         Text(name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
                             contact.ifBlank { if (user == null) Str.accountSignIn else Str.accountProfile },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.agent567Extra.secondaryText,
                         )
@@ -170,40 +167,19 @@ fun MeScreen(
                 }
                 if (user != null) {
                     androidx.compose.material3.HorizontalDivider(color = MaterialTheme.agent567Extra.border.copy(alpha = 0.7f))
-                    Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(Str.mobileQuota, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.agent567Extra.secondaryText)
-                            Text("$$usdFormatted", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
-                        }
-                        IconButton(onClick = onRefreshQuota, enabled = !quotaRefreshing, modifier = Modifier.size(48.dp)) {
-                            RotatingRefreshIcon(isRefreshing = quotaRefreshing, contentDescription = Str.accountRefresh)
-                        }
-                        Box(
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(20.dp))
-                                .clickable(role = Role.Button) { showTopupDialog = true },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(20.dp))
-                                    .background(MaterialTheme.agent567Extra.amberContainer)
-                                    .border(1.dp, MaterialTheme.agent567Extra.amberAccent.copy(alpha = 0.3f), RoundedCornerShape(20.dp))
-                                    .padding(horizontal = 14.dp, vertical = 7.dp),
-                            ) {
-                                Text(
-                                    Str.mobileTopupAction,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    color = MaterialTheme.agent567Extra.amberAccent,
-                                )
-                            }
-                        }
-                    }
+                    AccountBalance(user, onRefreshQuota, quotaRefreshing, onTopupWithKey, onCreatePayOrder, repository = billingRepository)
                 }
             }
 
+            if (user != null && user.id > 0) {
+                Spacer(Modifier.height(8.dp))
+                Agent567Card(onClick = onOpenPlan, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 14.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(Str.siteSubscriptions, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.agent567Extra.secondaryText)
+                    }
+                }
+            }
             if (accountVerifying) Text(Str.mobileVerifying, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.agent567Extra.secondaryText)
             accountVerificationMessage?.let { message ->
                 Agent567Card {
@@ -220,53 +196,30 @@ fun MeScreen(
                 Text(Str.phoneModelServiceHint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.agent567Extra.secondaryText, modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp))
                 Spacer(Modifier.height(6.dp))
                 Agent567Card(contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 4.dp)) {
-                    if (onOpenGroupWizard == null) {
-                    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(role = Role.Button) { showGroupDialog = true }, verticalAlignment = Alignment.CenterVertically) {
-                        Text(Str.mobileGroup, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                        Surface(
-                            shape = RoundedCornerShape(20.dp),
-                            color = MaterialTheme.agent567Extra.chipBackground,
-                        ) {
+                    val chatSummary = activeGroup?.let(::groupDisplayName) ?: "未选择"
+                    val imageSummary =
+                        if (!imageGenEnabled) Str.mobileDrawingOff
+                        else activeImageGroup?.let(::groupDisplayName) ?: "未选择"
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 56.dp)
+                            .clickable(role = Role.Button, onClick = onOpenModelGroups)
+                            .padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(Str.groupWizardTitle, style = MaterialTheme.typography.bodyMedium)
+                            Spacer(Modifier.height(2.dp))
                             Text(
-                                activeGroup?.let(::groupDisplayName) ?: "未选择",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.widthIn(max = 140.dp).padding(horizontal = 10.dp, vertical = 4.dp),
+                                "对话：$chatSummary · 画图：$imageSummary",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.agent567Extra.secondaryText,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        Spacer(Modifier.width(4.dp))
-                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = Str.mobileSwitchGroup, modifier = Modifier.size(18.dp), tint = MaterialTheme.agent567Extra.secondaryText)
-                    }
-                    }
-                    if (onOpenGroupWizard != null) {
-                        val wizardChatSummary = activeGroup?.let(::groupDisplayName) ?: "未选择"
-                        val wizardImageSummary =
-                            if (!imageGenEnabled) Str.mobileDrawingOff
-                            else activeImageGroup?.let(::groupDisplayName) ?: "未选择"
-                        androidx.compose.material3.HorizontalDivider(color = MaterialTheme.agent567Extra.border.copy(alpha = 0.7f))
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 56.dp)
-                                .clickable(role = Role.Button, onClick = onOpenGroupWizard)
-                                .padding(vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(Str.groupWizardTitle, style = MaterialTheme.typography.bodyMedium)
-                                Spacer(Modifier.height(2.dp))
-                                Text(
-                                    "对话：$wizardChatSummary · 画图：$wizardImageSummary",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.agent567Extra.secondaryText,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = Str.groupWizardTitle, modifier = Modifier.size(18.dp), tint = MaterialTheme.agent567Extra.secondaryText)
-                        }
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.agent567Extra.secondaryText)
                     }
                     androidx.compose.material3.HorizontalDivider(color = MaterialTheme.agent567Extra.border.copy(alpha = 0.7f))
                     org.agent567.android.ui.components.ServiceRouteEntry(serverUrl, onOpenServiceRoute, serviceRoutes)
@@ -277,7 +230,7 @@ fun MeScreen(
             SectionHeader(title = Str.settings)
             Agent567Card(contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
                 Agent567ListGroup {
-                    ProfileRow(Icons.Default.Devices, Str.connectedDevices, "$onlineDeviceCount", onOpenDevices, showDivider = true, verticalPadding = 8.dp, dividerStart = 44.dp)
+                    ProfileRow(Icons.Default.Devices, Str.connectedDevices, "$onlineDeviceCount", onOpenDevices, showDivider = true, verticalPadding = 8.dp)
                     val nextThemeMode = when (themeMode) {
                         org.agent567.android.app.ThemeMode.Light -> org.agent567.android.app.ThemeMode.Dark
                         org.agent567.android.app.ThemeMode.Dark -> org.agent567.android.app.ThemeMode.System
@@ -294,7 +247,6 @@ fun MeScreen(
                         { onThemeMode(nextThemeMode) },
                         showDivider = true,
                         verticalPadding = 8.dp,
-                        dividerStart = 44.dp,
                     )
                     ProfileRow(
                         Icons.Default.CheckCircle,
@@ -303,7 +255,6 @@ fun MeScreen(
                         onOpenSettings,
                         showDivider = true,
                         verticalPadding = 8.dp,
-                        dividerStart = 44.dp,
                     )
                     ProfileRow(
                         Icons.Default.FileDownload,
@@ -312,12 +263,10 @@ fun MeScreen(
                         onOpenDataSettings,
                         showDivider = true,
                         verticalPadding = 8.dp,
-                        dividerStart = 44.dp,
                     )
-                    if (onOpenWelcome != null) {
-                        ProfileRow(Icons.Default.Info, Str.welcomeReplayTitle, null, onOpenWelcome, showDivider = true, verticalPadding = 8.dp, dividerStart = 44.dp)
+                    if (onReplayGuide != null) {
+                        ProfileRow(Icons.Default.Info, Str.welcomeReplayTitle, null, onReplayGuide, showDivider = true, verticalPadding = 8.dp)
                     }
-                    ProfileRow(Icons.Default.Info, Str.featureGuideTitle, null, { showFeatureGuide = true }, showDivider = true, verticalPadding = 8.dp, dividerStart = 44.dp)
                     ProfileRow(
                         icon = Icons.Default.Info,
                         title = Str.aboutUs,
@@ -333,31 +282,6 @@ fun MeScreen(
             Spacer(Modifier.height(24.dp))
         }
     }
-
-    if (showFeatureGuide) org.agent567.android.ui.components.FeatureGuideDialog { showFeatureGuide = false }
-    if (showTopupDialog) {
-        TopupDialog(
-            user = user,
-            onDismiss = { showTopupDialog = false },
-            onTopupWithKey = onTopupWithKey,
-            onCreatePayOrder = onCreatePayOrder,
-            onRefreshQuota = onRefreshQuota,
-        )
-    }
-
-    if (showGroupDialog) {
-        GroupSelectionDialog(
-            activeGroup = activeGroup,
-            availableGroups = availableGroups,
-            onSelect = { group ->
-                showGroupDialog = false
-                onSelectGroup(group)
-            },
-            onDismiss = { showGroupDialog = false },
-        )
-    }
-
-
 }
 
 @Composable
@@ -388,11 +312,11 @@ private fun ProfileRow(
     showDivider: Boolean = true,
     subtitle: String? = null,
     verticalPadding: androidx.compose.ui.unit.Dp = 14.dp,
-    dividerStart: androidx.compose.ui.unit.Dp = 36.dp,
+    modifier: Modifier = Modifier,
     trailingContent: (@Composable () -> Unit)? = null,
 ) {
     val rowModifier =
-        Modifier
+        modifier
             .fillMaxWidth()
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .heightIn(min = 48.dp)
@@ -423,8 +347,8 @@ private fun ProfileRow(
             }
         }
         if (trailingContent != null) {
+            Spacer(Modifier.width(10.dp))
             trailingContent()
-            Spacer(Modifier.width(6.dp))
         }
         if (!value.isNullOrBlank()) {
             Text(value, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.agent567Extra.secondaryText)
@@ -440,7 +364,7 @@ private fun ProfileRow(
     }
     if (showDivider) {
         androidx.compose.material3.HorizontalDivider(
-            modifier = Modifier.padding(start = dividerStart),
+            modifier = Modifier.padding(start = 44.dp),
             color = MaterialTheme.agent567Extra.border.copy(alpha = 0.7f),
         )
     }
@@ -546,21 +470,76 @@ fun PlanScreen(
 
 }
 
+private val StartupPage.label: String
+    get() = when (this) {
+        StartupPage.NewChat -> Str.newConversation
+        StartupPage.Devices -> Str.tabDiscover
+        StartupPage.Assistant -> Str.tabAssistant
+        StartupPage.Sessions -> Str.tabSessions
+        StartupPage.Programming -> Str.tabDevelopment
+        StartupPage.LastSession -> Str.startupLastSession
+    }
+
+@Composable
+private fun StartupPagePreference(current: StartupPage, onSelect: (StartupPage) -> Unit) {
+    var choosing by rememberSaveable { mutableStateOf(false) }
+    ProfileRow(
+        icon = Icons.Default.Home,
+        title = Str.startupPage,
+        value = current.label,
+        onClick = { choosing = true },
+    )
+    if (choosing) {
+        ScrollableDetailDialog(title = Str.startupPage, onDismiss = { choosing = false }) {
+            Column(Modifier.selectableGroup()) {
+                for (page in StartupPage.entries) {
+                    Row(
+                        Modifier.fillMaxWidth().selectable(
+                            selected = current == page,
+                            role = Role.RadioButton,
+                            onClick = {
+                                onSelect(page)
+                                choosing = false
+                            },
+                        ).heightIn(min = 56.dp).padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(page.label, style = MaterialTheme.typography.bodyLarge)
+                            val description = when (page) {
+                                StartupPage.NewChat -> "打开手机输入框，发送第一条消息后保存对话"
+                                StartupPage.Devices -> "查看已配对的电脑或添加设备"
+                                StartupPage.Assistant -> "直接与当前账号上次使用的助理继续聊天"
+                                StartupPage.Sessions -> "浏览手机和在线电脑的会话列表"
+                                StartupPage.Programming -> "管理项目、编辑文件和运行应用"
+                                StartupPage.LastSession -> "会话已删除或电脑离线时打开新对话"
+                            }
+                            Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.agent567Extra.secondaryText)
+                        }
+                        RadioButton(selected = current == page, onClick = null, modifier = Modifier.padding(start = 16.dp))
+                    }
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     section: SettingsSection,
-    autoResumeLastSession: Boolean,
+    startupPage: StartupPage,
     motionEnabled: Boolean,
     inputPredictionEnabled: Boolean,
     migrationBackupLimitMb: Int,
     onMigrationBackupLimitMb: (Int) -> Unit,
-    onAutoResumeLastSession: (Boolean) -> Unit,
+    onStartupPage: (StartupPage) -> Unit,
     onMotionEnabled: (Boolean) -> Unit,
     onInputPredictionEnabled: (Boolean) -> Unit,
     onClearLocalData: () -> Unit,
     onExportMigration: (String, (String) -> Unit, (ByteArray?, String?) -> Unit) -> Unit,
-    onSendMigration: (String, (String) -> Unit, (Boolean, String?) -> Unit) -> Unit,
+    devices: List<DesktopDevice> = emptyList(),
+    onSendMigration: (String, String, (String) -> Unit, (Boolean, String?) -> Unit) -> Unit,
     onImportMigration: (ByteArray, String, (String) -> Unit, (Int?, String?) -> Unit) -> Unit,
     onBack: () -> Unit,
     confirmBeforeDelete: Boolean,
@@ -569,9 +548,13 @@ fun SettingsScreen(
     onAutoRequestDesktopScreen: (Boolean) -> Unit = {},
     showBottomNavLabels: Boolean = true,
     onShowBottomNavLabels: (Boolean) -> Unit = {},
+    toolRoundLimit: Int? = null,
+    suggestedToolRounds: Int = 8,
+    onToolRoundLimit: (Int?) -> Unit = {},
 ) {
     var confirmClearLocalData by remember { mutableStateOf(false) }
     var migrationDialog by remember { mutableStateOf<MigrationDialog?>(null) }
+    var migrationDeviceId by remember { mutableStateOf<String?>(null) }
     var migrationPassword by remember { mutableStateOf("") }
     var migrationPasswordConfirm by remember { mutableStateOf("") }
     var pendingMigrationArchive by remember { mutableStateOf<ByteArray?>(null) }
@@ -649,14 +632,9 @@ fun SettingsScreen(
                         Spacer(Modifier.height(10.dp))
                         Agent567Card {
                             Agent567ListGroup {
+                                StartupPagePreference(startupPage, onStartupPage)
                                 PreferenceSwitchRow(
-                                    title = Str.autoResume,
-                                    subtitle = Str.autoResumeHint,
-                                    checked = autoResumeLastSession,
-                                    onCheckedChange = onAutoResumeLastSession,
-                                    showDivider = true,
-                                )
-                                PreferenceSwitchRow(
+                                    icon = Icons.Default.Animation,
                                     title = Str.pageMotion,
                                     subtitle = Str.pageMotionHint,
                                     checked = motionEnabled,
@@ -664,13 +642,24 @@ fun SettingsScreen(
                                     showDivider = true,
                                 )
                                 PreferenceSwitchRow(
+                                    icon = Icons.Default.Keyboard,
                                     title = Str.inputPrediction,
                                     subtitle = Str.inputPredictionHint,
                                     checked = inputPredictionEnabled,
                                     onCheckedChange = onInputPredictionEnabled,
                                     showDivider = true,
                                 )
+                                ToolRoundPreference(toolRoundLimit, suggestedToolRounds, onToolRoundLimit)
+                                val background = rememberBackgroundNetworkSettings()
+                                ProfileRow(
+                                    icon = Icons.Default.BatterySaver,
+                                    title = "后台网络与省电",
+                                    value = null,
+                                    subtitle = background.description,
+                                    onClick = background.open,
+                                )
                                 PreferenceSwitchRow(
+                                    icon = Icons.Default.Devices,
                                     title = "进入设备页时自动申请屏幕共享",
                                     subtitle = "关闭后不会自动请求；仍可在设备页手动查看屏幕。",
                                     checked = autoRequestDesktopScreen,
@@ -678,8 +667,9 @@ fun SettingsScreen(
                                     showDivider = true,
                                 )
                                 PreferenceSwitchRow(
+                                    icon = Icons.Default.Subtitles,
                                     title = "显示底部导航文字",
-                                    subtitle = "控制首页、会话、工具、设备和我的下方是否显示文字。",
+                                    subtitle = "在助理、会话、编程和设备图标下显示名称。",
                                     checked = showBottomNavLabels,
                                     onCheckedChange = onShowBottomNavLabels,
                                     showDivider = false,
@@ -710,6 +700,7 @@ fun SettingsScreen(
                                     onClick = {
                                         migrationPassword = ""
                                         migrationPasswordConfirm = ""
+                                        migrationDeviceId = devices.singleOrNull { it.status == DeviceStatus.Online }?.id
                                         migrationDialog = MigrationDialog.Export
                                     },
                                 )
@@ -734,6 +725,7 @@ fun SettingsScreen(
                                     subtitle = Str.clearLocalDataHint,
                                 )
                                 PreferenceSwitchRow(
+                                    icon = Icons.Default.DeleteSweep,
                                     title = Str.confirmDeleteSession,
                                     subtitle = Str.confirmDeleteSessionHint,
                                     checked = confirmBeforeDelete,
@@ -747,11 +739,11 @@ fun SettingsScreen(
         }
     }
 
-    fun exportMigration(password: String, sendToDesktop: Boolean) {
+    fun exportMigration(password: String, deviceId: String? = null) {
         migrationBusy = true
         migrationProgress = Str.migrationProgressCollecting
-        if (sendToDesktop) {
-            onSendMigration(password, { migrationProgress = it }) { sent, error ->
+        if (deviceId != null) {
+            onSendMigration(deviceId, password, { migrationProgress = it }) { sent, error ->
                 migrationBusy = false
                 migrationDialog = null
                 migrationNotice = if (sent) Str.migrationSendSuccess else error ?: Str.migrationSendFailure
@@ -781,7 +773,7 @@ fun SettingsScreen(
             },
             title = { Text(if (mode == MigrationDialog.Export) Str.migrationExportTitle else Str.migrationImportTitle) },
             text = {
-                Column {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
                     Text(if (mode == MigrationDialog.Export) Str.migrationPasswordHint else Str.migrationImportPasswordHint)
                     if (mode == MigrationDialog.Import) {
                         Spacer(Modifier.height(8.dp))
@@ -816,6 +808,13 @@ fun SettingsScreen(
                             if (migrationPasswordConfirm.isNotEmpty() && migrationPasswordConfirm != migrationPassword) {
                                 Text(Str.migrationPasswordMismatch, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                             }
+                            Spacer(Modifier.height(12.dp))
+                            if (devices.isEmpty()) {
+                                Text(Str.migrationSendNoDevice, style = MaterialTheme.typography.bodySmall)
+                            } else {
+                                Text(Str.selectDevice, style = MaterialTheme.typography.titleSmall)
+                                DesktopTargetPicker(devices, migrationDeviceId) { migrationDeviceId = it }
+                            }
                         }
                     }
                 }
@@ -824,23 +823,25 @@ fun SettingsScreen(
                 val validPassword = !migrationBusy && migrationPassword.length >= 8 &&
                     (mode == MigrationDialog.Import || migrationPassword == migrationPasswordConfirm)
                 if (mode == MigrationDialog.Export) {
-                    Row {
+                    val target = devices.singleOrNull { it.id == migrationDeviceId && it.status == DeviceStatus.Online }
+                    FlowRow(horizontalArrangement = Arrangement.End) {
                         TextButton(
                             enabled = validPassword,
                             onClick = {
                                 val password = migrationPassword
                                 migrationPassword = ""
                                 migrationPasswordConfirm = ""
-                                exportMigration(password, sendToDesktop = false)
+                                exportMigration(password)
                             },
                         ) { Text(Str.migrationSaveToFile) }
                         TextButton(
-                            enabled = validPassword,
+                            enabled = validPassword && target != null,
                             onClick = {
+                                val deviceId = target?.id ?: return@TextButton
                                 val password = migrationPassword
                                 migrationPassword = ""
                                 migrationPasswordConfirm = ""
-                                exportMigration(password, sendToDesktop = true)
+                                exportMigration(password, deviceId)
                             },
                         ) { Text(Str.migrationSendToDesktop) }
                     }
@@ -958,38 +959,73 @@ private enum class MigrationDialog { Export, Import }
 
 enum class SettingsSection { Behavior, Data }
 
+internal data class BackgroundNetworkSettings(val description: String, val open: () -> Unit)
+
+@Composable
+internal expect fun rememberBackgroundNetworkSettings(): BackgroundNetworkSettings
+
+@Composable
+private fun ToolRoundPreference(limit: Int?, suggested: Int, onChange: (Int?) -> Unit) {
+    var input by rememberSaveable { mutableStateOf<String?>(null) }
+    PreferenceSwitchRow(
+        icon = Icons.Default.Build,
+        title = "限制工具调用轮数",
+        subtitle = if (limit == null) "当前不限轮数。开启后可设置每次提问的上限。" else "达到上限时暂停，可从已完成的进度继续。",
+        checked = limit != null,
+        onCheckedChange = { if (it) input = suggested.toString() else onChange(null) },
+        showDivider = true,
+    )
+    if (limit != null) {
+        ProfileRow(Icons.Default.Pin, "每次提问最多", "$limit 轮", onClick = { input = limit.toString() })
+    }
+    val value = input ?: return
+    val rounds = value.toIntOrNull()?.takeIf { it > 0 }
+    AlertDialog(
+        onDismissRequest = { input = null },
+        title = { Text("工具调用轮数") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("模型一次请求多个工具算一轮。每次发送消息或点「继续」时重新计数。")
+                OutlinedTextField(
+                    value = value,
+                    onValueChange = { input = it },
+                    label = { Text("每次提问最多（轮）") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    isError = rounds == null,
+                    supportingText = { if (rounds == null) Text("请输入大于 0 的整数") },
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = rounds != null, onClick = {
+                onChange(requireNotNull(rounds))
+                input = null
+            }) { Text(Str.save) }
+        },
+        dismissButton = { TextButton(onClick = { input = null }) { Text(Str.cancel) } },
+    )
+}
+
 @Composable
 private fun PreferenceSwitchRow(
+    icon: ImageVector,
     title: String,
     subtitle: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     showDivider: Boolean,
 ) {
-    Row(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .toggleable(
-                    value = checked,
-                    role = Role.Switch,
-                    onValueChange = onCheckedChange,
-                )
-                .padding(vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    ProfileRow(
+        icon = icon,
+        title = title,
+        subtitle = subtitle,
+        value = null,
+        onClick = null,
+        showDivider = showDivider,
+        modifier = Modifier.toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange),
     ) {
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
-            Spacer(Modifier.height(2.dp))
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.agent567Extra.secondaryText)
-        }
         androidx.compose.material3.Switch(checked = checked, onCheckedChange = null)
-    }
-    if (showDivider) {
-        androidx.compose.material3.HorizontalDivider(
-            modifier = Modifier.padding(start = 16.dp),
-            color = MaterialTheme.agent567Extra.border,
-        )
     }
 }
 
@@ -1264,365 +1300,6 @@ fun AboutScreen(
             message = error,
             onDismiss = { updateCheckError = null },
         )
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun GroupSelectionDialog(
-    activeGroup: String?,
-    availableGroups: Map<String, org.agent567.android.core.api.ApiGroupInfoDto>,
-    onSelect: (String) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    androidx.compose.material3.ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true),
-    ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp)
-        ) {
-            Text("选择 567 API 接入分组", style = MaterialTheme.typography.titleMedium)
-            Spacer(Modifier.height(4.dp))
-            Text("切换分组将自动接入对应渠道的模型和倍率", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.agent567Extra.secondaryText)
-            Spacer(Modifier.height(16.dp))
-
-            if (availableGroups.isEmpty()) {
-                Text("暂无可用分组，请检查网络或重新登录", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.agent567Extra.secondaryText)
-            } else {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    availableGroups.forEach { (name, info) ->
-                        val isSelected = activeGroup != null && name == activeGroup
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .clickable { onSelect(name) }
-                                .padding(vertical = 12.dp, horizontal = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(groupDisplayName(name), style = MaterialTheme.typography.bodyMedium.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Medium))
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(
-                                        "${info.ratio}x 倍率",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary,
-                                    )
-                                }
-                                if (info.desc.isNotBlank()) {
-                                    Spacer(Modifier.height(2.dp))
-                                    Text(info.desc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.agent567Extra.secondaryText)
-                                }
-                            }
-                            if (isSelected) {
-                                Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                            }
-                        }
-                        androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
-                    }
-                }
-            }
-            Spacer(Modifier.height(24.dp))
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun TopupDialog(
-    user: User?,
-    onDismiss: () -> Unit,
-    onTopupWithKey: (String, (Boolean, String) -> Unit) -> Unit,
-    onCreatePayOrder: (Int, String, (org.agent567.android.core.PayOrderResult, Double) -> Unit, (String) -> Unit) -> Unit,
-    onRefreshQuota: () -> Unit,
-) {
-    val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
-    var activeTab by rememberSaveable { mutableStateOf(0) } // 0: 在线充值, 1: 卡密兑换
-    var selectedAmount by rememberSaveable { mutableStateOf(20) }
-    var customAmountText by rememberSaveable { mutableStateOf("") }
-    var payMethod by rememberSaveable { mutableStateOf("alipay") }
-    var cdkeyText by remember { mutableStateOf("") }
-    var loading by remember { mutableStateOf(false) }
-    var message by remember { mutableStateOf<String?>(null) }
-    var isError by remember { mutableStateOf(false) }
-    var payingNotice by remember { mutableStateOf(false) }
-    var initialQuota by remember { mutableStateOf<Double?>(null) }
-    var paySuccess by remember { mutableStateOf(false) }
-    var paymentPollExpired by remember { mutableStateOf(false) }
-    val paymentUnavailable = activeTab == 0 && org.agent567.android.core.api.isPaymentUnavailable(message.orEmpty())
-
-    LaunchedEffect(payingNotice, paySuccess) {
-        if (!payingNotice) return@LaunchedEffect
-        repeat(180) {
-            if (paySuccess) return@LaunchedEffect
-            delay(5000)
-            onRefreshQuota()
-        }
-        if (!paySuccess) {
-            paymentPollExpired = true
-            message = Str.topupPollStopped
-            isError = false
-        }
-    }
-
-    LaunchedEffect(user?.quotaUsd) {
-        val curr = user?.quotaUsd
-        if (payingNotice && initialQuota != null && curr != null && curr > initialQuota!!) {
-            paySuccess = true
-            delay(1500)
-            onDismiss()
-        }
-    }
-
-    androidx.compose.material3.ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surface,
-        dragHandle = { androidx.compose.material3.BottomSheetDefaults.DragHandle() },
-    ) {
-        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = maxHeight * 0.9f)
-                    .wrapContentHeight()
-                    .padding(horizontal = 24.dp),
-            ) {
-            Column(
-                modifier = Modifier
-                    .weight(1f, fill = false)
-                    .verticalScroll(rememberScrollState()),
-            ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(Str.topupTitle, style = MaterialTheme.typography.titleLarge.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Bold))
-                IconButton(onClick = onDismiss) {
-                    Icon(Icons.Default.DeleteSweep, contentDescription = Str.close, modifier = Modifier.size(20.dp))
-                }
-            }
-            Spacer(Modifier.height(12.dp))
-
-            if (paySuccess) {
-                Spacer(Modifier.height(24.dp))
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Icon(
-                        Icons.Default.CheckCircle,
-                        contentDescription = Str.success,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(56.dp),
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    Text(Str.topupSuccess, style = MaterialTheme.typography.titleMedium.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Bold))
-                    Text(Str.topupCredited, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.agent567Extra.secondaryText)
-                }
-                Spacer(Modifier.height(32.dp))
-            } else 
-
-            // Tab 切换
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), androidx.compose.foundation.shape.RoundedCornerShape(10.dp))
-                    .padding(4.dp),
-            ) {
-                listOf(Str.topupOnline, Str.topupRedeem).forEachIndexed { idx, title ->
-                    val isSel = activeTab == idx
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .background(
-                                if (isSel) MaterialTheme.colorScheme.surface else androidx.compose.ui.graphics.Color.Transparent,
-                                androidx.compose.foundation.shape.RoundedCornerShape(8.dp),
-                            )
-                            .clickable { activeTab = idx; message = null }
-                            .padding(vertical = 8.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            title,
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = if (isSel) androidx.compose.ui.text.font.FontWeight.Bold else androidx.compose.ui.text.font.FontWeight.Normal),
-                            color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.agent567Extra.secondaryText,
-                        )
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(16.dp))
-            if (paymentUnavailable) {
-                Agent567Card {
-                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(Str.topupUnavailable, style = MaterialTheme.typography.titleMedium)
-                        Text(Str.topupUnavailableHint, style = MaterialTheme.typography.bodySmall)
-                        TextButton(onClick = { activeTab = 1; message = null }) { Text(Str.topupUseCode) }
-                        TextButton(onClick = { message = null }) { Text(Str.topupChangePayment) }
-                    }
-                }
-            }
-            if (message != null && !paymentUnavailable) {
-                Text(
-                    text = message!!,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(bottom = 8.dp),
-                )
-            }
-
-            if (activeTab == 0 && !paymentUnavailable) {
-                // 在线充值 (易支付)
-                Text(Str.topupChooseMethod, style = MaterialTheme.typography.labelMedium.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Bold))
-                Spacer(Modifier.height(8.dp))
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("alipay" to Str.topupAlipay, "wxpay" to Str.topupWechat).forEach { (method, label) ->
-                        val isSel = payMethod == method
-                        androidx.compose.material3.OutlinedButton(
-                            onClick = { payMethod = method },
-                            modifier = Modifier.weight(1f),
-                            shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
-                            border = androidx.compose.foundation.BorderStroke(
-                                1.5.dp,
-                                if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                            ),
-                        ) {
-                            Text(label, color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
-                        }
-                    }
-                }
-
-                Spacer(Modifier.height(16.dp))
-                Text(Str.topupAmount, style = MaterialTheme.typography.labelMedium.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Bold))
-                Spacer(Modifier.height(8.dp))
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(10, 20, 50, 100).forEach { amt ->
-                        val isSel = selectedAmount == amt && customAmountText.isBlank()
-                        androidx.compose.material3.OutlinedButton(
-                            onClick = { selectedAmount = amt; customAmountText = "" },
-                            modifier = Modifier.weight(1f),
-                            shape = androidx.compose.foundation.shape.RoundedCornerShape(8.dp),
-                            border = androidx.compose.foundation.BorderStroke(
-                                1.dp,
-                                if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                            ),
-                        ) {
-                            Text("¥$amt", style = MaterialTheme.typography.labelSmall)
-                        }
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-                org.agent567.android.ui.components.Agent567TextField(
-                    value = customAmountText,
-                    onValueChange = { customAmountText = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    label = { Text(Str.topupCustom) },
-                )
-
-                if (payingNotice) {
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        if (paymentPollExpired) Str.topupManualHint else Str.topupExternalHint,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    androidx.compose.material3.OutlinedButton(
-                            onClick = { onRefreshQuota() },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = androidx.compose.foundation.shape.RoundedCornerShape(8.dp),
-                    ) {
-                        Text(Str.topupPaid, style = MaterialTheme.typography.labelMedium)
-                    }
-                }
-
-            } else if (activeTab != 0) {
-                // 卡密兑换
-                Text(Str.topupCodePrompt, style = MaterialTheme.typography.labelMedium.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Bold))
-                Spacer(Modifier.height(8.dp))
-                org.agent567.android.ui.components.Agent567TextField(
-                    value = cdkeyText,
-                    onValueChange = { cdkeyText = it; message = null },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    label = { Text(Str.topupCodeLabel) },
-                )
-            }
-                Spacer(Modifier.height(16.dp))
-            }
-
-            Spacer(Modifier.height(8.dp))
-            if (!paySuccess && !paymentUnavailable) {
-                PrimaryBlackButton(
-                    text = when {
-                        loading && activeTab == 0 -> Str.topupCreating
-                        loading -> Str.topupRedeeming
-                        activeTab == 0 -> Str.topupPay
-                        else -> Str.topupRedeemAction
-                    },
-                    onClick = {
-                        if (activeTab == 0) {
-                            val customAmount = customAmountText.trim()
-                            val finalAmt = if (customAmount.isEmpty()) selectedAmount else customAmount.toIntOrNull()
-                            if (finalAmt == null) {
-                                message = Str.topupInvalidAmount
-                                isError = true
-                            } else if (finalAmt < 1) {
-                                message = Str.topupMinimumAmount
-                                isError = true
-                            } else {
-                                loading = true
-                                message = null
-                                paymentPollExpired = false
-                                paySuccess = false
-                                onCreatePayOrder(finalAmt, payMethod, { payResult, freshQuotaUsd ->
-                                    loading = false
-                                    initialQuota = freshQuotaUsd
-                                    payingNotice = true
-                                    val launched = if (!payResult.urlScheme.isNullOrBlank()) {
-                                        runCatching {
-                                            uriHandler.openUri(payResult.urlScheme)
-                                            true
-                                        }.getOrDefault(false)
-                                    } else false
-                                    if (!launched) runCatching { uriHandler.openUri(payResult.payUrl) }
-                                }, { err ->
-                                    loading = false
-                                    message = err
-                                    isError = true
-                                })
-                            }
-                        } else if (cdkeyText.isBlank()) {
-                            message = Str.topupCodeRequired
-                            isError = true
-                        } else {
-                            loading = true
-                            message = null
-                            onTopupWithKey(cdkeyText.trim()) { ok, msg ->
-                                loading = false
-                                isError = !ok
-                                message = msg
-                                if (ok) {
-                                    cdkeyText = ""
-                                    onRefreshQuota()
-                                }
-                            }
-                        }
-                    },
-                    enabled = !loading && (activeTab == 0 || cdkeyText.isNotBlank()),
-                )
-            }
-            Spacer(Modifier.height(8.dp))
-            }
-        }
     }
 }
 

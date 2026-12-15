@@ -27,6 +27,14 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
+	vi.stubGlobal(
+		"ResizeObserver",
+		class {
+			observe() {}
+			unobserve() {}
+			disconnect() {}
+		},
+	);
 	vi.spyOn(window, "scrollTo").mockImplementation(() => {});
 	Element.prototype.scrollIntoView = vi.fn();
 	Object.assign(window, {
@@ -62,6 +70,7 @@ beforeEach(() => {
 
 afterEach(() => {
 	cleanup();
+	vi.unstubAllGlobals();
 	vi.restoreAllMocks();
 });
 

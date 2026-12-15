@@ -5,6 +5,7 @@ import { requireProviderCredential } from "../../provider-kit/index.js";
 import type { Context, FetchFunction, Message, Model } from "../../types.js";
 import { buildCopilotDynamicHeaders, hasCopilotVisionInput } from "../github-copilot-headers.js";
 import { resolveProviderMaxRetries } from "../retry-policy.js";
+import { sseHeaders } from "../sse.js";
 import { resolveOpenAICompletionsCompat } from "./compatibility.js";
 import { convertMessages, convertTools } from "./messages.js";
 import type { OpenAICompletionsOptions } from "./options.js";
@@ -35,7 +36,7 @@ export function createOpenAICompletionsClient(
 		apiKey: resolvedApiKey,
 		baseURL: model.gatewayUrl || model.baseUrl,
 		dangerouslyAllowBrowser: true,
-		defaultHeaders: headers,
+		defaultHeaders: sseHeaders(headers),
 		fetch: providerFetch,
 		maxRetries: resolveProviderMaxRetries(maxRetries),
 	});

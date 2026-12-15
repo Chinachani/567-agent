@@ -58,7 +58,7 @@
 		},
 		{
 			"id": "design-canvas",
-			"source": "packages/plugins/presets/vetta-ui-design",
+			"source": "packages/plugins/presets/agent567-ui-design",
 			"status": "complete",
 			"pages": ["/product/design/"]
 		},

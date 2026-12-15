@@ -234,7 +234,7 @@ Session observation 的失败通过 `coding-agent.subagent.issue` 汇入同一�
 
 Session Extension 的 Definition 排序、初始化回滚、Service/Signal/Endpoint、Document Participant、continuation、迟订阅状态与
 逆序释放全部由 Runtime Core 的 `SessionExtensionComposition` 持有，并通过标准 RuntimeHost Adapter 暴露控制面。Pi
-compatibility 仍是 Coding Agent 的第三方协议反腐层；只有已经存在 Vetta native 合同且能满足原子注册、Turn generation 和
+compatibility 仍是 Coding Agent 的第三方协议反腐层；只有已经存在 567 Agent native 合同且能满足原子注册、Turn generation 和
 owned teardown 的子集才会映射。Pi TUI、近似事件以及尚无稳定所有权的 flag/provider/event-bus 明确 fail-closed。
 
 ## 生命周期与特殊说明

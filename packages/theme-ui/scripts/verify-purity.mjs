@@ -7,7 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src");
-const forbidden = /@shared\/|@domains\/|@preload\/|from ["']jotai|window\.vetta/;
+const forbidden = /@shared\/|@domains\/|@preload\/|from ["']jotai|window\??\.(?:agent567|vetta)/;
 
 async function walk(dir) {
 	const entries = await readdir(dir, { withFileTypes: true });
@@ -34,7 +34,8 @@ const requiredExports = [
 	"ActivityPanelFrame",
 	"CodePreview",
 	"KnowledgeFilesSkeleton",
-	"ProjectsPanelSplitHandle",
+	"SidebarPanel",
+	"ResizeHandle",
 	"AddProjectMenuItem",
 	"SelectField",
 	"AchievementTitle",
@@ -62,6 +63,7 @@ const indexFiles = {
 	knowledge: await readFile(path.join(root, "knowledge/index.ts"), "utf8"),
 	skills: await readFile(path.join(root, "skills/index.ts"), "utf8"),
 	sidebar: await readFile(path.join(root, "sidebar/index.ts"), "utf8"),
+	layout: await readFile(path.join(root, "layout/index.ts"), "utf8"),
 	settings: await readFile(path.join(root, "settings/index.ts"), "utf8"),
 	shared: await readFile(path.join(root, "shared/index.ts"), "utf8"),
 	"file-preview": await readFile(path.join(root, "file-preview/index.ts"), "utf8"),
@@ -70,7 +72,8 @@ const exportHome = {
 	ActivityPanelFrame: "activity",
 	CodePreview: "activity",
 	KnowledgeFilesSkeleton: "knowledge",
-	ProjectsPanelSplitHandle: "sidebar",
+	SidebarPanel: "sidebar",
+	ResizeHandle: "layout",
 	AddProjectMenuItem: "sidebar",
 	SelectField: "settings",
 	AchievementTitle: "settings",
@@ -84,7 +87,7 @@ const exportHome = {
 };
 const missing = requiredExports.filter((name) => {
 	const home = exportHome[name] ?? "chat";
-	return !indexFiles[home].includes(name);
+	return !new RegExp(`export\\s*\\{[^}]*\\b${name}\\b`).test(indexFiles[home]);
 });
 
 if (violations.length > 0 || missing.length > 0) {

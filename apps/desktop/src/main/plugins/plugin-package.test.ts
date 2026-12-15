@@ -63,7 +63,7 @@ describe("createInstalledPluginFromManifest", () => {
 
 	it("activates the installed version and repoints every resource at it", () => {
 		const installed = createInstalledPluginFromManifest({
-			manifest,
+			manifest: { ...manifest, styles: ["dist/main.css"], icon: "logo.svg" },
 			previous: previousPlugin(),
 			locales: {},
 			hostApiVersion: "2.0.0",
@@ -76,7 +76,9 @@ describe("createInstalledPluginFromManifest", () => {
 			activeVersion: "2.0.0",
 			// 升级不自动扩大授权：新声明的 agent.command.run 仍未授予。
 			grantedPermissions: ["agent.skills.control"],
-			entryUrl: "vetta-plugin://demo/versions/2.0.0/dist/mf-manifest.json?v=2.0.0&reload=42",
+			entryUrl: "agent567-plugin://demo/versions/2.0.0/dist/mf-manifest.json?v=2.0.0&reload=42",
+			styleUrls: ["agent567-plugin://demo/versions/2.0.0/dist/main.css?v=2.0.0&reload=42"],
+			iconUrl: "agent567-plugin://demo/versions/2.0.0/logo.svg?v=2.0.0&reload=42",
 			moduleFederation: { remoteName: "demo", expose: "./plugin" },
 		});
 		expect(installed.pendingVersion).toBeUndefined();

@@ -5,6 +5,7 @@ import type { RuntimeToolResult } from "@567agent/runtime-core/kernel";
 import type { CodingToolRegistration } from "@567agent/runtime-tools";
 import { SshConnection, type SshHost, type SshProcessResult, type SshProcessRunner } from "@567agent/ssh-transport";
 import { describe, expect, it } from "vitest";
+import { createSshPathPolicies } from "./ssh-path-policy.js";
 import { createSshCodingToolEnvironment } from "./ssh-tool-environment.js";
 
 const host: SshHost = { id: "build-01", label: "构建机", target: "build", source: "manual" };
@@ -127,8 +128,7 @@ function createEnvironment(
 	const environment = createSshCodingToolEnvironment({
 		connection: fake.connection,
 		remoteCwd: REMOTE_CWD,
-		editPathPolicy: { getRejectionReason: () => undefined },
-		writePathPolicy: { getRejectionReason: () => undefined },
+		...createSshPathPolicies(REMOTE_CWD),
 	});
 	return { ...fake, environment };
 }
@@ -173,6 +173,21 @@ describe("远程项目的 Agent 工具", () => {
 		});
 
 		expect(files.get("/srv/app/main.ts")).toBe("const port = 8080;\n");
+	});
+
+	it.each([".567agent", ".vetta", ".agents"])("%s 技能目录允许读取并拒绝写入和编辑", async (root) => {
+		const path = `${root}/skills/example/SKILL.md`;
+		const files = new Map([[`${REMOTE_CWD}/${path}`, "original"]]);
+		const { environment } = createEnvironment(files);
+		const tool = (name: string) => toolByName(environment.registrations, name);
+		expect(textOf(await execute(tool("read"), { path }))).toContain("original");
+		expect(textOf(await execute(tool("write"), { path, content: "replace" }))).toContain("read-only");
+		await expect(execute(tool("edit"), { path, oldText: "original", newText: "replace" })).rejects.toThrow(
+			"read-only",
+		);
+		expect(files.get(`${REMOTE_CWD}/${path}`)).toBe("original");
+		await execute(tool("write"), { path: `${root}/skills-backup/file`, content: "ok" });
+		expect(files.get(`${REMOTE_CWD}/${root}/skills-backup/file`)).toBe("ok");
 	});
 
 	it("ls 列的是远端目录", async () => {
@@ -227,7 +242,7 @@ describe("远程项目的 Agent 工具", () => {
 	});
 
 	it("宿主交给模型的本机路径（粘贴的图片、技能资料）在远程会话里读的是本机", async () => {
-		const localRoot = mkdtempSync(join(tmpdir(), "vetta-local-artifacts-"));
+		const localRoot = mkdtempSync(join(tmpdir(), "567-local-artifacts-"));
 		writeFileSync(join(localRoot, "reference.md"), "LOCAL SKILL REFERENCE\n");
 		const fake = createFakeHost(new Map([["/srv/app/main.ts", "remote"]]));
 		const environment = createSshCodingToolEnvironment({

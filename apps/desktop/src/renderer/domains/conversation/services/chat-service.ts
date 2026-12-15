@@ -3,6 +3,7 @@ import { collectTextSources, mergeTextSources } from "@567agent/ai/protocol";
 import type { HistoryEntry, PromptAttachmentRef, PromptResourceRef } from "@567agent/runtime-core";
 import { readMcpAppAttachment, selectMcpMediaCandidates } from "@567agent/runtime-mcp/browser";
 import {
+	abortConversationAgentMessage,
 	type ConversationAgentMessageViewModel,
 	createConversationAgentMessage,
 	createConversationUserMessage,
@@ -542,6 +543,15 @@ function createDeferredHistoryErrors() {
 	};
 }
 
+function applyAssistantStopReason(
+	target: ConversationAgentMessageViewModel,
+	reason?: string,
+	fallback: ConversationAgentMessageViewModel["phase"] = "completed",
+): void {
+	target.phase = reason === "aborted" ? "aborted" : reason === "error" ? "failed" : fallback;
+	target.outputTruncated = reason === "length";
+}
+
 /**
  * Convert history messages (user, assistant, toolResult) into ChatMessages.
  * Tool results are merged into their corresponding tool_call blocks.
@@ -604,6 +614,7 @@ export function historyToChat(
 			else if (m.stopReason !== "error") historyErrors.recover();
 			// Merge consecutive assistant messages into one (same agent turn)
 			const target = currentAssistant();
+			applyAssistantStopReason(target, m.stopReason);
 			if (target.timestamp === undefined) target.timestamp = m.timestamp;
 			if (m.usage) target.usages = [...(target.usages ?? []), m.usage];
 			const blocks = messageToBlocks(m.content, m.stopReason === "aborted" ? "cancelled" : "success");
@@ -825,6 +836,7 @@ export function fullHistoryToChat(entries: HistoryEntry[]): ChatConversationItem
 			pendingAttachments = undefined;
 			const entryId = entry.type === "message" ? entry.entryId : undefined;
 			const target = currentAssistant();
+			applyAssistantStopReason(target, m.stopReason);
 			if (m.usage) target.usages = [...(target.usages ?? []), m.usage];
 			if (target.timestamp === undefined && m.timestamp !== undefined) target.timestamp = m.timestamp;
 			// Prefer first assistant entry id for the merged bubble when not set yet.
@@ -967,6 +979,7 @@ function activateAssistantTurn(
 	copy[copy.length - 1] = {
 		...last,
 		phase: "streaming",
+		outputTruncated: false,
 		startedAt,
 		timestamp: last.timestamp ?? startedAt,
 		endedAt: undefined,
@@ -993,14 +1006,23 @@ export function getActiveAssistantTurnStartedAt(messages: ChatConversationItem[]
 }
 
 /** Finish the current assistant turn using its message-owned absolute start time. */
-export function finishAssistantTurn(prev: ChatConversationItem[], endedAt: number): ChatConversationItem[] {
+export function finishAssistantTurn(
+	prev: ChatConversationItem[],
+	endedAt: number,
+	aborted = false,
+): ChatConversationItem[] {
 	for (let index = prev.length - 1; index >= 0; index--) {
 		const message = prev[index];
-		if (message.kind !== "agent" || message.startedAt === undefined || message.endedAt !== undefined) continue;
+		if (message.kind === "event") continue;
+		if (message.kind !== "agent" || message.startedAt === undefined) return prev;
+		if (message.endedAt !== undefined && (!aborted || message.phase === "aborted")) return prev;
 		const copy = [...prev];
+		const failed = message.phase === "failed" || message.blocks.some((block) => block.type === "error");
+		const stopped = aborted || message.phase === "aborted";
 		copy[index] = {
-			...message,
-			phase: message.blocks.some((block) => block.type === "error") ? "failed" : "completed",
+			...(stopped
+				? abortConversationAgentMessage(message, endedAt)
+				: { ...message, phase: failed ? "failed" : "completed" }),
 			endedAt,
 			durationSeconds: Math.max(0, endedAt - message.startedAt) / 1000,
 		};
@@ -1098,7 +1120,12 @@ export function appendThinkingDelta(prev: ChatConversationItem[], delta: string)
  *   blocks exist with correct args.
  * - draftId is NOT cleared here — it persists until resetStreamState() at agent_end.
  */
-export function finalizeMessage(prev: ChatConversationItem[], content: unknown, usage?: Usage): ChatConversationItem[] {
+export function finalizeMessage(
+	prev: ChatConversationItem[],
+	content: unknown,
+	usage?: Usage,
+	stopReason?: string,
+): ChatConversationItem[] {
 	const copy = [...prev];
 
 	// Parse tool calls from the final message
@@ -1188,13 +1215,15 @@ export function finalizeMessage(prev: ChatConversationItem[], content: unknown, 
 		.join("");
 
 	const sources = collectTextSources(content, msg.sources);
-	copy[targetIdx] = {
+	const final = {
 		...msg,
 		...(sources.length ? { sources } : {}),
 		text,
 		blocks,
 		...(usage ? { usages: [...(msg.usages ?? []), usage] } : {}),
 	};
+	applyAssistantStopReason(final, stopReason, msg.phase);
+	copy[targetIdx] = final;
 
 	// Do NOT clear draftId — the agent turn may continue with more LLM calls.
 	// draftId is cleared by resetStreamState() at agent_start/agent_end.
@@ -1368,7 +1397,14 @@ export function appendError(
 	details?: ChatErrorDetails,
 ): ChatConversationItem[] {
 	errorMessage = ipcErrorMessage(errorMessage);
-	const [msgs, idx] = ensureDraft(prev);
+	const existingTurn = turnId
+		? prev.findIndex(
+				(item) =>
+					item.kind === "agent" && item.blocks.some((block) => block.type === "error" && block.turnId === turnId),
+			)
+		: -1;
+	const [msgs, idx]: [ChatConversationItem[], number] =
+		existingTurn >= 0 ? [[...prev], existingTurn] : ensureDraft(prev);
 	const msg = requireAgentMessage(msgs[idx]);
 	const blocks = [...msg.blocks];
 	const kind = classifyChatError(errorMessage);

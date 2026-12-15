@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
+import type { ConversationScenario } from "@567agent/coding-agent/profile";
 import {
 	CODING_AGENT_COMPACTION_CONFIGURATION,
 	CODING_AGENT_COMPACTION_CONFIGURATION_ID,
 	CODING_AGENT_MODEL_CALL_LIMIT_CONFIGURATION,
+	CODING_AGENT_TOOL_ROUND_LIMIT_CONFIGURATION,
 	type CodingAgentCompactionConfiguration,
 	type CodingAgentModelCallLimitConfiguration,
 	type ResolvedCompactionSettings,
@@ -13,6 +15,7 @@ import {
 	type RuntimeConfigurationJsonObject,
 	type RuntimeConfigurationJsonValue,
 } from "@567agent/runtime-core/configuration";
+import type { AgentCoreTurnEngineOptions } from "@567agent/runtime-core/kernel";
 import { CODING_IMAGE_CONFIGURATION, VETTA_OCR_CONFIGURATION } from "@567agent/runtime-tools";
 import type { OcrProviderDescriptor } from "@vetta-org/capability-sdk";
 import type {
@@ -23,10 +26,16 @@ import type {
 
 const BUILTIN_DEFINITION_SOURCE = {
 	id: "desktop-builtins",
-	revision: "coding-execution-context-images-and-ocr-v3",
+	revision: "coding-execution-context-images-and-ocr-v4",
 } as const;
 const DESKTOP_LAYER_SOURCE_ID = "desktop.runtime-configuration";
 const DESKTOP_LAYER_ID = "desktop.persisted-settings";
+const SETTINGS_FIELDS = new Map<string, string>([
+	[CODING_AGENT_MODEL_CALL_LIMIT_CONFIGURATION.id, "modelCallLimit"],
+	[CODING_AGENT_TOOL_ROUND_LIMIT_CONFIGURATION.id, "toolRoundLimit"],
+	[CODING_IMAGE_CONFIGURATION.id, "images"],
+	[VETTA_OCR_CONFIGURATION.id, "ocr"],
+]);
 
 interface RuntimeConfigurationServiceLogger {
 	info(message: string, data?: Record<string, unknown>): void;
@@ -79,18 +88,37 @@ export class DesktopRuntimeConfigurationService {
 
 	/** 每轮执行开始时读取；无效磁盘值回退到默认预算，在途执行不再读取。 */
 	readModelCallLimit(): CodingAgentModelCallLimitConfiguration {
+		return this.readExecutionLimits().model;
+	}
+
+	readTurnLimits(scope?: ConversationScenario | "subagent"): NonNullable<AgentCoreTurnEngineOptions["limits"]> {
+		const { model, tools } = this.readExecutionLimits();
+		const maxModelCalls = model.enabled ? model.maxCalls : null;
+		if (scope !== "conversation" && scope !== "project") return { maxModelCalls };
+		return {
+			maxModelCalls,
+			maxToolCalls: null,
+			...(tools.enabled ? { maxToolRounds: tools.maxRounds } : {}),
+		};
+	}
+
+	private readExecutionLimits() {
 		this.synchronize();
 		const lease = this.center.acquire();
 		try {
-			return (
-				lease.snapshot.read(CODING_AGENT_MODEL_CALL_LIMIT_CONFIGURATION) ??
-				CODING_AGENT_MODEL_CALL_LIMIT_CONFIGURATION.defaultValue
-			);
+			return {
+				model:
+					lease.snapshot.read(CODING_AGENT_MODEL_CALL_LIMIT_CONFIGURATION) ??
+					CODING_AGENT_MODEL_CALL_LIMIT_CONFIGURATION.defaultValue,
+				tools:
+					lease.snapshot.read(CODING_AGENT_TOOL_ROUND_LIMIT_CONFIGURATION) ??
+					CODING_AGENT_TOOL_ROUND_LIMIT_CONFIGURATION.defaultValue,
+			};
 		} finally {
 			void lease
 				.release()
 				.catch((error) =>
-					this.dependencies.logger.warn("failed to release model-call configuration snapshot", error),
+					this.dependencies.logger.warn("failed to release execution limit configuration snapshot", error),
 				);
 		}
 	}
@@ -118,33 +146,27 @@ export class DesktopRuntimeConfigurationService {
 		patch: RuntimeConfigurationJsonObject,
 	): Promise<DesktopRuntimeConfigurationCatalog> {
 		this.synchronize();
-		if (
-			configurationId !== CODING_AGENT_COMPACTION_CONFIGURATION.id &&
-			configurationId !== CODING_AGENT_MODEL_CALL_LIMIT_CONFIGURATION.id &&
-			configurationId !== CODING_IMAGE_CONFIGURATION.id &&
-			configurationId !== VETTA_OCR_CONFIGURATION.id
-		) {
+		const field = SETTINGS_FIELDS.get(configurationId);
+		if (!field && configurationId !== CODING_AGENT_COMPACTION_CONFIGURATION.id) {
 			throw new Error(`Runtime Configuration is not editable: ${configurationId}`);
 		}
 		const definitionLease = this.center.definitions.acquire(configurationId);
 		let decoded: RuntimeConfigurationJsonObject;
 		try {
 			const definition = definitionLease.revision.definition;
-			const current = this.readPersistedValue(configurationId);
+			const current = this.readPersistedValue(field);
 			decoded = definition.codec.decode(mergeObjects(mergeObjects(definition.defaultValue, current), patch));
 		} finally {
 			await definitionLease.release();
 		}
 
 		this.dependencies.updateAgentSettings((settings) => {
-			if (configurationId === CODING_AGENT_COMPACTION_CONFIGURATION.id) {
+			if (field) settings[field] = decoded;
+			else {
 				settings.compaction = toPersistedCompactionSettings(
 					CODING_AGENT_COMPACTION_CONFIGURATION.codec.decode(decoded),
 				);
-			} else if (configurationId === CODING_AGENT_MODEL_CALL_LIMIT_CONFIGURATION.id)
-				settings.modelCallLimit = decoded;
-			else if (configurationId === CODING_IMAGE_CONFIGURATION.id) settings.images = decoded;
-			else settings.ocr = decoded;
+			}
 		});
 		this.dependencies.logger.info("runtime configuration updated", { configurationId });
 		return this.list();
@@ -159,6 +181,10 @@ export class DesktopRuntimeConfigurationService {
 			this.center.definitions.upsert({
 				source: BUILTIN_DEFINITION_SOURCE,
 				definition: CODING_AGENT_MODEL_CALL_LIMIT_CONFIGURATION,
+			});
+			this.center.definitions.upsert({
+				source: BUILTIN_DEFINITION_SOURCE,
+				definition: CODING_AGENT_TOOL_ROUND_LIMIT_CONFIGURATION,
 			});
 			this.center.definitions.upsert({
 				source: BUILTIN_DEFINITION_SOURCE,
@@ -177,17 +203,14 @@ export class DesktopRuntimeConfigurationService {
 
 		const values: Record<string, RuntimeConfigurationJsonObject> = {};
 		const settings = this.dependencies.readAgentSettings();
-		if (isRecord(settings.modelCallLimit)) {
-			values[CODING_AGENT_MODEL_CALL_LIMIT_CONFIGURATION.id] = toJsonObject(settings.modelCallLimit);
+		for (const [id, field] of SETTINGS_FIELDS) {
+			const value = settings[field];
+			if (isRecord(value)) values[id] = toJsonObject(value);
 		}
 		const compaction = settings.compaction;
 		if (isRecord(compaction)) {
 			values[CODING_AGENT_COMPACTION_CONFIGURATION.id] = projectPersistedCompactionSettings(compaction);
 		}
-		const images = settings.images;
-		if (isRecord(images)) values[CODING_IMAGE_CONFIGURATION.id] = toJsonObject(images);
-		const ocr = settings.ocr;
-		if (isRecord(ocr)) values[VETTA_OCR_CONFIGURATION.id] = toJsonObject(ocr);
 		const revision = hashJson(values);
 		this.center.layers.replaceSource({ id: DESKTOP_LAYER_SOURCE_ID, revision }, [
 			{
@@ -199,14 +222,8 @@ export class DesktopRuntimeConfigurationService {
 		]);
 	}
 
-	private readPersistedValue(configurationId: string): RuntimeConfigurationJsonObject {
-		const field =
-			configurationId === CODING_AGENT_MODEL_CALL_LIMIT_CONFIGURATION.id
-				? "modelCallLimit"
-				: configurationId === CODING_IMAGE_CONFIGURATION.id
-					? "images"
-					: "ocr";
-		if (configurationId === CODING_AGENT_COMPACTION_CONFIGURATION.id) {
+	private readPersistedValue(field: string | undefined): RuntimeConfigurationJsonObject {
+		if (!field) {
 			const compaction = this.dependencies.readAgentSettings().compaction;
 			return isRecord(compaction) ? projectPersistedCompactionSettings(compaction) : {};
 		}
@@ -276,6 +293,9 @@ function enrichOcrDescriptor(
 }
 
 function resolveConsumers(configurationId: string): DesktopRuntimeConfigurationConsumer[] {
+	if (configurationId === CODING_AGENT_TOOL_ROUND_LIMIT_CONFIGURATION.id) {
+		return [{ kind: "runtime", id: "agent-tool-rounds", support: "native" }];
+	}
 	if (configurationId === CODING_AGENT_MODEL_CALL_LIMIT_CONFIGURATION.id) {
 		return [{ kind: "runtime", id: "agent-model-call-loop", support: "native" }];
 	}

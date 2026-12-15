@@ -14,6 +14,7 @@ export interface PluginExternalAgentSession {
 	readonly section?: { readonly id: string; readonly name: string };
 	readonly model?: string;
 	readonly modelProvider?: string;
+	readonly sendable?: boolean;
 	readonly readOnly?: boolean;
 }
 
@@ -55,6 +56,8 @@ export interface PluginExternalAgentSources {
 export interface PluginExternalAgentApi {
 	sources(): Promise<PluginExternalAgentSources>;
 	catalog(scope: PluginExternalAgentScope, cursor?: string): Promise<PluginExternalAgentCatalog>;
+	/** Validate that a selected session is currently eligible for sending without starting a turn. */
+	assertSendReady(scope: PluginExternalAgentScope, selectionId: string): Promise<void>;
 	send(input: {
 		scope: PluginExternalAgentScope;
 		selectionId: string;

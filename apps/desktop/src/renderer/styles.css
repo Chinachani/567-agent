@@ -1,4 +1,4 @@
-@layer vetta-plugins, theme, base, components, utilities;
+@layer agent567-plugins, theme, base, components, utilities;
 
 @import "tailwindcss";
 @import "tw-animate-css";
@@ -931,7 +931,7 @@ a {
    radix 在 overlay/content 上写 data-state="open"|"closed"，关闭时 Presence
    会等动画结束再卸载，因此出场动画也能完整播放。content 的 to 态保持
    translate(-50%,-50%) 与 Tailwind 的居中类一致，动画结束后无跳动。 */
-@keyframes vetta-dialog-overlay-in {
+@keyframes agent567-dialog-overlay-in {
 	from {
 		opacity: 0;
 	}
@@ -940,7 +940,7 @@ a {
 	}
 }
 
-@keyframes vetta-dialog-overlay-out {
+@keyframes agent567-dialog-overlay-out {
 	from {
 		opacity: 1;
 	}
@@ -949,7 +949,7 @@ a {
 	}
 }
 
-@keyframes vetta-dialog-content-in {
+@keyframes agent567-dialog-content-in {
 	from {
 		opacity: 0;
 		transform: translate(-50%, -50%) scale(0.96);
@@ -960,7 +960,7 @@ a {
 	}
 }
 
-@keyframes vetta-dialog-content-out {
+@keyframes agent567-dialog-content-out {
 	from {
 		opacity: 1;
 		transform: translate(-50%, -50%) scale(1);
@@ -972,11 +972,11 @@ a {
 }
 
 [data-slot="dialog-overlay"][data-state="open"] {
-	animation: vetta-dialog-overlay-in 200ms ease-out;
+	animation: agent567-dialog-overlay-in 200ms ease-out;
 }
 
 [data-slot="dialog-overlay"][data-state="closed"] {
-	animation: vetta-dialog-overlay-out 150ms ease-in;
+	animation: agent567-dialog-overlay-out 150ms ease-in;
 }
 
 /* ─── 首次启动引导：步骤/按钮入场 ───
@@ -1015,11 +1015,11 @@ a {
 }
 
 [data-slot="dialog-content"][data-state="open"] {
-	animation: vetta-dialog-content-in 200ms cubic-bezier(0.22, 1, 0.36, 1);
+	animation: agent567-dialog-content-in 200ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 [data-slot="dialog-content"][data-state="closed"] {
-	animation: vetta-dialog-content-out 150ms ease-in;
+	animation: agent567-dialog-content-out 150ms ease-in;
 }
 
 @media (prefers-reduced-motion: reduce) {

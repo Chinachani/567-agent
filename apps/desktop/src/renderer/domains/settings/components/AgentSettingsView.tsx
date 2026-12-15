@@ -124,7 +124,7 @@ export function AgentSettingsView({
 			<div>
 				<SettingSection title={model.labels.sections.experimental} section={SETTINGS_SECTION["agent-experimental"]}>
 					<SettingRow title={model.labels.appOp} description={model.labels.appOpDescription}>
-						<Switch checked={model.vettaCliEnabled} onCheckedChange={model.actions.toggleVettaCli} />
+						<Switch checked={model.agent567CliEnabled} onCheckedChange={model.actions.toggleAgent567Cli} />
 					</SettingRow>
 					<SettingRow title={model.labels.inputPrediction} description={model.labels.inputPredictionDescription}>
 						<Switch

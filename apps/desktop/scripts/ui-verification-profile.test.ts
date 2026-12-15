@@ -152,7 +152,7 @@ describe("debug profile seeding", () => {
 });
 
 function temporaryDirectory(name: string): string {
-  const path = join(tmpdir(), `vetta-ui-profile-${name}-${crypto.randomUUID()}`);
+  const path = join(tmpdir(), `567-agent-ui-profile-${name}-${crypto.randomUUID()}`);
   mkdirSync(path, { recursive: true });
   temporaryPaths.push(path);
   return path;

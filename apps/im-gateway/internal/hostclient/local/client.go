@@ -39,7 +39,7 @@ type Options struct {
 
 	// BinPrefixArgs are prepended to the spawned subprocess's argv
 	// (after Bin, before --mode rpc). Desktop-app production uses this
-	// to inject `--agent-rpc`, the discriminator that flips Vetta.app
+	// to inject `--agent-rpc`, the discriminator that flips 567 Agent.app
 	// into coding-agent CLI mode. In dev it carries the Electron main-
 	// entry path. Empty in `im-gateway start` standalone mode.
 	BinPrefixArgs []string

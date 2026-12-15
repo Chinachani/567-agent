@@ -104,13 +104,14 @@ export function SplashInputHeader({
 				}}
 				onKeyDown={(event) => {
 					inputProps?.onKeyDown?.(event);
-					if (event.key !== "Enter" || !onSubmit) return;
+					if (event.defaultPrevented || event.key !== "Enter" || !onSubmit || event.nativeEvent.keyCode === 229)
+						return;
 					if (composingRef.current || event.nativeEvent.isComposing || Date.now() - composedAtRef.current < 80) {
 						return;
 					}
 					onSubmit();
 				}}
-				className="min-w-0 flex-1 bg-transparent text-[14px] text-foreground outline-none placeholder:text-muted-foreground/70 disabled:opacity-60"
+				className="min-w-0 flex-1 rounded-md bg-transparent px-1.5 py-0.5 text-[14px] text-foreground outline-none placeholder:text-muted-foreground/70 disabled:opacity-60"
 			/>
 		</div>
 	);
@@ -178,7 +179,7 @@ export function SplashNotice({
 		<p
 			role={tone === "error" ? "alert" : undefined}
 			className={cn(
-				"whitespace-pre-wrap break-words px-4 py-2.5 text-[12px] leading-snug",
+				"min-h-0 overflow-y-auto overscroll-contain whitespace-pre-wrap break-words px-4 py-2.5 text-[12px] leading-snug",
 				tone === "error" ? "text-destructive" : "text-muted-foreground",
 			)}
 		>

@@ -6,6 +6,7 @@ import type {
 	OpenMarketplaceDetailBlock,
 	OpenMarketplaceDetailLocale,
 } from "../../../preload/api-types/abilities.js";
+import { createLocalFileUrl } from "../../../shared/file-protocol.js";
 import { compareAppVersions } from "./marketplace-compatibility.js";
 import type { MarketplaceAbilityManifest, MarketplaceBundleMember } from "./marketplace-schema.js";
 import {
@@ -137,13 +138,7 @@ function readTextFile(sourceDir: string, value: string, maxBytes: number): strin
 }
 
 export function createLocalPresentationAssetUrl(absolutePath: string, assetRevision: string): string {
-	const normalized = absolutePath.replace(/\\/g, "/");
-	const pathname = normalized
-		.split("/")
-		.map((segment) => encodeURIComponent(segment))
-		.join("/");
-	const prefix = pathname.startsWith("/") ? "" : "/";
-	return `vetta-file://local${prefix}${pathname}?v=${encodeURIComponent(assetRevision)}`;
+	return `${createLocalFileUrl(absolutePath)}?v=${encodeURIComponent(assetRevision)}`;
 }
 
 export function resolvePresentationImageReference(

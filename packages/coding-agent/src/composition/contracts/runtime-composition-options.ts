@@ -79,7 +79,7 @@ export interface CodingAgentRuntimeModelOptions {
 	readonly initialModel: NonNullable<SessionConfig["model"]>;
 	readonly initialThinkingLevel: NonNullable<SessionConfig["thinkingLevel"]>;
 	readonly streamFn?: AgentCoreTurnEngineOptions["streamFn"];
-	readonly resolveTurnLimits?: AgentCoreTurnEngineOptions["resolveTurnLimits"];
+	readonly resolveTurnLimits?: (scope?: ConversationScenario | "subagent") => AgentCoreTurnEngineOptions["limits"];
 	/** 模型图片处理由最终平台选择；缺省时安全省略图片，不隐式选择 Node 实现。 */
 	readonly modelInputImageProcessor?: ModelInputImageProcessor;
 }

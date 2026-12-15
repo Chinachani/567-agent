@@ -42,6 +42,11 @@ export {
 	type CodingAgentModelCallLimitConfiguration,
 } from "./configuration/model-call-limit-configuration.js";
 
+export {
+	CODING_AGENT_TOOL_ROUND_LIMIT_CONFIGURATION,
+	type CodingAgentToolRoundLimitConfiguration,
+} from "./configuration/tool-round-limit-configuration.js";
+
 export const SettingsRuntime = {
 	fromStorage: createSettingsRuntimeFromStorage,
 	inMemory: createInMemorySettingsRuntime,

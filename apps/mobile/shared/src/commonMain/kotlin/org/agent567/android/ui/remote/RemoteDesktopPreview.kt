@@ -2,6 +2,9 @@ package org.agent567.android.ui.remote
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.SignalCellularAlt
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -74,18 +77,27 @@ internal fun RemoteDesktopPreview(
                 Text(Str.remoteSlowFirstFrame, style = MaterialTheme.typography.bodySmall)
                 TextButton(onClick = onRetry, modifier = Modifier.heightIn(min = 48.dp)) { Text(Str.remoteReconnect) }
             }
-            if (phase == RemotePreviewPhase.Ready) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text(latency ?: Str.desktopPreview, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (onDiagnostics != null || phase == RemotePreviewPhase.Ready) {
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                if (onDiagnostics != null) {
+                    TextButton(onClick = onDiagnostics, modifier = Modifier.heightIn(min = 48.dp)) {
+                        Icon(Icons.Default.SignalCellularAlt, if (latency != null) Str.connectionStatus else null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(latency ?: Str.connectionStatus)
+                    }
+                } else {
+                    Text(latency ?: Str.desktopPreview, Modifier.align(Alignment.CenterVertically),
+                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (phase == RemotePreviewPhase.Ready) {
                     TextButton(onClick = onFullscreen, modifier = Modifier.heightIn(min = 48.dp)) {
+                        Icon(Icons.Default.Fullscreen, null, Modifier.size(20.dp))
+                        Spacer(Modifier.width(4.dp))
                         Text(Str.remoteDesktopFullscreen)
                     }
                 }
             }
         }
-        if (onDiagnostics != null) TextButton(onClick = onDiagnostics, modifier = Modifier.heightIn(min = 48.dp)) {
-            Text(Str.connectionStatus)
-        }
-
     }
 }

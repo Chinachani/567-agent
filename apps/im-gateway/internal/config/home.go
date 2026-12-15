@@ -38,9 +38,13 @@ func configHome() (string, error) {
 
 	if name == defaultConfigDirName {
 		legacy := filepath.Join(home, legacyConfigDirName)
-		if _, err := os.Stat(configured); os.IsNotExist(err) {
-			if _, legacyErr := os.Stat(legacy); legacyErr == nil {
+		if _, err := os.Lstat(configured); os.IsNotExist(err) {
+			if _, legacyErr := os.Lstat(legacy); legacyErr == nil {
 				if err := os.Rename(legacy, configured); err != nil {
+					// Desktop or CLI can finish the same move between Lstat and Rename.
+					if info, statErr := os.Stat(configured); statErr == nil && info.IsDir() {
+						return configured, nil
+					}
 					return "", fmt.Errorf("migrate legacy config directory %s to %s: %w", legacy, configured, err)
 				}
 			}

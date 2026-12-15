@@ -1,13 +1,12 @@
 import { execFileSync, execSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { buildStageDir } from "./desktop-packaging-layout.mjs";
 import { buildLinuxTargets } from "./linux-target-builds.mjs";
 import { LINUX_RELEASE_TARGETS } from "./linux-packaging-contract.mjs";
 import { WINDOWS_RELEASE_TARGETS } from "./windows-packaging-contract.mjs";
 
-const buildStageDir = join(tmpdir(), "vetta-desktop-build");
 const builderConfigPath = join(buildStageDir, "electron-builder.json");
 const runtimeCoreLinuxSandboxDir = join(import.meta.dirname, "..", "..", "..", "packages", "runtime-core", "sandbox", "linux");
 const buildInnoInstallerPath = join(import.meta.dirname, "build-inno-installer.mjs");

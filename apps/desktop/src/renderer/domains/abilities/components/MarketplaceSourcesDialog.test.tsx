@@ -57,10 +57,11 @@ describe("MarketplaceSourcesDialog", () => {
 	it("官方内置来源不可停用也不可删除，自定义来源仍可管理", async () => {
 		const user = userEvent.setup();
 		renderDialog([
-			source({ id: "vetta-official", name: "Vetta Official", builtin: true }),
+			source({ id: "567-official", name: "567 Agent 官方能力市场", builtin: true }),
 			source({ name: "my-abilities" }),
 		]);
 
+		expect(screen.getByText("567 Agent 官方能力市场")).toBeTruthy();
 		expect(screen.getByText("abilities:sources.builtinBadge")).toBeTruthy();
 		expect(screen.getByRole("img", { name: "abilities:sources.lockedHint" })).toBeTruthy();
 		expect(screen.getAllByTitle("abilities:sources.actions.remove")).toHaveLength(1);

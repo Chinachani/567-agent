@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,16 +7,20 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import windowsVersionLayout, { buildWindowsLauncher, createWindowsVersionLayout, editAndSignWindowsLauncher, validateLayoutVersion } from "./windows-version-layout.mjs";
 
-test("createWindowsVersionLayout keeps launcher, pointer, and NSIS compatibility directory at root", async () => {
-	const directory = await mkdtemp(join(tmpdir(), "vetta-version-layout-"));
+test("createWindowsVersionLayout keeps launcher, pointer, and NSIS compatibility directory at root", async (t) => {
+	const directory = await mkdtemp(join(tmpdir(), "567-agent-version-layout-"));
+	t.after(() => rm(directory, { recursive: true, force: true }));
 	await mkdir(join(directory, "resources"), { recursive: true });
 	await writeFile(join(directory, "567-Agent.exe"), "electron");
 	await writeFile(join(directory, "resources", "app.asar"), "asar");
-	const launcherPath = join(directory, "VettaLauncher.exe");
+	const launcherPath = join(directory, "567-Agent-Launcher.exe");
+	await writeFile(join(directory, "VettaLauncher.exe"), "stale build");
 	await writeFile(launcherPath, "launcher");
 
 	await createWindowsVersionLayout(directory, "1.2.3", launcherPath);
 
+	assert.deepEqual((await readdir(directory)).sort(), ["567-Agent.exe", "current.json", "resources", "versions"]);
+	assert.deepEqual((await readdir(join(directory, "versions", "1.2.3"))).sort(), ["567-Agent.exe", "resources"]);
 	assert.equal(await readFile(join(directory, "567-Agent.exe"), "utf8"), "launcher");
 	assert.equal(await readFile(join(directory, "versions", "1.2.3", "567-Agent.exe"), "utf8"), "electron");
 	assert.equal((await stat(join(directory, "resources"))).isDirectory(), true);
@@ -99,6 +103,7 @@ test("the packaged Go bootstrapper carries every branded icon size, independentl
 			packager: {
 				appInfo: { version: "1.5.8" },
 				async signAndEditResources(file) {
+					assert.equal(file, join(directory, "567-Agent-Launcher.exe"));
 					await editWindowsResources({
 						file,
 						iconPath,

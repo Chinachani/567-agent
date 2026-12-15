@@ -6,6 +6,7 @@ import { FILE_EXPLORER_ENTRY_EXISTS_ERROR } from "../../preload/file-explorer-en
 import { FS_EDITABLE_TEXT_ERROR } from "../../preload/fs-types";
 import {
 	allowProjectRoot,
+	createEmptyLocalDirectory,
 	createFilesystemEntry,
 	readEditableTextFile,
 	readFilesystemBinaryFile,
@@ -37,6 +38,17 @@ describe("createFilesystemEntry", () => {
 
 		expect(entry).toMatchObject({ name: "docs", isDirectory: true });
 		expect((await stat(entry.path)).isDirectory()).toBe(true);
+	});
+
+	it("grants only one concurrent project creation and preserves the folder on a later retry", async () => {
+		const target = join(projectRoot, "workspace", "demo");
+		const results = await Promise.allSettled([createEmptyLocalDirectory(target), createEmptyLocalDirectory(target)]);
+		expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+		const existing = join(target, "index.html");
+		await writeFile(existing, "existing project", "utf8");
+		await expect(createEmptyLocalDirectory(target)).rejects.toThrow(FILE_EXPLORER_ENTRY_EXISTS_ERROR);
+		await expect(createEmptyLocalDirectory(existing)).rejects.toThrow(FILE_EXPLORER_ENTRY_EXISTS_ERROR);
+		expect(await readFile(existing, "utf8")).toBe("existing project");
 	});
 
 	it("never overwrites an existing file", async () => {

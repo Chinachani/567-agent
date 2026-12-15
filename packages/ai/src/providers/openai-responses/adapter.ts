@@ -48,9 +48,12 @@ export const openAIResponsesAdapter = createResponsesAdapter<"openai-responses",
 		const client = createOpenAIResponsesClient(model, context, apiKey, options);
 		const params = buildOpenAIResponsesParams(model, context, options);
 		options?.onPayload?.(params);
-		const providerStream = await client.responses.create(params, signal ? { signal } : undefined);
+		const { data: providerStream, response } = await client.responses
+			.create(params, signal ? { signal } : undefined)
+			.withResponse();
 		start();
 		await processResponsesStream(providerStream, output, stream, model, {
+			contentType: response.headers.get("content-type"),
 			serviceTier: options?.serviceTier,
 			applyServiceTierPricing,
 		});

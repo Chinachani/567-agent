@@ -9,6 +9,7 @@
  * 新会话页用 `new:${cwd}`，所以同一个项目下的多个会话各有自己的面板。
  */
 
+import { readPreference, writePreference } from "@shared/lib/local-preferences";
 import {
 	BOTTOM_PANEL_SCHEMA_VERSION,
 	type BottomPanelLeaf,
@@ -20,7 +21,7 @@ import {
 	isDefaultBottomPanelState,
 } from "./bottom-panel-layout";
 
-export const BOTTOM_PANEL_STORAGE_KEY = "vetta-bottom-panel-layout";
+export const BOTTOM_PANEL_STORAGE_KEY = "agent567-bottom-panel-layout";
 
 /** 保留最近使用的会话数；超出丢最旧的，避免 Record 随会话数无限膨胀。 */
 export const BOTTOM_PANEL_SESSION_LIMIT = 50;
@@ -185,17 +186,13 @@ export function renameBottomPanelStateKey(
 }
 
 export function readPersistedBottomPanelStates(): Map<string, BottomPanelSessionState> {
-	try {
-		return parseBottomPanelStates(localStorage.getItem(BOTTOM_PANEL_STORAGE_KEY));
-	} catch {
-		return new Map();
-	}
+	return parseBottomPanelStates(readPreference(BOTTOM_PANEL_STORAGE_KEY) ?? null);
 }
 
 export function persistBottomPanelStates(states: ReadonlyMap<string, BottomPanelSessionState>): void {
 	try {
-		localStorage.setItem(BOTTOM_PANEL_STORAGE_KEY, serializeBottomPanelStates(states));
+		writePreference(BOTTOM_PANEL_STORAGE_KEY, serializeBottomPanelStates(states));
 	} catch {
-		// ignore quota / private mode
+		// A non-serializable tab payload must not block panel updates.
 	}
 }

@@ -4,10 +4,11 @@ import type { AppshotCardViewLabels } from "@vetta-org/theme-ui/chat";
 import { useSetAtom } from "jotai";
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
+import { MEDIA_STREAM_URL } from "@/shared/resource-protocols";
 import type { AppshotCardData } from "../components/AppshotCard";
 
 function mediaUrl(path: string): string {
-	return `vetta-media://local/stream?${new URLSearchParams({ path }).toString()}`;
+	return `${MEDIA_STREAM_URL}?${new URLSearchParams({ path }).toString()}`;
 }
 
 export interface AppshotCardModel {

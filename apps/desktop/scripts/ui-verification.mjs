@@ -32,7 +32,7 @@ import {
 const desktopRoot = join(import.meta.dirname, "..");
 const repoRoot = realpathSync(join(desktopRoot, "..", ".."));
 const workspaceId = createWorkspaceId(repoRoot);
-const runtimeRoot = join(tmpdir(), "vetta-ui-verification", workspaceId);
+const runtimeRoot = join(tmpdir(), "567-agent-ui-verification", workspaceId);
 const debugCliPath = join(repoRoot, "apps", "cli-host", "src", "debug-cli.ts");
 const currentScriptPath = fileURLToPath(import.meta.url);
 const runtimeCanaryProviderPath = join(desktopRoot, "scripts", "runtime-canary-provider.ts");

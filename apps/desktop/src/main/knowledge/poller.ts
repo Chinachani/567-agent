@@ -74,7 +74,7 @@ const roundController = new KnowledgeRoundController({
 	},
 	temporaryDirectory: {
 		async create() {
-			const directory = join(tmpdir(), `vetta-kb-${randomUUID()}`);
+			const directory = join(tmpdir(), `567-agent-kb-${randomUUID()}`);
 			await mkdir(directory, { recursive: true });
 			return directory;
 		},

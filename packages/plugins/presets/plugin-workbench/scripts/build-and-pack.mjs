@@ -59,7 +59,7 @@ function parsePackResult(stdout) {
 			// npm may write non-JSON informational lines before the CLI result.
 		}
 	}
-	throw new Error("vetta-plugin pack did not return a valid result");
+	throw new Error("567-plugin pack did not return a valid result");
 }
 
 const args = parseArgs(process.argv.slice(2));

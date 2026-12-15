@@ -121,8 +121,8 @@ describe("listLocalAbilityPresentations", () => {
 		);
 
 		expect(Object.keys(result).sort()).toEqual(["plugin:feishu", "skill:builtin", "skill:installed"]);
-		expect(result["skill:installed"]?.icon).toContain("vetta-file://local/");
-		expect(result["plugin:feishu"]?.icon).toBe("vetta-plugin://feishu/versions/1.0.0/assets/icon.svg?v=1.0.0");
+		expect(result["skill:installed"]?.icon).toContain("agent567-file://local/");
+		expect(result["plugin:feishu"]?.icon).toBe("agent567-plugin://feishu/versions/1.0.0/assets/icon.svg?v=1.0.0");
 		expect(result["plugin:feishu"]?.detail).toMatchObject({ description: "feishu detail" });
 	});
 

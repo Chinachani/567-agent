@@ -14,7 +14,7 @@ function parsedRules(cssText: string): CSSRuleList {
 }
 
 function injectedRules(): string[] {
-	return [...document.head.querySelectorAll("style[data-vetta-plugin-nav-icon]")].map(
+	return [...document.head.querySelectorAll("style[data-agent567-plugin-nav-icon]")].map(
 		(style) => style.textContent ?? "",
 	);
 }
@@ -58,7 +58,7 @@ describe("classifyPluginNavIcon", () => {
 
 describe("navIconMaskRule", () => {
 	it("masks the image with currentColor so it follows the theme", () => {
-		const rule = navIconMaskRule("vetta-plugin-nav-icon-1", "vetta-plugin://p/logo.svg");
+		const rule = navIconMaskRule("agent567-plugin-nav-icon-1", "vetta-plugin://p/logo.svg");
 		expect(rule).toContain("background-color:currentColor");
 		expect(rule).toContain('mask-image:url("vetta-plugin://p/logo.svg")');
 		expect(rule).toContain("-webkit-mask-image:");
@@ -75,7 +75,7 @@ describe("navIconMaskRule", () => {
 describe("acquireNavIconClass", () => {
 	it("injects one mask rule and returns its class name", () => {
 		const handle = acquireNavIconClass("vetta-plugin://p/a.svg");
-		expect(handle.className).toMatch(/^vetta-plugin-nav-icon-\d+$/);
+		expect(handle.className).toMatch(/^agent567-plugin-nav-icon-\d+$/);
 		expect(injectedRules()).toHaveLength(1);
 		expect(injectedRules()[0]).toContain(handle.className);
 		handle.release();
@@ -117,7 +117,7 @@ describe("acquireNavIconClass", () => {
 describe("resolveNavIcon", () => {
 	it("tints an image by default and exposes no image url", () => {
 		const resolved = resolveNavIcon("vetta-plugin://p/logo.svg", true);
-		expect(resolved?.className).toMatch(/^vetta-plugin-nav-icon-\d+$/);
+		expect(resolved?.className).toMatch(/^agent567-plugin-nav-icon-\d+$/);
 		expect(resolved?.imageUrl).toBeUndefined();
 		expect(injectedRules()).toHaveLength(1);
 		resolved?.release();
@@ -128,7 +128,7 @@ describe("resolveNavIcon", () => {
 		const resolved = resolveNavIcon("vetta-plugin://p/logo.png", false);
 		expect(resolved?.imageUrl).toBe("vetta-plugin://p/logo.png");
 		// The class is the fallback for themes that do not know `iconUrl`.
-		expect(resolved?.className).toMatch(/^vetta-plugin-nav-icon-\d+$/);
+		expect(resolved?.className).toMatch(/^agent567-plugin-nav-icon-\d+$/);
 		expect(injectedRules()).toHaveLength(1);
 		resolved?.release();
 	});

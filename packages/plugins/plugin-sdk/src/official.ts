@@ -173,8 +173,8 @@ export interface PluginOfficialImLog {
 }
 
 /**
- * MCP 配置落点。省略时只操作全局 `~/.vetta/agent/mcp.json`；
- * `scope: "project"` 必须同时给出项目根 `cwd`，读写 `<cwd>/.vetta/mcp.json`。
+ * MCP 配置落点。省略时只操作全局 `~/.567agent/agent/mcp.json`。
+ * `scope: "project"` 必须同时给出项目根 `cwd`，读写 `<cwd>/.567agent/mcp.json`。
  * 只给 `cwd` 时读操作会把项目一并纳入，写操作仍默认全局。
  */
 export interface PluginOfficialMcpTarget {
@@ -190,7 +190,7 @@ export interface PluginOfficialMcpServerSummary {
 	url?: string;
 	/** 仅在传了 `scope` 或 `cwd` 时返回。 */
 	scope?: "global" | "project";
-	/** 来自项目根 `.mcp.json`：Vetta 只读取，不会改写。 */
+	/** 567 Agent 以只读方式加载项目根目录的 `.mcp.json`。 */
 	readOnly?: boolean;
 }
 

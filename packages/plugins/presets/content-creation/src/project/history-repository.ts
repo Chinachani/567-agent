@@ -1,12 +1,11 @@
 import { readJsonFile, writeJsonFile, type PluginStorageApi } from "@vetta-org/plugin-sdk";
-import { isContentProjectFile } from "./persistence";
 import type {
 	ContentHistoryAction,
 	ContentHistoryFrame,
 	ContentProjectHistoryState,
 } from "./history";
 import { CONTENT_PROJECT_HISTORY_LIMIT } from "./history";
-import type { ContentProjectFile } from "./document-schema";
+import { parseContentProjectFile, type ContentProjectFile } from "./document-schema";
 
 const CONTENT_PROJECT_HISTORY_SCHEMA_VERSION = 1 as const;
 const HISTORY_ACTION_KINDS = new Set<ContentHistoryAction["kind"]>([
@@ -73,7 +72,8 @@ export function parseStoredContentProjectHistory(
 ): StoredContentProjectHistory | null {
 	if (!isRecord(value)) return null;
 	if (value.schemaVersion !== CONTENT_PROJECT_HISTORY_SCHEMA_VERSION || value.projectId !== expectedProjectId) return null;
-	if (!isContentProjectFile(value.present) || value.present.projectId !== expectedProjectId) return null;
+	const present = parseContentProjectFile(value.present);
+	if (!present || present.projectId !== expectedProjectId) return null;
 	if (!isRecord(value.history) || !Array.isArray(value.history.past) || !Array.isArray(value.history.future)) return null;
 	const past = parseFrames(value.history.past, expectedProjectId);
 	const future = parseFrames(value.history.future, expectedProjectId);
@@ -81,7 +81,7 @@ export function parseStoredContentProjectHistory(
 	return {
 		schemaVersion: CONTENT_PROJECT_HISTORY_SCHEMA_VERSION,
 		projectId: expectedProjectId,
-		present: value.present,
+		present,
 		history: {
 			past: past.slice(-CONTENT_PROJECT_HISTORY_LIMIT),
 			future: future.slice(-CONTENT_PROJECT_HISTORY_LIMIT),
@@ -96,10 +96,11 @@ function parseFrames(values: readonly unknown[], projectId: string): ContentHist
 		if (value.origin !== "ui" && value.origin !== "agent") return null;
 		if (value.groupId !== undefined && typeof value.groupId !== "string") return null;
 		if (!isHistoryAction(value.action)) return null;
-		if (!isContentProjectFile(value.snapshot) || value.snapshot.projectId !== projectId) return null;
+		const snapshot = parseContentProjectFile(value.snapshot);
+		if (!snapshot || snapshot.projectId !== projectId) return null;
 		frames.push({
 			id: value.id,
-			snapshot: value.snapshot,
+			snapshot,
 			action: value.action,
 			origin: value.origin,
 			createdAt: value.createdAt,

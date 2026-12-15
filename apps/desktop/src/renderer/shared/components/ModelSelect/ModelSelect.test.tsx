@@ -155,6 +155,13 @@ describe("ModelSelect", () => {
 		expect(onChange).toHaveBeenCalledTimes(1);
 	});
 
+	it.each(["567api_image/old", "gone/vendor/banana-pro/hd"])("replaces a saved drawing key %s", async (value) => {
+		const onChange = vi.fn();
+		render(<ModelSelect value={value} onChange={onChange} autoSelectDefault ariaLabel="Model" />);
+		await waitFor(() => expect(onChange).toHaveBeenCalledWith("provider/vision"));
+		expect(screen.getByRole("button", { name: "Model" }).textContent).not.toContain(value.slice(value.indexOf("/") + 1));
+	});
+
 	it("keeps showing a saved model that the catalog no longer lists", () => {
 		render(<ModelSelect value="gone/legacy-model" onChange={vi.fn()} ariaLabel="Model" />);
 		expect(screen.getByRole("button", { name: "Model" }).textContent).toContain("legacy-model");

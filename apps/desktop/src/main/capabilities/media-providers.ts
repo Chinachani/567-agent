@@ -8,7 +8,7 @@ import { CustomImageProviderManager } from "../media-generation/custom-image-pro
 import { MediaArtifactStore } from "../media-generation/media-artifact-store.js";
 import { MediaProviderRegistry } from "../media-generation/media-provider-registry.js";
 
-const DOMAIN_MEDIA_PROVIDER_OWNER = "vetta.domain.media";
+const DOMAIN_MEDIA_PROVIDER_OWNER = "agent567.domain.media";
 
 export interface DesktopMediaRuntime {
 	readonly providers: MediaProviderRegistry;

@@ -27,6 +27,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function parseNpmArchivePath(value: string): string {
+	// Reject parent segments before the general manifest normalizer can collapse them.
+	const path = value.trim().replaceAll("\\", "/");
+	if (path.includes(":") || path.includes("\0") || path.split("/").includes("..")) {
+		throw new Error("Invalid plugin npm archive path");
+	}
+	if (!/\.(?:567plugin|vettapkg|zip)$/iu.test(path)) {
+		throw new Error("Invalid plugin npm archive extension: expected .567plugin, .vettapkg or .zip");
+	}
+	return validatePluginRelativePath(path, "npm archive");
+}
+
 /** Parse the npm distribution envelope without trusting package-owned metadata. */
 export function parseVettaNpmPluginPackage(value: unknown): VettaNpmPluginPackage {
 	if (!isRecord(value)) throw new Error("Invalid npm plugin package: package.json must contain an object");
@@ -36,17 +48,21 @@ export function parseVettaNpmPluginPackage(value: unknown): VettaNpmPluginPackag
 	if (!Value.Check(PluginVersionSchema, value.version)) {
 		throw new Error("Invalid npm plugin package: version must be a semantic version");
 	}
-	if (!Value.Check(VettaNpmPluginMetadataSchema, value.vetta)) {
-		throw new Error("Invalid npm plugin package: package.json#vetta does not match schema version 1");
+	const field = Object.hasOwn(value, "agent567") ? "agent567" : "vetta";
+	if (field === "agent567" && Object.hasOwn(value, "vetta")) {
+		throw new Error("Invalid npm plugin package: declare only one plugin metadata field");
 	}
-
-	const metadata = value.vetta as VettaNpmPluginMetadata;
+	if (!Value.Check(VettaNpmPluginMetadataSchema, value[field])) {
+		throw new Error(`Invalid npm plugin package: package.json#${field} does not match schema version 1`);
+	}
+	// Keep the published parser's return shape for tools built against the original SDK.
+	const metadata = value[field] as VettaNpmPluginMetadata;
 	return {
 		name: value.name.trim(),
 		version: value.version,
 		vetta: {
 			...metadata,
-			archive: validatePluginRelativePath(metadata.archive.trim(), "npm archive"),
+			archive: parseNpmArchivePath(metadata.archive),
 		},
 	};
 }

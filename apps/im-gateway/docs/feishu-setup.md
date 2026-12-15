@@ -117,10 +117,10 @@ You should see a banner like:
 
 ```
 im-gateway dev
-  config:      /Users/you/.vetta/im-gateway/config.yaml
+  config:      /Users/you/.567agent/im-gateway/config.yaml
   transport:   feishu
   credentials: keychain
-  state:       /Users/you/.vetta/im-gateway/state.json
+  state:       /Users/you/.567agent/im-gateway/state.json
   log level:   info
   pool size:   8
 ```

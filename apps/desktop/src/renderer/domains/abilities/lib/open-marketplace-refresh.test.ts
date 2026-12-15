@@ -67,7 +67,7 @@ afterEach(async () => {
 
 describe("Desktop GitHub marketplace refresh", () => {
 	it("loads GitHub sources into an empty cloud catalog and shows newly published MCP cards after refresh", async () => {
-		const root = await mkdtemp(join(tmpdir(), "vetta-marketplace-refresh-test-"));
+		const root = await mkdtemp(join(tmpdir(), "567-marketplace-refresh-test-"));
 		roots.push(root);
 		const filePath = join(root, "sources.json");
 		await writeFile(filePath, JSON.stringify({ version: 1, sources: [] }));
@@ -77,6 +77,7 @@ describe("Desktop GitHub marketplace refresh", () => {
 			appVersion: "0.5.49",
 			store: new MarketplaceSourceStore({ filePath }),
 			cacheRoot: join(root, "cache"),
+			credentialStore: { has: () => false, get: () => undefined, set: vi.fn(), remove: vi.fn() },
 			workerFactory: (source, cacheRoot, onBackgroundUpdate) =>
 				new OpenMarketplaceService({
 					appVersion: "0.5.49",
@@ -122,7 +123,7 @@ describe("Desktop GitHub marketplace refresh", () => {
 
 		offline = true;
 		const fallback = await manager.refresh();
-		expect(fallback.failedSourceIds).toEqual(["vetta-official"]);
+		expect(fallback.failedSourceIds).toEqual(["567-official"]);
 		expect(fallback.abilities.map((ability) => ability.slug)).toEqual(["existing-mcp", "x-api-mcp"]);
 	});
 });

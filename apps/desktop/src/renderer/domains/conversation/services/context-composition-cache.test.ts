@@ -1,5 +1,5 @@
 import type { ContextCompositionReport } from "@567agent/runtime-core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
 	type ContextCompositionStorage,
 	clearCachedContextComposition,
@@ -52,10 +52,33 @@ describe("context composition cache", () => {
 		expect(readCachedContextComposition("session-b", storage)?.callId).toBe("call-b");
 	});
 
+	it("moves the old envelope and retires both keys when clearing its last session", () => {
+		const storage = new MemoryStorage();
+		const raw = JSON.stringify({ version: 1, entries: [{ sessionPath: "session-a", report: report("call-a") }] });
+		storage.setItem("vetta-context-composition-cache-v1", raw);
+		expect(readCachedContextComposition("session-a", storage)?.callId).toBe("call-a");
+		expect(storage.getItem("agent567-context-composition-cache-v1")).toBe(raw);
+		expect(storage.getItem("vetta-context-composition-cache-v1")).toBeNull();
+		clearCachedContextComposition("session-a", storage);
+		expect(readCachedContextComposition("session-a", storage)).toBeUndefined();
+	});
+
+	it("does not clear or replace other sessions after a failed read", () => {
+		const storage = new MemoryStorage();
+		writeCachedContextComposition("session-a", report("call-a"), storage);
+		const get = vi.spyOn(storage, "getItem").mockImplementation(() => {
+			throw new Error("blocked");
+		});
+		clearCachedContextComposition("session-b", storage);
+		writeCachedContextComposition("session-b", report("call-b"), storage);
+		get.mockRestore();
+		expect(readCachedContextComposition("session-a", storage)?.callId).toBe("call-a");
+	});
+
 	it("rejects malformed persisted reports instead of trusting local storage", () => {
 		const storage = new MemoryStorage();
 		storage.setItem(
-			"vetta-context-composition-cache-v1",
+			"agent567-context-composition-cache-v1",
 			JSON.stringify({ version: 1, entries: [{ sessionPath: "session-a", report: { version: 1 } }] }),
 		);
 

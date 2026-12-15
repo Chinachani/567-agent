@@ -12,7 +12,7 @@ import { useActivityWorkspace } from "../registry/context";
 import { browserThemeCss } from "../services/browser-theme-css";
 
 /** 所有会话的内置浏览器共享一份持久 cookie/会话，登录一次到处复用。 */
-const BROWSER_PARTITION = "persist:vetta-browser";
+const BROWSER_PARTITION = "persist:agent567-browser";
 
 /** Electron <webview> 标签运行时方法的最小接口（仅声明本面板用到的）。 */
 interface WebviewElement extends HTMLElement {

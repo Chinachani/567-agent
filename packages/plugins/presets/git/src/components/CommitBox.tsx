@@ -243,7 +243,7 @@ export function CommitBox({ root, groups }: { root: string; groups: StatusGroups
 							<ChevronIcon className="h-3.5 w-3.5" />
 						</button>
 					</DropdownMenuTrigger>
-					<DropdownMenuContent align="end" data-vetta-plugin-root="git">
+					<DropdownMenuContent align="end" data-agent567-plugin-root="git">
 						<DropdownMenuItem disabled={!canCommit} onSelect={commitAndPush}>
 							{t("commit.andPush")}
 						</DropdownMenuItem>

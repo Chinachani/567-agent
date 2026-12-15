@@ -95,7 +95,7 @@ Schema 只描述 `plugin.json` 数据本身；Plugin API 版本是否兼容、�
 ```
 
 - 安装一个**更新版本**只被记录为 **pending**；App 持续加载当前 `activeVersion`。
-- 直到用户（或代码）触发 `window.vetta.plugins.reload(id)` 才切换到新版本 UI。
+- 直到用户（或代码）触发 `window.agent567.plugins.reload(id)` 才切换到新版本 UI。
 - 调试时改了代码要 bump `version` + reload 才稳妥生效（见 [styling-and-pitfalls.md](./styling-and-pitfalls.md#缓存刷新)）。
 - `listPlugins()` 会给出 **`rootPath`**：活动版本包在磁盘上的绝对根（用户插件 = 上表版本目录；系统插件 = `system-plugins/<id>`）。脚本、MCP 相对路径均相对此根解析。
 
@@ -103,7 +103,7 @@ Schema 只描述 `plugin.json` 数据本身；Plugin API 版本是否兼容、�
 
 ## 跨端调控
 
-`providers.agentBridge` 需要 567 Agent Plugin API `^2.10.0`。每项声明客户端 `id`、宿主支持的 `adapter`、显示名称 `label` 和 `capabilities`。例如 `dsh` 使用 `dsh-sdk-jsonrpc-v1`。宿主按客户端验证适配器和能力，依据当前用户权限及所选项目处理会话，发送还需满足跨端调控的设置与确认流程。完整示例见 [DeepSeek Harness 插件清单](../../packages/plugins/externals/agent-dsh/plugin.json)。
+`providers.agentBridge` 需要 567 Agent Plugin API `^2.10.0`。每项声明客户端 `id`、宿主支持的 `adapter`、显示名称 `label` 和 `capabilities`。例如 `dsh` 使用 `dsh-sdk-jsonrpc-v1`。宿主按客户端验证适配器和能力，依据当前用户权限及所选项目处理会话。官方 Action 可先调用 `ctx.official.agentBridge.assertSendReady()` 验证目标是否可发送；发送权限由跨端调控设置明确开启，外部客户端自己的命令或文件操作仍按独立审批流程处理。完整示例见 [DeepSeek Harness 插件清单](../../packages/plugins/externals/agent-dsh/plugin.json)。
 
 ## commands
 
@@ -204,7 +204,7 @@ revision 读取；不要依次调用多次 `writeFile()` 冒充多文件事务�
     "skillPresentation": {
       "defaultVisibility": "hidden",
       "skills": {
-        "vetta-ui-design": {
+        "agent567-ui-design": {
           "defaultVisibility": "visible",
           "displayName": "%plugin.name%"
         }
@@ -360,11 +360,11 @@ revision 读取；不要依次调用多次 `writeFile()` 冒充多文件事务�
 | `auditor` | `preset-agent/auditor` | 审计员 | 红队挑刺：正确性、安全、边界、回归与无依据的结论 |
 | `business` | `preset-agent/business` | 业务员 | 把目标落成需求、范围与商业模式，并说清假设与风险 |
 
-来自 `vetta-ui-design`：
+来自 `agent567-ui-design`：
 
 | role | agent | 名称 | 擅长什么 |
 | --- | --- | --- | --- |
-| `designer` | `vetta-ui-design/designer` | 设计师 | 在 567 Agent 设计画布上产出界面：App 页面、落地页、幻灯片与海报 |
+| `designer` | `agent567-ui-design/designer` | 设计师 | 在 567 Agent 设计画布上产出界面：App 页面、落地页、幻灯片与海报 |
 
 这两个插件是**预置插件**，用户可以禁用但不会卸载。禁用时槽位按 `optional` 规则降级——用 `role` 引用它们的团队会少一名队员，重新启用后原样回来。
 

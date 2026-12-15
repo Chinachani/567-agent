@@ -95,25 +95,25 @@ describe("PluginLifecycleService", () => {
 		expect(harness.events).toEqual(["record-event", "ensure-cli-providers", "refresh-runtime"]);
 	});
 
-	it("records plugin-cli package provenance on a completed install", async () => {
+	it.each(["567plugin", "vettapkg"])("records plugin-cli package provenance for .%s", async (kind) => {
 		const harness = createHarness();
 
-		await harness.service.installPath("C:/project/release/demo-1.0.0.vettapkg", {
+		await harness.service.installPath(`C:/project/release/demo-1.0.0.${kind}`, {
 			initiator: "plugin-cli",
 		});
 
 		expect(harness.dependencies.logInstallStarted).toHaveBeenCalledWith({
 			abilityType: "plugin",
 			installMode: "plugin-cli",
-			artifactKind: "vettapkg",
-			artifactName: "demo-1.0.0.vettapkg",
+			artifactKind: kind,
+			artifactName: `demo-1.0.0.${kind}`,
 		});
 		expect(harness.dependencies.recordEvent).toHaveBeenCalledWith(
 			expect.objectContaining({ operation: "installed", resourceId: "demo" }),
 			expect.objectContaining({
 				version: "1.0.0",
 				installMode: "plugin-cli",
-				artifactKind: "vettapkg",
+				artifactKind: kind,
 			}),
 		);
 	});

@@ -444,7 +444,7 @@ export class RuntimeManager {
 				"import tempfile",
 				"",
 				"if os.name == 'nt' and os.environ.get('AGENT567_WINDOWS_SANDBOX') == '1':",
-				"    def _vetta_mkdtemp(suffix=None, prefix=None, dir=None):",
+				"    def _agent567_mkdtemp(suffix=None, prefix=None, dir=None):",
 				"        prefix, suffix, dir, output_type = tempfile._sanitize_params(prefix, suffix, dir)",
 				"        names = tempfile._get_candidate_names()",
 				"        if output_type is bytes:",
@@ -464,7 +464,7 @@ export class RuntimeManager {
 				"            return os.path.abspath(file)",
 				"        raise FileExistsError(errno.EEXIST, 'No usable temporary directory name found')",
 				"",
-				"    tempfile.mkdtemp = _vetta_mkdtemp",
+				"    tempfile.mkdtemp = _agent567_mkdtemp",
 				"",
 			].join("\n"),
 		);

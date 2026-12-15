@@ -64,7 +64,7 @@ for (const f of files) {
 	const lines = text.split("\n").length;
 	const heavy =
 		/useAtom|from ["']jotai|store\/atoms/.test(text) ||
-		/window\.vetta/.test(text) ||
+		/window\??\.(?:agent567|vetta)/.test(text) ||
 		/@tanstack\/react-router|useNavigate|useParams|useMatches\b/.test(text);
 	const model = /use[A-Z][A-Za-z0-9]*Model\s*\(/.test(text);
 	const view = /<[A-Z][A-Za-z0-9]*(View|Frame)\b/.test(text) || /useTheme(Region|Component)/.test(text);

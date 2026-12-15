@@ -38,7 +38,7 @@ describe("plugin skill provenance", () => {
 						defaultVisibility: "hidden",
 						surfaces: { abilityCatalog: "visible" },
 						skills: {
-							"vetta-ui-design": {
+							"agent567-ui-design": {
 								defaultVisibility: "visible",
 								surfaces: { commandPalette: "hidden" },
 								displayName: "%skill.name%",
@@ -53,7 +53,9 @@ describe("plugin skill provenance", () => {
 		if (!source) return;
 
 		expect(
-			resolvePluginSkillPresentation(source, "vetta-ui-design", (raw) => raw.replace("%skill.name%", "Vetta 设计")),
+			resolvePluginSkillPresentation(source, "agent567-ui-design", (raw) =>
+				raw.replace("%skill.name%", "Vetta 设计"),
+			),
 		).toEqual({
 			defaultVisibility: "visible",
 			surfaces: { abilityCatalog: "visible", commandPalette: "hidden" },

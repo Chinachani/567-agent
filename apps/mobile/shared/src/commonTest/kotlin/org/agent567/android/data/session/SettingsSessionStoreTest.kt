@@ -20,16 +20,92 @@ import org.agent567.android.domain.session.ConversationOrigin
 import org.agent567.android.domain.session.MessageStatus
 import org.agent567.android.domain.session.PendingQuestion
 import org.agent567.android.domain.session.PendingRemoteTurn
+import org.agent567.android.domain.session.SessionDraft
 import org.agent567.android.domain.session.SessionStore
 import org.agent567.android.domain.session.ToolTrace
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 
 class SettingsSessionStoreTest {
+    @Test
+    fun draftPreviewsOnlyReadComposerMetadataForTheRequestedAccount() = runBlocking {
+        val settings = MapSettings()
+        val files = InMemoryMessageImageFileStore()
+        val store = SettingsSessionStore(settings, imageFiles = files)
+        val chat = store.createSession()
+        val photo = store.createSession()
+        val queued = store.createSession()
+        val damaged = store.createSession()
+        val assistant = store.createSession(assistantOwnerId = 42)
+        val desktop = store.createSession(origin = ConversationOrigin.Desktop)
+        for (id in listOf(assistant.id, desktop.id, SessionStore.NEW_CHAT_DRAFT)) {
+            store.saveDraft(id, "42", SessionDraft("单独存放"))
+        }
+        store.saveDraft(chat.id, "42", SessionDraft("  第一行\n 第二行  " + "长".repeat(150)))
+        store.saveDraft(chat.id, "61", SessionDraft("另一个账号"))
+        store.saveDraft(photo.id, "42", SessionDraft(images = listOf(MessageImage("img", "image/png", pendingBytes = byteArrayOf(1)))))
+        store.saveDraft(queued.id, "42", SessionDraft(queue = listOf(org.agent567.android.domain.session.QueuedInput("a", "队列", false))))
+        settings["agent567.session.drafts.v1.${damaged.id}"] = "{"
+        val metadataOnly = object : MessageImageFileStore by files {
+            override fun readBytes(key: String): ByteArray = error("预览不应加载附件")
+        }
+        val reopened = SettingsSessionStore(settings, imageFiles = metadataOnly)
+        val previews = reopened.observeDraftPreviews("42")
+        val initial = previews.first()
+        assertEquals(setOf(chat.id, photo.id), initial.keys)
+        assertEquals("第一行 第二行 " + "长".repeat(72), initial.getValue(chat.id).excerpt)
+        assertEquals(1, initial.getValue(photo.id).images)
+        assertEquals("另一个账号", reopened.observeDraftPreviews("61").first().getValue(chat.id).excerpt)
+        reopened.saveDraft(chat.id, "42", SessionDraft("新的内容"))
+        assertEquals("新的内容", previews.first().getValue(chat.id).excerpt)
+        reopened.saveDraft(chat.id, "42", SessionDraft())
+        reopened.deleteSession(photo.id)
+        assertTrue(previews.first().isEmpty())
+        assertEquals("另一个账号", reopened.observeDraftPreviews("61").first().getValue(chat.id).excerpt)
+    }
+
+    @Test
+    fun migrationCannotTurnAnUnsentDraftIntoAConversation() = runBlocking {
+        val store = SettingsSessionStore(MapSettings())
+        val draft = SessionDraft("还在编辑")
+        store.saveDraft(SessionStore.NEW_CHAT_DRAFT, "local", draft)
+        val source = SettingsSessionStore(MapSettings())
+        val chat = source.createSession("旅行计划")
+        val archive = source.exportMigrationData(1_000_000).replace(chat.id, SessionStore.NEW_CHAT_DRAFT)
+        assertFailsWith<IllegalArgumentException> { store.importMigrationData(archive) }
+        assertTrue(store.sessions.value.isEmpty())
+        assertEquals(draft, store.getDraft(SessionStore.NEW_CHAT_DRAFT, "local"))
+    }
+
+    @Test
+    fun concurrentAssistantOpensReuseSelectionAndImportKeepsBothChatsPrivate() = runBlocking {
+        val source = SettingsSessionStore(MapSettings())
+        val concurrent = List(3) {
+            async { source.createSession(title = "助理", assistantOwnerId = 7) }
+        }
+        val assistant = concurrent.first().await()
+        concurrent.forEach { assertEquals(assistant.id, it.await().id) }
+        source.upsertMessage(LocalMessage("old", assistant.id, ChatRole.User, "原对话", MessageStatus.Complete, 1))
+        val archive = source.exportMigrationData(1_000_000L)
+        val empty = SettingsSessionStore(MapSettings())
+        empty.importMigrationData(archive)
+        assertEquals(assistant.id, empty.createSession(assistantOwnerId = 7).id)
+
+        val destination = SettingsSessionStore(MapSettings())
+        val current = destination.createSession(assistantOwnerId = 7)
+        assertEquals(1, destination.importMigrationData(archive))
+        assertEquals(0, destination.importMigrationData(archive))
+        assertEquals(current.id, destination.createSession(assistantOwnerId = 7).id)
+        assertEquals(7L, destination.getSession(assistant.id)?.assistantOwnerId)
+        assertEquals("原对话", destination.getMessages(assistant.id).single().content)
+        assertTrue(destination.getMessages(current.id).isEmpty())
+    }
+
     @Test
     fun firstUserMessageDoesNotReplaceAiGeneratedTitle() =
         runBlocking {
@@ -84,6 +160,41 @@ class SettingsSessionStoreTest {
         }
 
     @Test
+    fun workspaceBindingSurvivesRestartAndCanBeExplicitlyCleared() =
+        runBlocking {
+            val settings = MapSettings()
+            val firstStore = SettingsSessionStore(settings)
+            val session = firstStore.createSession(title = "mobile project", workspaceProjectId = "project-a")
+
+            val restored = SettingsSessionStore(settings).getSession(session.id)
+            assertEquals("project-a", restored?.workspaceProjectId)
+            assertEquals(true, restored?.workspaceBindingInitialized)
+
+            firstStore.bindWorkspaceProject(session.id, null)
+            val cleared = SettingsSessionStore(settings).getSession(session.id)
+            assertEquals(null, cleared?.workspaceProjectId)
+            assertEquals(true, cleared?.workspaceBindingInitialized)
+        }
+
+    @Test
+    fun legacySessionWithoutWorkspaceFieldsCanInheritTheSelectedProject() =
+        runBlocking {
+            val settings = MapSettings().apply {
+                putString(
+                    "agent567.session.index",
+                    """{"items":[{"id":"legacy-mobile","title":"Legacy","createdAtEpochMs":1,"updatedAtEpochMs":2}]}""",
+                )
+            }
+            val store = SettingsSessionStore(settings)
+
+            assertEquals(false, store.getSession("legacy-mobile")?.workspaceBindingInitialized)
+            store.bindWorkspaceProject("legacy-mobile", "project-default")
+            val migrated = SettingsSessionStore(settings).getSession("legacy-mobile")
+            assertEquals("project-default", migrated?.workspaceProjectId)
+            assertEquals(true, migrated?.workspaceBindingInitialized)
+        }
+
+    @Test
     fun pendingQuestionPersistsWithAssistantMessage() =
         runBlocking {
             val settings = MapSettings()
@@ -116,6 +227,48 @@ class SettingsSessionStoreTest {
             val restored = SettingsSessionStore(settings).getMessages(session.id).single().pendingQuestion
             assertEquals(pending, restored)
         }
+
+    @Test
+    fun questionPatchPreservesNewerTextAndReconcilesStaleStreamingCheckpoint() = runBlocking {
+        val settings = MapSettings()
+        val store = SettingsSessionStore(settings)
+        val session = store.createSession(origin = ConversationOrigin.Desktop)
+        val question = PendingQuestion(session.id, "q", listOf(ChatQuestion("选择", options = listOf(ChatQuestionOption("A")))))
+        val original = LocalMessage("assistant", session.id, ChatRole.Assistant, "开始", MessageStatus.Streaming, 1,
+            pendingQuestion = question)
+        store.upsertMessage(original)
+        val latest = original.copy(content = "更新后的正文", contextPercent = 37)
+        store.updateInMemoryStreamingMessage(latest)
+        val selected = question.copy(selections = mapOf("选择" to listOf("A")), customAnswers = mapOf("选择" to "草稿"))
+        store.updatePendingQuestion(session.id, "q", selected)
+        val saved = latest.copy(pendingQuestion = selected.copy(customAnswers = emptyMap()))
+        assertEquals(saved, store.getMessages(session.id).single())
+        store.checkpointStreamingMessage(latest)
+        assertEquals(saved.copy(status = MessageStatus.Aborted), SettingsSessionStore(settings).getMessages(session.id).single())
+    }
+
+    @Test
+    fun lateQuestionPatchCannotResurrectResolvedReplacedOrDeletedMessages() = runBlocking {
+        val settings = MapSettings()
+        val store = SettingsSessionStore(settings)
+        val session = store.createSession(origin = ConversationOrigin.Desktop)
+        val question = PendingQuestion(session.id, "q", listOf(ChatQuestion("选择")))
+        val row = LocalMessage("assistant", session.id, ChatRole.Assistant, "最新", MessageStatus.Streaming, 1,
+            pendingQuestion = question)
+        store.upsertMessage(row)
+        store.checkpointStreamingMessage(row)
+        store.updatePendingQuestion(session.id, "previous", null)
+        store.updatePendingQuestion(session.id, "q", question.copy(questions = listOf(ChatQuestion("过期"))))
+        assertEquals(row, store.getMessages(session.id).single())
+        store.updatePendingQuestion(session.id, "q", null)
+        store.updatePendingQuestion(session.id, "q", question)
+        store.checkpointStreamingMessage(row)
+        val restored = SettingsSessionStore(settings)
+        assertEquals(null, restored.getMessages(session.id).single().pendingQuestion)
+        restored.deleteSession(session.id)
+        restored.updatePendingQuestion(session.id, "q", question)
+        assertTrue(restored.getMessages(session.id).isEmpty())
+    }
 
     @Test
     fun toolPhaseLabelPersistsWithAssistantMessage() =
@@ -362,22 +515,23 @@ class SettingsSessionStoreTest {
             assertEquals(replay, withLegacy[1].replayState)
         }
 
-    private class InMemoryMessageImageFileStore : MessageImageFileStore {
-        private val files = mutableMapOf<String, ByteArray>()
+}
 
-        override fun writeBytes(key: String, bytes: ByteArray): Boolean {
-            files[key] = bytes.copyOf()
-            return true
-        }
+internal class InMemoryMessageImageFileStore : MessageImageFileStore {
+    private val files = mutableMapOf<String, ByteArray>()
 
-        @OptIn(ExperimentalEncodingApi::class)
-        override fun writeBase64(key: String, base64Data: String): Boolean =
-            runCatching { writeBytes(key, Base64.decode(base64Data.substringAfter(',', base64Data))) }.getOrDefault(false)
+    override fun writeBytes(key: String, bytes: ByteArray): Boolean {
+        files[key] = bytes.copyOf()
+        return true
+    }
 
-        override fun readBytes(key: String): ByteArray? = files[key]?.copyOf()
+    @OptIn(ExperimentalEncodingApi::class)
+    override fun writeBase64(key: String, base64Data: String): Boolean =
+        runCatching { writeBytes(key, Base64.decode(base64Data.substringAfter(',', base64Data))) }.getOrDefault(false)
 
-        override fun delete(key: String) {
-            files.remove(key)
-        }
+    override fun readBytes(key: String): ByteArray? = files[key]?.copyOf()
+
+    override fun delete(key: String) {
+        files.remove(key)
     }
 }

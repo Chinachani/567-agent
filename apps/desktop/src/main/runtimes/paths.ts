@@ -43,13 +43,13 @@ export function runtimeVersion(type: RuntimeType): string {
 }
 
 /** ~/.567agent —— 与 coding-agent 的 agent 目录同根，尊重 AGENT567_CODING_AGENT_DIR 覆盖。 */
-export function vettaRootDir(): string {
+function agent567RootDir(): string {
 	return dirname(getAgentDir());
 }
 
 /** ~/.567agent/runtimes —— [[托管运行时]] 落地根目录。 */
 export function runtimesDir(): string {
-	return join(vettaRootDir(), "runtimes");
+	return join(agent567RootDir(), "runtimes");
 }
 
 /** 某运行时某版本的安装目录：~/.567agent/runtimes/<type>/<version>/ */
@@ -134,7 +134,7 @@ export function gitPlatformEntry(): GitPlatformEntry | undefined {
 	return RUNTIME_MANIFEST.git.platforms[currentPlatformTag()];
 }
 
-/** 托管 Git 安装目录：~/.vetta/runtimes/git/<version>/ */
+/** 托管 Git 安装目录：~/.567agent/runtimes/git/<version>/ */
 export function gitInstallDir(version: string = RUNTIME_MANIFEST.git.version): string {
 	return join(runtimesDir(), "git", version);
 }

@@ -110,7 +110,7 @@ describe("agent capability options", () => {
 		const [option] = buildAgentCapabilityOptions({
 			skills: [
 				{
-					name: "vetta-ui-design",
+					name: "agent567-ui-design",
 					alias: "Internal alias",
 					description: "Internal description",
 					source: "plugin",
@@ -128,7 +128,7 @@ describe("agent capability options", () => {
 		});
 
 		expect(option).toMatchObject({
-			id: "vetta-ui-design",
+			id: "agent567-ui-design",
 			title: "Vetta 设计",
 			description: "设计产品界面",
 			visibleInAgentConfiguration: true,

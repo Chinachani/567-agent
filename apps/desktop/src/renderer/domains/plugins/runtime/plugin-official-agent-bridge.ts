@@ -11,6 +11,10 @@ export function createOfficialAgentBridgeApi(assertOfficial: () => void): Plugin
 			assertOfficial();
 			return bridge.catalog(scope, cursor);
 		},
+		assertSendReady: async (scope, selectionId) => {
+			assertOfficial();
+			await bridge.assertSendReady(scope, selectionId);
+		},
 		send: async (input) => {
 			assertOfficial();
 			return bridge.send(input);

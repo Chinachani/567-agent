@@ -6,7 +6,7 @@
  *
  * By default, extension files are discovered from:
  * - ~/.567agent/agent/extensions/
- * - <cwd>/.vetta/extensions/
+ * - <cwd>/.567agent/extensions/
  * - Paths specified in settings.json "extensions" array
  *
  * An extension is a TypeScript file that exports a default function:

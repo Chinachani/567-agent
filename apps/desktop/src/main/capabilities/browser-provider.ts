@@ -8,7 +8,7 @@ import {
 import type { BrowserAutomationService } from "../browser-automation/browser-automation-service.js";
 import { BrowserAutomationError } from "../browser-automation/contracts.js";
 
-const BROWSER_PROVIDER_OWNER = "vetta.foundation.browser";
+const BROWSER_PROVIDER_OWNER = "agent567.foundation.browser";
 
 export type BrowserCapabilityService = Pick<
 	BrowserAutomationService,

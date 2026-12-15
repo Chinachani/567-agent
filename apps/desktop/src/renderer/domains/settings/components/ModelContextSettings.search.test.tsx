@@ -15,8 +15,11 @@ const config: ModelsConfigData = {
 			models: [
 				{ id: "gemini", contextWindow: 1048576 },
 				{ id: "gpt-test", contextWindow: 128000 },
+				{ id: "gpt-image-1", output: ["text", "image"] },
+				{ id: "alias", modelId: "proxy/nano-banana" },
 			],
 		},
+		"567api_image": { models: [{ id: "opaque" }] },
 	},
 };
 afterEach(cleanup);

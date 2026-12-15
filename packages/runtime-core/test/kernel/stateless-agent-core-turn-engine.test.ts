@@ -22,6 +22,77 @@ import {
 import { StatelessAgentCoreTurnEngine } from "../../src/kernel/stateless-agent-core-turn-engine.js";
 
 describe("StatelessAgentCoreTurnEngine", () => {
+	it.each([undefined, null])("distinguishes the default tool budget from explicit %s", async (maxToolCalls) => {
+		const batch = assistant(
+			Array.from({ length: 1001 }, (_, index) => ({
+				type: "toolCall" as const,
+				id: `echo-${index}`,
+				name: "echo",
+				arguments: {},
+			})),
+			"toolUse",
+		);
+		const engine = new StatelessAgentCoreTurnEngine({
+			...options([batch, assistant([{ type: "text", text: "done" }])]),
+			resolveTurnLimits: () => ({ maxModelCalls: null, maxToolCalls }),
+		});
+		const tool: RuntimeToolDefinition = {
+			name: "echo",
+			label: "Echo",
+			description: "Echo",
+			inputSchema: { type: "object" },
+			async execute() {
+				return { content: [{ type: "text", text: "ok" }] };
+			},
+		};
+		const execution = run(engine, snapshot([tool]));
+		if (maxToolCalls === undefined) {
+			await expect(execution).rejects.toThrow("max_tool_calls");
+		} else {
+			const events = await execution;
+			const results = events.filter((event) => event.type === "message" && event.message.role === "toolResult");
+			expect(results).toHaveLength(1001);
+			expect(events.at(-1)).toEqual({ type: "completed", stopReason: "stop" });
+		}
+	});
+
+	it("renews tool rounds for a queued question but not an internal continuation", async () => {
+		const queue = new SessionInputQueue();
+		queue.followUp({ message: user("second question") });
+		let continued = false;
+		const continuationPolicy = {
+			async collect() {
+				if (continued) return [];
+				continued = true;
+				return [{ message: user("CONTINUE_INTERNAL"), source: "model-length" }];
+			},
+		};
+		const calls: string[] = [];
+		const tool: RuntimeToolDefinition = {
+			name: "echo",
+			label: "Echo",
+			description: "Echo",
+			inputSchema: { type: "object" },
+			async execute(context) {
+				calls.push(context.toolCallId);
+				return { content: [{ type: "text", text: "done" }] };
+			},
+		};
+		const batch = (id: string) => assistant([{ type: "toolCall", id, name: "echo", arguments: {} }], "toolUse");
+		const engine = new StatelessAgentCoreTurnEngine({
+			...options([
+				batch("one"),
+				assistant([{ type: "text", text: "first" }]),
+				batch("two"),
+				assistant([{ type: "text", text: "second" }]),
+				batch("blocked"),
+			]),
+			resolveTurnLimits: () => ({ maxToolRounds: 1 }),
+		});
+		await expect(run(engine, { ...snapshot([tool]), continuationPolicy }, queue)).rejects.toThrow("max_tool_rounds");
+		expect(calls).toEqual(["one", "two"]);
+	});
+
 	it("preserves a host's tool budget when the per-run resolver disables only the model budget", async () => {
 		let executions = 0;
 		const tool: RuntimeToolDefinition = {

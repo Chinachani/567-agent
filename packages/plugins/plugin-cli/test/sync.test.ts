@@ -8,7 +8,7 @@ import { syncMarketplaceIndex } from "../src/sync.js";
 const created: string[] = [];
 
 function scratch(): string {
-	const root = mkdtempSync(join(tmpdir(), "vetta-sync-"));
+	const root = mkdtempSync(join(tmpdir(), "567-agent-sync-"));
 	created.push(root);
 	mkdirSync(join(root, ".git"), { recursive: true });
 	return root;
@@ -327,6 +327,27 @@ describe("sync command", () => {
 		expect(parsePluginSyncCommand(["sync", "--check"])).toEqual({ type: "sync", check: true, json: false });
 	});
 
+	it("updates only the preferred index and reports a broken primary without switching to legacy", async () => {
+		const root = scratch();
+		const legacy = writeIndex(root, [listedPlugin()]);
+		const previous = readFileSync(legacy, "utf8");
+		const primary = join(root, ".567agent", "marketplace.json");
+		write(primary, previous);
+		writePlugin(root, "abilities/plugins/demo", { ...basePluginManifest, version: "2.0.0" });
+		const sink = { out: "", err: "" };
+		const dependencies = deps(join(root, "abilities/plugins/demo"), sink);
+		const sync = { type: "sync", check: false, json: true } as const;
+		expect(await runPluginCommand(sync, dependencies)).toBe(0);
+		expect(JSON.parse(sink.out)).toMatchObject({ manifestPath: primary, written: true });
+		expect(JSON.parse(readFileSync(primary, "utf8")).abilities[0].version).toBe("2.0.0");
+		expect(readFileSync(legacy, "utf8")).toBe(previous);
+
+		write(primary, "{");
+		expect(await runPluginCommand({ ...sync, json: false }, dependencies)).toBe(5);
+		expect(sink.err).toContain(primary);
+		expect(readFileSync(legacy, "utf8")).toBe(previous);
+	});
+
 	it("fails check mode when the index drifted, and names the fix", async () => {
 		const root = scratch();
 		writeIndex(root, [listedPlugin()]);
@@ -340,7 +361,7 @@ describe("sync command", () => {
 		);
 
 		expect(code).toBe(7);
-		expect(sink.out).toContain("vetta-plugin-cli sync");
+		expect(sink.out).toContain("npx @vetta-org/plugin-cli sync");
 	});
 
 	it("warns about index drift right after installing, when it is still on the author's mind", async () => {
@@ -358,7 +379,7 @@ describe("sync command", () => {
 
 		expect(code).toBe(0);
 		// 装完立刻说，而不是等他某天想起来跑 CI。
-		expect(sink.out).toContain("vetta-plugin-cli sync");
+		expect(sink.out).toContain("npx @vetta-org/plugin-cli sync");
 		expect(sink.out).toContain("1.0.0");
 	});
 

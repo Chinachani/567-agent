@@ -10,7 +10,7 @@ const mocks = vi.hoisted(() => ({
 		close: vi.fn(async () => {}),
 	},
 	server: {
-		config: { plugins: [{ name: "vetta-plugin-dev-runtime" }] },
+		config: { plugins: [{ name: "agent567-plugin-dev-runtime" }] },
 		resolvedUrls: { local: ["http://127.0.0.1:4100/"] },
 		environments: {
 			client: {
@@ -69,7 +69,7 @@ describe("plugin development resource watcher", () => {
 			origin: "http://127.0.0.1:4100",
 		});
 		expect(mocks.server.environments.client.transformRequest).toHaveBeenCalledWith(
-			"virtual:vetta-plugin-dev-entry",
+			"virtual:agent567-plugin-dev-entry",
 		);
 		await server.close();
 	});

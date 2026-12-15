@@ -1,6 +1,5 @@
 import { AI_ERROR_CODES, isAIError } from "@567agent/ai";
 import type { TextSource } from "@567agent/ai/protocol";
-import type { CodingAgentQuestionResult } from "@567agent/coding-agent/function-extensions";
 import {
 	REMOTE_DRAFT_MAX_CHARS,
 	REMOTE_DRAFT_TOTAL_MAX_CHARS,
@@ -19,6 +18,7 @@ import { EncryptedSessionMigrationTransfer } from "./encrypted-session-migration
 import { buildRemoteHistoryPage } from "./history-page.js";
 import { RemoteOperationError } from "./remote-error-mapping.js";
 import { RemotePromptRecovery } from "./remote-prompt-recovery.js";
+import { RemoteSessionQuestions } from "./remote-session-questions.js";
 
 const log = getAppLogger("remote-conversation");
 
@@ -48,7 +48,7 @@ export interface DesktopRemoteHistoryMessage {
 
 export interface DesktopRemotePromptEvent {
 	readonly sources?: readonly TextSource[];
-	readonly type: "delta" | "tool" | "input" | "state";
+	readonly type: "delta" | "tool" | "state";
 	readonly text?: string;
 	readonly payload?: unknown;
 }
@@ -119,7 +119,8 @@ export interface DesktopRemoteOperations {
 	compactContext?(sessionId: string, signal?: AbortSignal): Promise<RemoteSessionContext & { summary: string }>;
 	setAutoCompaction?(sessionId: string, enabled: boolean): Promise<RemoteSessionContext>;
 	readModels?(sessionId: string): unknown;
-	selectModel?(sessionId: string, modelKey: string): Promise<void>;
+	selectModel?(sessionId: string, modelKey: string, reasoningLevel?: string | null): Promise<void>;
+	assertPromptModel?(sessionId: string): void;
 	readSuggestions?(sessionId: string, signal?: AbortSignal): Promise<readonly string[]>;
 	readToolbox?(): Promise<readonly DesktopRemoteToolboxAbility[]>;
 	installToolbox?(type: "skill" | "scene" | "plugin", slug: string): Promise<void>;
@@ -134,7 +135,8 @@ export interface DesktopRemoteOperations {
 		},
 	): AsyncIterable<DesktopRemotePromptEvent>;
 	abort(sessionId: string): Promise<void>;
-	respond?(sessionId: string, requestId: string, result: CodingAgentQuestionResult): Promise<void>;
+	canInteract?(sessionId: string, pairingId: string): boolean;
+	checkInteractionAccess?(sessionId: string): Promise<void>;
 	resume(sessionId: string, lastEventSequence: number): Promise<void>;
 	readDeviceStatus?: () => DesktopDeviceStatusSnapshot;
 	diagnostics(): Promise<Record<string, unknown>>;
@@ -143,6 +145,22 @@ export interface DesktopRemoteOperations {
 export class DesktopRemoteConnector {
 	private unsubscribe: (() => void) | undefined;
 	private connectionGeneration = 0;
+	private readonly questions: RemoteSessionQuestions;
+
+	private authorizedPeer(sessionId: string): string | undefined {
+		if (
+			!this.pairingId ||
+			!this.operations.checkInteractionAccess ||
+			!this.operations.canInteract?.(sessionId, this.pairingId)
+		)
+			return undefined;
+		return this.interactionPeer();
+	}
+
+	private interactionPeer(): string | undefined {
+		const snapshot = this.connection.getSnapshot();
+		return this.unsubscribe && snapshot.state === "online" ? snapshot.peerDeviceId : undefined;
+	}
 	private readonly activeAuxiliaryRequests = new Map<
 		string,
 		{ sessionId: string; controller: AbortController; method: RemoteRequest["method"] }
@@ -175,17 +193,33 @@ export class DesktopRemoteConnector {
 		private readonly operations: DesktopRemoteOperations,
 		private readonly promptRecovery = new RemotePromptRecovery(),
 		private readonly pairingId?: string,
-	) {}
+	) {
+		this.questions = new RemoteSessionQuestions(
+			connection,
+			(sessionId) => this.authorizedPeer(sessionId),
+			async (sessionId) => {
+				if (!operations.checkInteractionAccess)
+					throw new RemoteOperationError("forbidden", mainT("remote.questionUnavailable"));
+				await operations.checkInteractionAccess(sessionId);
+			},
+		);
+	}
 
 	private deviceStatusTimer?: ReturnType<typeof setInterval>;
 
 	async start(): Promise<void> {
 		const generation = ++this.connectionGeneration;
-		this.unsubscribe = this.connection.onEvent((event) => {
+		const stopQuestions = this.questions.start();
+		const unsubscribe = this.connection.onEvent((event) => {
+			if (event.type === "state" && event.state !== "online") this.questions.clear();
 			if (event.type === "remote-request") {
 				void this.handleRequest(event.request, generation).catch(() => undefined);
 			}
 		});
+		this.unsubscribe = () => {
+			unsubscribe();
+			stopQuestions();
+		};
 		await this.connection.connect();
 		if (this.operations.readDeviceStatus) {
 			let previous = "";
@@ -264,6 +298,7 @@ export class DesktopRemoteConnector {
 
 	private async dispatch(wireRequest: RemoteRequest, signal?: AbortSignal): Promise<unknown> {
 		const request = expandContextExtension(wireRequest);
+		const peer = this.interactionPeer();
 		switch (request.method) {
 			case "session.results.list":
 				if (!this.operations.listTaskResults) throw new Error("Task results are unavailable");
@@ -358,30 +393,41 @@ export class DesktopRemoteConnector {
 			case "session.delete": {
 				if (!this.operations.deleteSession) throw new Error("Desktop session deletion is unavailable");
 				await this.operations.deleteSession(requireSessionId(request));
+				this.questions.forget(requireSessionId(request));
 				return { deleted: true };
 			}
 			case "session.delete.empty": {
 				if (!this.operations.deleteEmptySession) throw new Error("Safe empty-session deletion is unavailable");
-				return { deleted: await this.operations.deleteEmptySession(requireSessionId(request)) };
+				const sessionId = requireSessionId(request);
+				const deleted = await this.operations.deleteEmptySession(sessionId);
+				if (deleted) this.questions.forget(sessionId);
+				return { deleted };
 			}
 			case "session.create": {
 				const created = await this.operations.createSession();
+				this.questions.watch(created.sessionId, peer);
 				return {
 					...created,
 					modelCatalog: this.operations.readModels?.(created.sessionId) ?? { currentModelId: null, models: [] },
 				};
 			}
-			case "session.open":
-				return await this.operations.openSession(requireSessionId(request));
+			case "session.open": {
+				const opened = await this.operations.openSession(requireSessionId(request));
+				this.questions.watch(opened.sessionId, peer);
+				return opened;
+			}
 			case "session.history": {
 				if (!this.operations.readHistory) throw new Error("Desktop session history is unavailable");
 				const { offset, limit } = readHistoryPage(request);
-				return buildRemoteHistoryPage(
-					await this.operations.readHistory(requireSessionId(request), offset, limit),
+				const sessionId = requireSessionId(request);
+				const page = buildRemoteHistoryPage(
+					await this.operations.readHistory(sessionId, offset, limit),
 					offset,
 					limit,
 					isRecord(request.payload) && request.payload.boundedPages === true,
 				);
+				const readPending = await this.questions.reader(sessionId, peer);
+				return { ...page, pendingQuestion: readPending() };
 			}
 			case "session.image.read": {
 				if (!this.operations.readGeneratedImageChunk) throw new Error("Desktop image transfer is unavailable");
@@ -548,7 +594,14 @@ export class DesktopRemoteConnector {
 				if (!this.operations.selectModel || !this.operations.readModels) {
 					throw new Error("Desktop model selection is unavailable");
 				}
-				await this.operations.selectModel(sessionId, readModelKey(request));
+				const { modelKey, reasoningLevel } = readModelSelection(request);
+				if (
+					(this.pairingId || reasoningLevel !== undefined) &&
+					(!peer || this.authorizedPeer(sessionId) !== peer)
+				) {
+					throw new RemoteOperationError("forbidden", mainT("remote.questionUnavailable"));
+				}
+				await this.operations.selectModel(sessionId, modelKey, reasoningLevel);
 				return this.operations.readModels(sessionId);
 			}
 			case "session.context": {
@@ -672,6 +725,7 @@ export class DesktopRemoteConnector {
 					const priorSessionId = this.promptRecovery.findSession(turnId, fingerprint, request.sessionId, owner);
 					if (priorSessionId) {
 						await this.operations.openSession(priorSessionId);
+						this.questions.watch(priorSessionId, peer);
 						log.info("remote prompt replay acknowledged", {
 							sessionId: priorSessionId,
 							turnId,
@@ -688,8 +742,10 @@ export class DesktopRemoteConnector {
 						: (await this.operations.createSession()).sessionId;
 					if (generation !== this.connectionGeneration)
 						throw new Error("Remote connection stopped before admission");
+					this.operations.assertPromptModel?.(sessionId);
 					const staged = this.takeStagedPromptAttachments(sessionId, attachmentIds);
 					this.promptRecovery.start(turnId, sessionId, fingerprint, owner);
+					this.questions.watch(sessionId, peer);
 					log.info("remote prompt submitted", {
 						sessionId,
 						turnId,
@@ -719,13 +775,16 @@ export class DesktopRemoteConnector {
 				const owner = this.promptReceiptOwner();
 				const sessionId = request.sessionId ?? this.promptRecovery.findOwnedSession(turnId, owner);
 				if (sessionId) await this.operations.openSession(sessionId);
-				const receipt = sessionId ? this.promptRecovery.read(turnId, sessionId, owner) : { found: false };
+				const receipt = sessionId
+					? this.promptRecovery.read(turnId, sessionId, owner, await this.questions.reader(sessionId, peer))
+					: { found: false };
 				// Legacy phones take a successful `found: false` response as permission to resend.
 				if (!receipt.found && (!isRecord(request.payload) || request.payload.supportsUncertainReceipt !== true)) {
 					throw new RemoteOperationError("not_found", mainT("remote.turnStatusUncertain"), true);
 				}
 				return {
 					...receipt,
+					...("input" in receipt ? { pendingQuestion: receipt.input } : {}),
 					...(sessionId && request.sessionId === undefined ? { sessionId } : {}),
 					eventCursor: this.connection.getOutboundEventCursor(),
 				};
@@ -733,15 +792,11 @@ export class DesktopRemoteConnector {
 			case "session.abort":
 				await this.operations.abort(requireSessionId(request));
 				return { aborted: true };
-			case "session.respond":
-				if (!this.operations.respond) throw new Error("Remote question responses are unavailable");
-				await this.operations.respond(
-					requireSessionId(request),
-					readQuestionRequestId(request),
-					readQuestionResult(request),
-				);
-				this.promptRecovery.answered(requireSessionId(request), readQuestionRequestId(request));
+			case "session.respond": {
+				const sessionId = requireSessionId(request);
+				await this.questions.respond(sessionId, request.payload);
 				return { responded: true };
+			}
 			case "session.resume":
 				await this.operations.resume(requireSessionId(request), readSequence(request));
 				return { resumed: true };
@@ -865,10 +920,6 @@ export class DesktopRemoteConnector {
 						await this.connection.emitEvent("session.tool", event.payload, sessionId);
 						continue;
 					}
-					if (event.type === "input") {
-						await this.connection.emitEvent("session.input", event.payload, sessionId);
-						continue;
-					}
 					await this.connection.emitEvent("session.state", event.payload, sessionId);
 				} catch {
 					// Socket failure is not an agent failure. Never restart the task.
@@ -974,11 +1025,19 @@ function readOptionalMigrationTransferId(request: RemoteRequest): string | undef
 	return payload.transferId;
 }
 
-function readModelKey(request: RemoteRequest): string {
-	if (!isRecord(request.payload) || typeof request.payload.modelKey !== "string" || !request.payload.modelKey) {
+function readModelSelection(request: RemoteRequest) {
+	const payload = request.payload;
+	if (!isRecord(payload) || typeof payload.modelKey !== "string" || !payload.modelKey.trim()) {
 		throw new Error("modelKey is required");
 	}
-	return request.payload.modelKey;
+	const { modelKey, reasoningLevel } = payload;
+	if (
+		(payload.sessionId !== undefined && payload.sessionId !== request.sessionId) ||
+		(reasoningLevel != null && (typeof reasoningLevel !== "string" || !reasoningLevel.trim()))
+	) {
+		throw new RemoteOperationError("invalid_frame", mainT("api567Model.unavailable"));
+	}
+	return { modelKey, reasoningLevel };
 }
 
 function readRetryPreviousTurn(request: RemoteRequest): boolean {
@@ -996,33 +1055,6 @@ function readRetryTargetMessageId(request: RemoteRequest): string | undefined {
 		throw new Error("retryTargetMessageId must be a non-empty string");
 	}
 	return request.payload.retryTargetMessageId;
-}
-
-function readQuestionRequestId(request: RemoteRequest): string {
-	if (!isRecord(request.payload) || typeof request.payload.requestId !== "string" || !request.payload.requestId) {
-		throw new Error("question requestId is required");
-	}
-	return request.payload.requestId;
-}
-
-function readQuestionResult(request: RemoteRequest): CodingAgentQuestionResult {
-	if (
-		!isRecord(request.payload) ||
-		typeof request.payload.cancelled !== "boolean" ||
-		!Array.isArray(request.payload.answers)
-	) {
-		throw new Error("question response is invalid");
-	}
-	const answers = request.payload.answers
-		.filter(isRecord)
-		.map((answer) => ({
-			question: typeof answer.question === "string" ? answer.question : "",
-			answers: Array.isArray(answer.answers)
-				? answer.answers.filter((value): value is string => typeof value === "string")
-				: [],
-		}))
-		.filter((answer) => answer.question.length > 0);
-	return { cancelled: request.payload.cancelled, answers };
 }
 
 function requireSessionId(request: RemoteRequest): string {

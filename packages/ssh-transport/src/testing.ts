@@ -135,8 +135,8 @@ export function createLoopbackSshConnection(
 	hostId = "loopback",
 	options: Pick<SshConnectionOptions, "helper"> = {},
 ): SshConnection {
-	const directory = mkdtempSync(join(tmpdir(), "vetta-loopback-ssh-"));
-	// 「远端」有自己的家目录：helper 会往 ~/.cache 里装东西，不能装进开发者真实的家目录。
+	const directory = mkdtempSync(join(tmpdir(), "567-loopback-ssh-"));
+	// 「远端」有自己的家目录：helper 会往 ~/.567agent 里装东西，不能装进开发者真实的家目录。
 	const home = join(directory, "home");
 	mkdirSync(home);
 	const fakeSsh = join(directory, "ssh");
@@ -166,7 +166,13 @@ export function createLoopbackSshConnection(
 					? createWindowsLoopbackRunner(home)
 					: createNodeSshProcessRunner({
 							sshBinary: fakeSsh,
-							baseEnv: { ...process.env, SHELL: "/bin/sh", HOME: home },
+							baseEnv: {
+								...process.env,
+								SHELL: "/bin/sh",
+								HOME: home,
+								AGENT567_HELPER_STATE_DIR: "",
+								VETTA_HELPER_STATE_DIR: "",
+							},
 						}),
 			controlPath: join(directory, "cp"),
 			...options,
@@ -185,8 +191,8 @@ export function buildSshHelperForTests(): string | undefined {
 	if (process.platform === "win32") return undefined;
 	if (builtHelper !== null) return builtHelper;
 	const source = resolve(dirname(fileURLToPath(import.meta.url)), "../../../apps/ssh-helper");
-	const output = join(mkdtempSync(join(tmpdir(), "vetta-helper-build-")), "vetta-ssh-helper");
-	const result = spawnSync("go", ["build", "-o", output, "./cmd/vetta-ssh-helper"], {
+	const output = join(mkdtempSync(join(tmpdir(), "567-helper-build-")), "567-agent-ssh-helper");
+	const result = spawnSync("go", ["build", "-o", output, "./cmd/567-agent-ssh-helper"], {
 		cwd: source,
 		env: { ...process.env, CGO_ENABLED: "0" },
 	});

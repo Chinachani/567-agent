@@ -16,6 +16,9 @@ object ResponsesRequestEncoder {
         put("model", chatRequest.getValue("model"))
         put("stream", true)
         put("store", false)
+        chatRequest["reasoning_effort"]?.let { effort ->
+            put("reasoning", buildJsonObject { put("effort", effort) })
+        }
         chatRequest["temperature"]?.let { put("temperature", it) }
         put("input", buildJsonArray {
             messages.forEach { message ->

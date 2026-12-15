@@ -100,6 +100,10 @@ android {
         }
     }
     buildTypes {
+        debug {
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
+        }
         create("debugTest") {
             initWith(getByName("debug"))
             applicationIdSuffix = ".test"

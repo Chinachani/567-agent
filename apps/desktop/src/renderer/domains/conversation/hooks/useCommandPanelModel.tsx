@@ -17,7 +17,7 @@ import { useInputActionBarModel } from "../components/useInputActionBarModel";
 import { skillIconOf, useSkillIconMap } from "./useSkillIconMap";
 import { useSkillList } from "./useSkillList";
 import { useDefaultContextRingModel } from "./useContextRingModel";
-import { focusInputEditor, removeInputTrigger } from "../components/input-bar/editor/inputEditorHandle";
+import { focusInputEditor, removeInputTrigger, replaceInputTriggerWithText } from "../components/input-bar/editor/inputEditorHandle";
 
 export interface CommandPanelModelInput {
 	open: boolean;
@@ -61,6 +61,9 @@ export function useCommandPanelModel({
 		["compact", "compaction", "context", "压缩", "上下文"].some((term) =>
 			term.includes(normalizedFilter.toLocaleLowerCase()),
 		);
+	const directImageMatches = normalizedFilter.length === 0 || ["image", "draw", "绘图", "画图", "生图"].some((term) =>
+		term.includes(normalizedFilter.toLocaleLowerCase()),
+	);
 	// 预取：命令区第一次展开时不必再等扫盘，避免与高度动画抢主线程。
 	const { items } = useSkillList({
 		open,
@@ -112,6 +115,19 @@ export function useCommandPanelModel({
 	}, [activeSession, contextRing?.isCompacting, onClose, queuedCompaction, queueingCompaction, t]);
 
 	const operation = useMemo<CommandPanelOperationItem | undefined>(() => {
+		if (activeSession && directImageMatches) {
+			return {
+				id: "__builtin_direct_image__",
+				label: t("slashPanel.directImage.label"),
+				description: t("slashPanel.directImage.description"),
+				contextRing: null,
+				disabled: false,
+				onSelect: () => {
+					replaceInputTriggerWithText("/image ");
+					onClose();
+				},
+			};
+		}
 		if (!allowCompaction || !activeSession || !operationMatches || compactionEligibility.status === "ineligible") return undefined;
 		const percent = contextRing ? Math.round(Math.min(100, Math.max(0, contextRing.percent))) : null;
 		const description = contextRing?.isCompacting
@@ -137,7 +153,7 @@ export function useCommandPanelModel({
 			disabled: queuedCompaction || queueingCompaction || Boolean(contextRing?.isCompacting),
 			onSelect: selectCompaction,
 		};
-	}, [activeSession, allowCompaction, compactionEligibility.status, contextRing, operationMatches, queuedCompaction, queueingCompaction, selectCompaction, t]);
+	}, [activeSession, allowCompaction, compactionEligibility.status, contextRing, directImageMatches, onClose, operationMatches, queuedCompaction, queueingCompaction, selectCompaction, t]);
 
 	const keyBindings = useMemo((): ShortcutBinding[] => {
 		const itemCount = items.length + (operation ? 1 : 0);

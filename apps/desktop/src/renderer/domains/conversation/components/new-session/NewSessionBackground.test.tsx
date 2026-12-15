@@ -6,9 +6,9 @@ afterEach(cleanup);
 it.each(["grid", "aurora", "ripple", "none", "unknown"])(
 	"ignores retired decoration preference %s without deleting stored data",
 	(value) => {
-		localStorage.setItem("vetta-new-session-texture", value);
+		localStorage.setItem("agent567-new-session-texture", value);
 		const { container } = render(<NewSessionBackground />);
 		expect(container.firstChild).toBeNull();
-		expect(localStorage.getItem("vetta-new-session-texture")).toBe(value);
+		expect(localStorage.getItem("agent567-new-session-texture")).toBe(value);
 	},
 );

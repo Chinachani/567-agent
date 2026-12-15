@@ -13,7 +13,7 @@ import { initHubRepository, initPluginProject, refreshAgentsGuide } from "../src
 const created: string[] = [];
 
 function scratch(): string {
-	const root = mkdtempSync(join(tmpdir(), "vetta-plugin-init-"));
+	const root = mkdtempSync(join(tmpdir(), "567-agent-plugin-init-"));
 	created.push(root);
 	mkdirSync(join(root, ".git"), { recursive: true });
 	return root;
@@ -70,7 +70,11 @@ describe("scaffolding a project", () => {
 			devDependencies: Record<string, string>;
 		};
 		// 一条命令走完构建到安装，Agent 不需要记住产物路径。
-		expect(pkg.scripts["install:vetta"]).toContain("vetta-plugin-cli add .");
+		expect(pkg.scripts["install:567"]).toBe("vite build && vetta-plugin pack && vetta-plugin-cli add .");
+		expect(pkg.scripts.dev).toBe("vetta-plugin dev");
+		expect(pkg.scripts.docs).toBe("vetta-plugin-cli docs");
+		expect(pkg.devDependencies["@vetta-org/plugin-cli"]).toMatch(/^\^\d/);
+		expect(pkg.devDependencies["@vetta-org/plugin-vite"]).toMatch(/^\^\d/);
 		expect(pkg.devDependencies["@vetta-org/plugin-sdk"]).toMatch(/^\^\d/);
 
 		const brief = readFileSync(join(result.root, "AGENTS.md"), "utf8");
@@ -144,10 +148,9 @@ describe("scaffolding a marketplace repository", () => {
 			minAppVersion: "0.55.0",
 		});
 
-		const manifest = JSON.parse(readFileSync(join(result.root, ".vetta", "marketplace.json"), "utf8")) as Record<
-			string,
-			unknown
-		>;
+		const primary = join(result.root, ".567agent", "marketplace.json");
+		const legacy = join(result.root, ".vetta", "marketplace.json");
+		const manifest = JSON.parse(readFileSync(primary, "utf8"));
 		// 这几个字段缺一个，客户端就不认这份索引。
 		expect(manifest).toMatchObject({
 			schemaVersion: 2,
@@ -158,17 +161,25 @@ describe("scaffolding a marketplace repository", () => {
 			abilities: [],
 		});
 		expect(result.files).toContain("AGENTS.md");
+		expect(result.files).toContain(join(".567agent", "marketplace.json"));
+		expect(result.files).toContain(join(".vetta", "marketplace.json"));
+		expect(JSON.parse(readFileSync(legacy, "utf8"))).toEqual(manifest);
+		writeFileSync(legacy, JSON.stringify({ ...manifest, marketplaceVersion: "1.0.1" }));
+		expect(JSON.parse(readFileSync(primary, "utf8")).marketplaceVersion).toBe("1.0.1");
 		expect(existsSync(join(result.root, "abilities", "plugins", ".gitkeep"))).toBe(true);
-		expect(readFileSync(join(result.root, ".github", "workflows", "marketplace.yml"), "utf8")).toContain(
-			"sync --check",
-		);
+		const workflow = readFileSync(join(result.root, ".github", "workflows", "marketplace.yml"), "utf8");
+		expect(workflow).toContain("npx --yes @vetta-org/plugin-cli sync --check");
+		expect(workflow).toContain(".567agent/marketplace.json");
 		const brief = readFileSync(join(result.root, "AGENTS.md"), "utf8");
 		// 落在仓库根的 Agent 最需要知道的两件事。
 		expect(brief).toContain("cd abilities/plugins");
 		// 仓库根没有 node_modules，裸 bin 解析不到，必须写全名。
 		expect(brief).toContain("npx @vetta-org/plugin-cli sync");
+		expect(brief).toContain(".567agent/marketplace.json");
 		expect(brief).toContain("装进正在运行的 567 Agent");
-		expect(readFileSync(join(result.root, "README.md"), "utf8")).toContain("A 567 Agent ability marketplace.");
+		const readme = readFileSync(join(result.root, "README.md"), "utf8");
+		expect(readme).toContain("A 567 Agent ability marketplace.");
+		expect(readme).toContain(".567agent/marketplace.json");
 	});
 
 	it("keeps dist publishable by not ignoring it", () => {
@@ -199,7 +210,7 @@ describe("scaffolding a marketplace repository", () => {
 		expect(() => initHubRepository({ ...base, minAppVersion: "latest" })).toThrow(/min-app-version/);
 	});
 
-	it("refuses to overwrite an existing marketplace", () => {
+	it.each([".567agent", ".vetta"])("protects existing %s marketplaces and refreshes the correct guide", (dir) => {
 		const root = scratch();
 		const base = {
 			targetDir: join(root, "market"),
@@ -207,13 +218,24 @@ describe("scaffolding a marketplace repository", () => {
 			repository: "https://github.com/me/my-market",
 			minAppVersion: "0.55.0",
 		};
-		initHubRepository(base);
+		const path = join(base.targetDir, dir, "marketplace.json");
+		mkdirSync(join(base.targetDir, dir), { recursive: true });
+		writeFileSync(path, JSON.stringify({ name: "existing-market" }));
 
 		expect(() => initHubRepository(base)).toThrow(/Refusing to overwrite/);
+		expect(JSON.parse(readFileSync(path, "utf8")).name).toBe("existing-market");
+		const guide = refreshAgentsGuide(base.targetDir, { dryRun: true });
+		expect(guide.content).toContain(`${dir}/marketplace.json`);
+		expect(guide.content).toContain("# existing-market");
+		expect(existsSync(join(base.targetDir, "README.md"))).toBe(false);
 	});
 });
 
 describe("init hub parsing", () => {
+	it.each(["--help", "-h"])("shows marketplace help for %s without requiring project flags", (flag) => {
+		expect(parsePluginInitCommand(["init", "hub", flag])).toEqual({ type: "help" });
+	});
+
 	it("requires the fields a publishable index cannot do without", () => {
 		expect(parsePluginInitCommand(["init", "hub"])).toEqual({ type: "error", message: "Missing --name <slug>" });
 		expect(parsePluginInitCommand(["init", "hub", "--name", "m"])).toMatchObject({ type: "error" });
@@ -288,7 +310,7 @@ describe("refreshing the agent brief in an existing directory", () => {
 		writeFileSync(join(root, "AGENTS.md"), "# hand written\n", "utf8");
 
 		expect(refreshAgentsGuide(root, { force: true }).written).toBe(true);
-		expect(readFileSync(join(root, "AGENTS.md"), "utf8")).toContain("vetta-guide-revision");
+		expect(readFileSync(join(root, "AGENTS.md"), "utf8")).toContain("agent567-guide-revision");
 	});
 
 	it("dry-run returns the new brief without touching the file", () => {
@@ -301,7 +323,7 @@ describe("refreshing the agent brief in an existing directory", () => {
 
 		// dry-run 要在「拒绝覆盖」的目录上也能用——它正是人工合并的入口。
 		expect(result.written).toBe(false);
-		expect(result.content).toContain("vetta-guide-revision");
+		expect(result.content).toContain("agent567-guide-revision");
 		expect(readFileSync(join(root, "AGENTS.md"), "utf8")).toBe(handWritten);
 	});
 
@@ -329,6 +351,17 @@ describe("refreshing the agent brief in an existing directory", () => {
 		expect(content).not.toContain("%plugin.name%");
 	});
 
+	it("refreshes previous guides using the existing project's installation script", () => {
+		const root = scratch();
+		initPluginProject({ targetDir: root, pluginId: "demo", displayName: "Demo" });
+		writeFileSync(join(root, "AGENTS.md"), "<!-- vetta-guide-revision: 1 -->\n");
+		writeFileSync(join(root, "package.json"), JSON.stringify({ scripts: { "install:vetta": "vite build" } }));
+		const content = refreshAgentsGuide(root).content;
+		expect(content).toContain("agent567-guide-revision");
+		expect(content).toContain("npm run install:vetta");
+		expect(content).not.toContain("npm run install:567");
+	});
+
 	it("lists only the npm scripts the project actually has", () => {
 		const root = scratch();
 		initPluginProject({ targetDir: root, pluginId: "demo", displayName: "Demo" });
@@ -338,7 +371,7 @@ describe("refreshing the agent brief in an existing directory", () => {
 		expect(content).toContain("npm run build");
 		// 照着不存在的 script 跑只会得到一句 "Missing script"。
 		expect(content).not.toContain("npm run dev");
-		expect(content).not.toContain("npm run install:vetta");
+		expect(content).not.toContain("npm run install:567");
 		expect(content).toContain("vetta-plugin-cli add .");
 	});
 

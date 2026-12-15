@@ -25,6 +25,59 @@ const DEFAULT_LIMITS = {
 } as const;
 
 describe("runAgentTurn", () => {
+	it.each([0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1])("rejects a tool round limit of %s", (maxToolRounds) => {
+		expect(() => runAgentTurn({ ...request([]), limits: { ...DEFAULT_LIMITS, maxToolRounds } })).toThrow(
+			"maxToolRounds",
+		);
+	});
+
+	it.each(["stop", "toolUse"] as const)("checks %s after the last allowed batch", async (reason) => {
+		const executed: string[] = [];
+		const authorized: string[] = [];
+		const batch = assistant(
+			[toolCall("one", "typed", { value: "a" }), toolCall("two", "typed", { value: "b" })],
+			"toolUse",
+		);
+		const final = assistant([{ type: "text", text: "summary" }], reason);
+		if (reason === "toolUse") final.content.push(toolCall("blocked", "typed", { value: "c" }));
+		const run = runAgentTurn({
+			...request([successResponse(batch), successResponse(final)]),
+			limits: { ...DEFAULT_LIMITS, maxToolCalls: null, maxToolRounds: 1 },
+			toolPolicy: {
+				authorize: async ({ call }) => {
+					authorized.push(call.id);
+				},
+			},
+			resolveTools: async () => [typedTool((value) => void executed.push(value))],
+		});
+		const events = await collect(run.events);
+		const result = await run.result;
+		expect(result).toMatchObject({
+			status: reason === "stop" ? "completed" : "max_tool_rounds",
+			modelCalls: 2,
+			toolCalls: 2,
+			lastAssistantMessage: { content: [{ type: "text", text: "summary" }], usage: final.usage },
+		});
+		expect(result.messages.filter((message) => message.role === "toolResult")).toHaveLength(2);
+		expect(authorized).toEqual(["one", "two"]);
+		expect(executed).toEqual(["a", "b"]);
+		expect(events.filter((event) => event.type === "run_finish")).toHaveLength(1);
+	});
+
+	it("does not count provider retries as tool rounds", async () => {
+		const run = runAgentTurn({
+			...request([
+				failedResponse(new Error("transient")),
+				successResponse(assistant([toolCall("one", "typed", { value: "a" })], "toolUse")),
+				successResponse(assistant([{ type: "text", text: "done" }])),
+			]),
+			limits: { ...DEFAULT_LIMITS, maxToolRounds: 1 },
+			checkpoint: async ({ reason }) => (reason === "assistant_error" ? { retry: true } : undefined),
+			resolveTools: async () => [typedTool(() => undefined)],
+		});
+		await expect(run.result).resolves.toMatchObject({ status: "completed", toolCalls: 1, recoveryAttempts: 1 });
+	});
+
 	it("can complete beyond 100 model calls with only the model budget disabled", async () => {
 		let calls = 0;
 		const run = runAgentTurn({

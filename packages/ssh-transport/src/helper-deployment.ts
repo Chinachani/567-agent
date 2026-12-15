@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import {
 	HELPER_PROTOCOL_VERSION,
@@ -59,23 +59,9 @@ export async function connectSshHelper(
 			note(`no helper build for ${target.os}-${target.arch}; using ssh exec`);
 			return undefined;
 		}
-		const binary = await readFile(localPath);
-		const digest = createHash("sha256").update(binary).digest("hex");
-		const home = await connection.resolveHomeDirectory();
-		const directory = `${home.replace(/\/+$/, "")}/.cache/vetta/helper/${HELPER_PROTOCOL_VERSION}`;
-		const remotePath = `${directory}/vetta-ssh-helper`;
-
-		if ((await remoteDigest(connection, remotePath)) !== digest) {
-			await connection.makeDirectory(directory);
-			await connection.writeFile(remotePath, binary);
-			await connection.exec(`chmod 700 ${quoteShellArgument(remotePath)}`);
-			// 上传后再验一次：半截文件跑起来的报错与「这台机器不支持」无法区分。
-			if ((await remoteDigest(connection, remotePath)) !== digest) {
-				note("uploaded helper failed its checksum; using ssh exec");
-				return undefined;
-			}
+		const remotePath = await resolveRemoteHelper(connection, localPath, () => {
 			note(`installed helper ${HELPER_PROTOCOL_VERSION} (${target.os}-${target.arch})`);
-		}
+		});
 
 		const client = SshHelperClient.attach((feed) => {
 			const channel = connection.openChannel(`${quoteShellArgument(remotePath)} serve`, feed);
@@ -98,19 +84,51 @@ export async function connectSshHelper(
 	}
 }
 
+async function resolveRemoteHelper(
+	connection: SshConnection,
+	localPath: string,
+	onInstalled: () => void,
+): Promise<string> {
+	const binary = await readFile(localPath);
+	const digest = createHash("sha256").update(binary).digest("hex");
+	const home = (await connection.resolveHomeDirectory()).replace(/\/+$/, "");
+	const directory = `${home}/.567agent/cache/ssh-helper/${HELPER_PROTOCOL_VERSION}`;
+	const remotePath = `${directory}/567-agent-ssh-helper`;
+	const legacyPath = `${home}/.cache/vetta/helper/${HELPER_PROTOCOL_VERSION}/vetta-ssh-helper`;
+	for (const candidate of [remotePath, legacyPath]) {
+		if ((await remoteDigest(connection, candidate)) === digest) return candidate;
+	}
+
+	// 并发连接各自上传，只有通过校验的文件才会替换已有缓存。
+	await connection.makeDirectory(directory);
+	const staged = `${remotePath}.${randomBytes(8).toString("hex")}`;
+	try {
+		await connection.writeFile(staged, binary);
+		const chmod = await connection.exec(`chmod 700 ${quoteShellArgument(staged)}`);
+		if (chmod.exitCode !== 0) throw new Error("could not set helper permissions");
+		if ((await remoteDigest(connection, staged)) !== digest) throw new Error("uploaded helper failed its checksum");
+		await connection.rename(staged, remotePath);
+	} catch (error) {
+		await connection.exec(`rm -f -- ${quoteShellArgument(staged)}`).catch(() => {});
+		throw error;
+	}
+	onInstalled();
+	return remotePath;
+}
+
 async function remoteDigest(connection: SshConnection, remotePath: string): Promise<string | undefined> {
 	const quoted = quoteShellArgument(remotePath);
 	const chunks: Uint8Array[] = [];
 	// Linux 有 sha256sum，macOS 只有 shasum；都没有就当作「需要上传」。
-	const result = await connection.exec(
-		`sha256sum -- ${quoted} 2>/dev/null || shasum -a 256 -- ${quoted} 2>/dev/null`,
-		{
-			onStdout: (chunk) => chunks.push(chunk),
-		},
-	);
+	const script = `[ -f ${quoted} ] && [ -x ${quoted} ] && [ ! -L ${quoted} ] && (sha256sum 2>/dev/null || shasum -a 256 2>/dev/null) < ${quoted}`;
+	const result = await connection.exec(`/bin/sh -c ${quoteShellArgument(script)}`, {
+		onStdout: (chunk) => chunks.push(chunk),
+	});
 	if (result.exitCode !== 0) return undefined;
 	// 登录 shell 的 profile 可能往 stdout 打横幅，所以按形状找摘要，不假定它在第一行。
-	return /\b[0-9a-f]{64}\b/.exec(Buffer.concat(chunks).toString("utf8"))?.[0];
+	return /^([0-9a-f]{64})[ \t]+\*?-$/.exec(
+		Buffer.concat(chunks).toString("utf8").trimEnd().split("\n").at(-1) ?? "",
+	)?.[1];
 }
 
 function withTimeout<Value>(promise: Promise<Value>, timeoutMs: number): Promise<Value> {

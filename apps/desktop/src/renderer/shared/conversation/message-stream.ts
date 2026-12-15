@@ -180,6 +180,7 @@ function mergeTerminalMessage(
 		...next,
 		...(sources.length ? { sources } : {}),
 		phase,
+		outputTruncated: terminal.stopReason === "length",
 		usages: [...(next.usages ?? []), terminal.usage],
 		endedAt,
 		...(next.startedAt === undefined ? {} : { durationSeconds: Math.max(0, (endedAt - next.startedAt) / 1_000) }),

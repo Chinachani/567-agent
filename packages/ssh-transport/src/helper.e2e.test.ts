@@ -1,9 +1,20 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import {
+	copyFileSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	realpathSync,
+	renameSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { SshHelperClient } from "./helper-client.js";
 import { HELPER_PROTOCOL_VERSION } from "./helper-client.js";
 import { createLoopbackSshConnection } from "./testing.js";
@@ -22,12 +33,18 @@ interface TaskStatus {
 /** 真的把 helper 编出来、经回环 SSH 上传并运行：协议两端一起测，不是对着一份假的应答。 */
 describe.skipIf(!hasGo)("远端 helper（真实二进制，经回环 SSH）", () => {
 	beforeAll(() => {
-		helperBinary = join(mkdtempSync(join(tmpdir(), "vetta-helper-build-")), "vetta-ssh-helper");
-		execFileSync("go", ["build", "-o", helperBinary, "./cmd/vetta-ssh-helper"], {
+		helperBinary = join(mkdtempSync(join(tmpdir(), "567-helper-build-")), "567-agent-ssh-helper");
+		execFileSync("go", ["build", "-o", helperBinary, "./cmd/567-agent-ssh-helper"], {
 			cwd: helperSource,
 			env: { ...process.env, CGO_ENABLED: "0" },
 		});
 	}, 120_000);
+
+	const clients = new Set<SshHelperClient>();
+	afterEach(() => {
+		for (const client of clients) client.close();
+		clients.clear();
+	});
 
 	const connect = (diagnostics: string[] = []) =>
 		createLoopbackSshConnection("loopback", {
@@ -37,6 +54,7 @@ describe.skipIf(!hasGo)("远端 helper（真实二进制，经回环 SSH）", ()
 	async function requireHelper(connection: ReturnType<typeof connect>): Promise<SshHelperClient> {
 		const helper = await connection.helper();
 		if (!helper) throw new Error("helper did not come up");
+		clients.add(helper);
 		return helper;
 	}
 
@@ -44,6 +62,10 @@ describe.skipIf(!hasGo)("远端 helper（真实二进制，经回环 SSH）", ()
 		const diagnostics: string[] = [];
 		const connection = connect(diagnostics);
 		const helper = await requireHelper(connection);
+		const home = await connection.resolveHomeDirectory();
+		const installed = join(home, ".567agent/cache/ssh-helper", HELPER_PROTOCOL_VERSION, "567-agent-ssh-helper");
+		expect(statSync(installed).mode & 0o777).toBe(0o700);
+		expect(existsSync(join(home, ".cache/vetta"))).toBe(false);
 
 		// 断言常量而不是字面量：协议版本每次升级都改一遍测试，只会让人顺手改掉不看。
 		await expect(helper.call("hello")).resolves.toMatchObject({
@@ -58,8 +80,85 @@ describe.skipIf(!hasGo)("远端 helper（真实二进制，经回环 SSH）", ()
 		expect(diagnostics.filter((line) => line.includes("installed helper"))).toHaveLength(1);
 	});
 
+	it("旧缓存只有在摘要与本地构建一致时才能复用，损坏后重连安装到新目录", async () => {
+		const diagnostics: string[] = [];
+		const connection = connect(diagnostics);
+		const home = await connection.resolveHomeDirectory();
+		const legacyDir = join(home, ".cache/vetta/helper", HELPER_PROTOCOL_VERSION);
+		const legacyBinary = join(legacyDir, "vetta-ssh-helper");
+		mkdirSync(legacyDir, { recursive: true });
+		copyFileSync(helperBinary, legacyBinary);
+		const first = await requireHelper(connection);
+		expect(diagnostics.join("\n")).not.toContain("installed helper");
+		first.close();
+		// Replace the directory entry even when the previous process is still exiting.
+		const stale = join(legacyDir, "stale");
+		writeFileSync(stale, "broken");
+		renameSync(stale, legacyBinary);
+		await requireHelper(connection);
+		expect(diagnostics.join("\n")).toContain("installed helper");
+		expect(statSync(legacyBinary).size).toBe("broken".length);
+	});
+
+	it("新旧任务共存时按原目录续读、查询和删除，旧任务退出后仍能读到退出码", async () => {
+		const connection = connect();
+		const home = await connection.resolveHomeDirectory();
+		const id = "deadbeef12";
+		const oldTask = join(home, ".cache/vetta/helper/state/tasks", id);
+		mkdirSync(oldTask, { recursive: true });
+		writeFileSync(join(oldTask, "meta.json"), JSON.stringify({ id, pid: 0, startedMs: 1 }));
+		writeFileSync(join(oldTask, "output.log"), "previous output");
+		const helper = await requireHelper(connection);
+		const current = await helper.call<TaskStatus>("proc.spawn", { command: "exit 0", cwd: home });
+		const currentMeta = join(home, ".567agent/ssh/helper/state/tasks", current.id, "meta.json");
+		expect(existsSync(currentMeta)).toBe(true);
+		const { tasks } = await helper.call<{ tasks: TaskStatus[] }>("proc.list");
+		expect(tasks.map((task) => task.id)).toEqual([id, current.id]);
+		writeFileSync(join(oldTask, "exit"), "7");
+		await expect(helper.call("proc.status", { id })).resolves.toMatchObject({ state: "exited", exitCode: 7 });
+		await expect(helper.call("proc.read", { id, offset: 9 })).resolves.toMatchObject({ data: "output" });
+		await helper.call("proc.remove", { id });
+		expect(existsSync(oldTask)).toBe(false);
+		expect(existsSync(currentMeta)).toBe(true);
+	});
+
+	it("新旧记录同名时只列出一次，优先从新目录读取任务和输出", async () => {
+		const connection = connect();
+		const home = await connection.resolveHomeDirectory();
+		const id = "abcdef12";
+		for (const [root, output] of [
+			[".cache/vetta/helper", "old"],
+			[".567agent/ssh/helper", "current"],
+		]) {
+			const dir = join(home, root, "state/tasks", id);
+			mkdirSync(dir, { recursive: true });
+			writeFileSync(join(dir, "meta.json"), JSON.stringify({ id, command: output, pid: 0 }));
+			writeFileSync(join(dir, "output.log"), output);
+		}
+		const helper = await requireHelper(connection);
+		await expect(helper.call("proc.list")).resolves.toMatchObject({ tasks: [{ id, command: "current" }] });
+		await expect(helper.call("proc.read", { id })).resolves.toMatchObject({ data: "current" });
+	});
+
+	it("传输中二进制被截断时保留现有缓存、清理临时文件并降级", async () => {
+		const diagnostics: string[] = [];
+		const connection = connect(diagnostics);
+		const home = await connection.resolveHomeDirectory();
+		const directory = join(home, ".567agent/cache/ssh-helper", HELPER_PROTOCOL_VERSION);
+		mkdirSync(directory, { recursive: true });
+		const existing = join(directory, "567-agent-ssh-helper");
+		writeFileSync(existing, "previous", { mode: 0o700 });
+		const upload = connection.writeFile.bind(connection);
+		vi.spyOn(connection, "writeFile").mockImplementationOnce((path, data) => upload(path, data.slice(0, 16)));
+		await expect(connection.helper()).resolves.toBeUndefined();
+		expect(diagnostics.join("\n")).toContain("failed its checksum");
+		expect(readdirSync(directory)).toEqual(["567-agent-ssh-helper"]);
+		expect(statSync(existing).size).toBe("previous".length);
+		await expect(connection.stat(home)).resolves.toMatchObject({ kind: "directory" });
+	});
+
 	it("带修订号的写入一次往返完成编辑，且不覆盖别人刚做的修改", async () => {
-		const dir = realpathSync(mkdtempSync(join(tmpdir(), "vetta-helper-fs-")));
+		const dir = realpathSync(mkdtempSync(join(tmpdir(), "567-helper-fs-")));
 		const file = join(dir, "run.sh");
 		writeFileSync(file, "echo old\n", { mode: 0o755 });
 		const helper = await requireHelper(connect());
@@ -87,7 +186,7 @@ describe.skipIf(!hasGo)("远端 helper（真实二进制，经回环 SSH）", ()
 	});
 
 	it("订阅的目录有变化时推送通知", async () => {
-		const dir = realpathSync(mkdtempSync(join(tmpdir(), "vetta-helper-watch-")));
+		const dir = realpathSync(mkdtempSync(join(tmpdir(), "567-helper-watch-")));
 		const helper = await requireHelper(connect());
 		const changed = vi.fn();
 		helper.on("watch.changed", changed);
@@ -99,7 +198,7 @@ describe.skipIf(!hasGo)("远端 helper（真实二进制，经回环 SSH）", ()
 	});
 
 	it("后台任务在连接断开后继续跑，重连后能接管并读回完整输出", async () => {
-		const cwd = realpathSync(mkdtempSync(join(tmpdir(), "vetta-helper-task-")));
+		const cwd = realpathSync(mkdtempSync(join(tmpdir(), "567-helper-task-")));
 		const connection = connect();
 		const first = await requireHelper(connection);
 		const started = await first.call<TaskStatus>("proc.spawn", {
@@ -139,7 +238,7 @@ describe.skipIf(!hasGo)("远端 helper（真实二进制，经回环 SSH）", ()
 		await expect(withoutBuild.helper()).resolves.toBeUndefined();
 		expect(noBuild.join("\n")).toContain("using ssh exec");
 
-		const garbage = join(mkdtempSync(join(tmpdir(), "vetta-helper-bad-")), "vetta-ssh-helper");
+		const garbage = join(mkdtempSync(join(tmpdir(), "567-helper-bad-")), "567-agent-ssh-helper");
 		writeFileSync(garbage, "#!/bin/sh\necho not json\n");
 		const broken = createLoopbackSshConnection("loopback", {
 			helper: { resolveBinary: () => garbage, handshakeTimeoutMs: 1500 },

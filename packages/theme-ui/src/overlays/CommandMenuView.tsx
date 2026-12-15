@@ -54,7 +54,7 @@ export function CommandMenuView({
 	useEffect(() => {
 		if (!open || !selectedId) return;
 		rowRefs.current.get(selectedId)?.scrollIntoView?.({ block: "nearest" });
-	}, [open, selectedId]);
+	}, [open, selectedId, groups]);
 
 	const hasResults = groups.some((group) => group.items.length > 0);
 	const anyLoading = groups.some((group) => group.loading);
@@ -72,7 +72,9 @@ export function CommandMenuView({
 					// 遮罩刻意不用 backdrop-filter——全屏模糊是低端机上最贵的一笔。
 					className="pointer-events-auto fixed inset-0 z-[100] flex items-start justify-center bg-background/70 pt-[12vh]"
 					onMouseDown={(event) => {
-						if (event.target === overlayRef.current) onClose();
+						if (event.target !== overlayRef.current) return;
+						event.preventDefault();
+						onClose();
 					}}
 				>
 					<motion.div
@@ -117,7 +119,12 @@ export function CommandMenuView({
 								id="command-menu-list"
 								role="listbox"
 								aria-label={labels.title}
-								className="min-h-0 max-h-[min(420px,56vh)] overflow-y-auto overscroll-contain px-1.5 py-1.5"
+								// 选项通过 aria-activedescendant 跟随。点击重试后仍能直接修改搜索词。
+								onMouseDown={(event) => {
+									if (event.button !== 0 || !(event.target instanceof Element)) return;
+									if (event.target.closest('[role="option"]')) event.preventDefault();
+								}}
+								className="@container/command-list min-h-0 max-h-[min(420px,56vh)] overflow-y-auto overscroll-contain px-1.5 py-1.5"
 							>
 								{groups.map((group) => {
 									if (group.items.length === 0 && !group.loading) return null;

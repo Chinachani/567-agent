@@ -1,13 +1,15 @@
 import { contextBridge, ipcRenderer } from "electron";
 
 const remoteDesktopApi = {
+	openScreen: () => ipcRenderer.invoke("agent567:screen:open"),
+	nextFrame: (id: string) => ipcRenderer.invoke("agent567:screen:frame", id),
+	closeScreen: (id: string) => ipcRenderer.send("agent567:screen:close", id),
 	requestCapture(routeIndex: number): void {
-		ipcRenderer.send("vetta:remote-desktop:request-capture", routeIndex);
+		ipcRenderer.send("agent567:remote-desktop:request-capture", routeIndex);
 	},
 	onInput(message: unknown): void {
-		ipcRenderer.send("vetta:remote-desktop:input", message);
+		ipcRenderer.send("agent567:remote-desktop:input", message);
 	},
 };
 
-contextBridge.exposeInMainWorld("vettaRemoteDesktop", remoteDesktopApi);
 contextBridge.exposeInMainWorld("agent567RemoteDesktop", remoteDesktopApi);

@@ -3,18 +3,17 @@ import { stat } from "node:fs/promises";
 import { extname } from "node:path";
 import { Readable } from "node:stream";
 import { isSshProjectUri } from "@567agent/ssh-transport";
-import { type CustomScheme, protocol } from "electron";
-import { FILE_PROTOCOL_SCHEME } from "../shared/file-protocol.js";
+import { localPathFromFileUrl } from "../shared/file-protocol.js";
 import { openRemoteMediaSource } from "./filesystem/remote-filesystem.js";
 import { assertPathReadableForPreview } from "./ipc/fs.js";
 
 /**
  * 静态文件协议（ADR-0027）：把校验过的本地文件路径映射为可直接作 iframe/img/script
- * src 的 URL。与媒体流协议（vetta-media://，query 参数承载路径）刻意不同：本协议
+ * src 的 URL。与媒体流协议（agent567-media://，query 参数承载路径）刻意不同：本协议
  * **pathname 直接承载绝对路径**——HTML 内相对引用的 css/js/图片按所在目录天然解析
  * 正确，无需改写 HTML。凡需「整页带资源地预览项目内 HTML」走本协议。
  *
- * URL 形态：vetta-file://local/<绝对路径>
+ * URL 形态：agent567-file://local/<绝对路径>
  */
 
 const FILE_MIME: Record<string, string> = {
@@ -48,21 +47,12 @@ const FILE_MIME: Record<string, string> = {
 	ogg: "audio/ogg",
 };
 
-/** 特权声明须在 app ready 之前随其他自定义 scheme 由 main.ts 合并注册。 */
-export const FILE_PROTOCOL_PRIVILEGE: CustomScheme = {
-	scheme: FILE_PROTOCOL_SCHEME,
-	privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true },
-};
-
 /** 协议处理的主体，与 Electron 的注册解耦以便测试。 */
 export async function handleFileRequest(request: Request): Promise<Response> {
 	{
-		let filePath: string;
+		let filePath = localPathFromFileUrl(request.url);
+		if (!filePath) return new Response("Forbidden", { status: 403 });
 		try {
-			const url = new URL(request.url);
-			filePath = decodeURIComponent(url.pathname);
-			// Windows 形态 "/C:/..." → "C:/..."
-			if (/^\/[A-Za-z]:\//.test(filePath)) filePath = filePath.slice(1);
 			// 远程项目形态 "/ssh://host/..." → "ssh://host/..."：路径被放进 URL 的 pathname，
 			// 总会多一个前导斜杠，留着它就不再是一个可识别的远程路径了。
 			if (filePath.startsWith("/ssh://")) filePath = filePath.slice(1);
@@ -73,7 +63,7 @@ export async function handleFileRequest(request: Request): Promise<Response> {
 		}
 
 		const ext = extname(filePath).slice(1).toLowerCase();
-		// 远程项目里的文件由 SSH 取回。`vetta-media://` 早就支持远端，这里若不支持，同一个
+		// 远程项目里的文件由 SSH 取回。`agent567-media://` 早就支持远端，这里若不支持，同一个
 		// 插件用前者能播、用后者只得到一张破图，而且没有任何提示。
 		if (isSshProjectUri(filePath)) {
 			const remote = await openRemoteMediaSource(filePath).catch(() => null);
@@ -107,8 +97,4 @@ export async function handleFileRequest(request: Request): Promise<Response> {
 			},
 		});
 	}
-}
-
-export function registerFileProtocolHandler(): void {
-	protocol.handle(FILE_PROTOCOL_SCHEME, handleFileRequest);
 }

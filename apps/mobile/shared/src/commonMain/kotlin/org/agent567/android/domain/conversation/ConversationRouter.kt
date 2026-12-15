@@ -3,11 +3,12 @@ package org.agent567.android.domain.conversation
 import kotlinx.coroutines.flow.Flow
 import org.agent567.android.core.model.ChatMessage
 import org.agent567.android.core.model.ChatStreamEvent
+import org.agent567.android.core.chat.ChatToolExecutor
 import org.agent567.android.domain.session.ChatSession
 import org.agent567.android.domain.session.ConversationOrigin
 
 class ConversationRouter(
-    private val cloudStream: (modelId: String, messages: List<ChatMessage>, groupName: String?, imageGenModel: String?) -> Flow<ChatStreamEvent>,
+    private val cloudStream: (modelId: String, messages: List<ChatMessage>, groupName: String?, imageGenModel: String?, toolExecutor: ChatToolExecutor?) -> Flow<ChatStreamEvent>,
     private val remoteGateway: RemoteConversationGateway,
 ) {
     fun stream(
@@ -20,12 +21,13 @@ class ConversationRouter(
         remoteTurnId: String? = null,
         desktopPromptText: String? = null,
         desktopFiles: List<RemotePromptFileAttachment> = emptyList(),
+        toolExecutor: ChatToolExecutor? = null,
     ): Flow<ChatStreamEvent> =
         when (session.origin) {
             ConversationOrigin.Cloud -> {
                 val modelId = selectedModelId ?: session.modelId
                     ?: throw RemoteConversationException("当前没有可用的直接对话模型")
-                cloudStream(modelId, messages, groupName, imageGenModel)
+                cloudStream(modelId, messages, groupName, imageGenModel, toolExecutor)
             }
             ConversationOrigin.Desktop -> {
                 val deviceId = session.remoteDeviceId

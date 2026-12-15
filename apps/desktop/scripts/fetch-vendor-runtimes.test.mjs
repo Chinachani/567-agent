@@ -11,7 +11,7 @@ describe("release vendor download preparation", () => {
 	let archive;
 	let options;
 	beforeEach(() => {
-		root = mkdtempSync(join(tmpdir(), "vetta-vendor-test-"));
+		root = mkdtempSync(join(tmpdir(), "567-agent-vendor-test-"));
 		mkdirSync(join(root, "payload"));
 		writeFileSync(join(root, "payload/runtime"), "runtime fixture");
 		execFileSync("tar", ["-czf", "fixture.tar.gz", "-C", join(root, "payload"), "."], { cwd: root });
@@ -46,6 +46,19 @@ describe("release vendor download preparation", () => {
 		await prepareVendorRuntimes({ ...options, manifest, fetchImpl });
 		expect(requests).toHaveLength(3);
 		expect(requests[2]).toContain("runtime-v2.tar.gz");
+	});
+
+	it("uses readable legacy archives only as a fallback and writes downloads to the new cache", async () => {
+		const legacyCacheDir = join(root, "legacy");
+		const fetchImpl = async () => new Response(archive);
+		const legacy = await prepareVendorRuntimes({ ...options, cacheDir: legacyCacheDir, fetchImpl });
+		writeFileSync(legacy[1].archivePath, "truncated");
+		const selected = await prepareVendorRuntimes({ ...options, legacyCacheDir, fetchImpl });
+		expect(selected[0].archivePath).toBe(legacy[0].archivePath);
+		expect(selected[1].archivePath).toBe(join(options.cacheDir, "linux-x64/python/runtime.tar.gz"));
+		expect(readFileSync(legacy[1].archivePath, "utf8")).toBe("truncated");
+		const current = await prepareVendorRuntimes({ ...options, fetchImpl });
+		expect(await prepareVendorRuntimes({ ...options, legacyCacheDir, fetchImpl })).toEqual(current);
 	});
 
 	it("repairs a corrupt cache and uses the fallback when the primary returns an invalid archive", async () => {

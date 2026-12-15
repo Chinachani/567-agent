@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { BridgeHub } from "../../../../packages/plugins/presets/vetta-ui-design/src/canvas/bridge-client";
-import { FrameView } from "../../../../packages/plugins/presets/vetta-ui-design/src/canvas/FrameView";
-import { useFrameRasters } from "../../../../packages/plugins/presets/vetta-ui-design/src/canvas/frame-raster";
-import { useViewport } from "../../../../packages/plugins/presets/vetta-ui-design/src/canvas/use-viewport";
-import { setPluginCtx } from "../../../../packages/plugins/presets/vetta-ui-design/src/plugin-context";
+import { BridgeHub } from "../../../../packages/plugins/presets/agent567-ui-design/src/canvas/bridge-client";
+import { FrameView } from "../../../../packages/plugins/presets/agent567-ui-design/src/canvas/FrameView";
+import { useFrameRasters } from "../../../../packages/plugins/presets/agent567-ui-design/src/canvas/frame-raster";
+import { useViewport } from "../../../../packages/plugins/presets/agent567-ui-design/src/canvas/use-viewport";
+import { setPluginCtx } from "../../../../packages/plugins/presets/agent567-ui-design/src/plugin-context";
 import "./canvas-fixture.css";
 
 const port = Number(new URLSearchParams(location.search).get("port"));

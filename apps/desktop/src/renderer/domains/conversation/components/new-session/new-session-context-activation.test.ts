@@ -6,9 +6,9 @@ import { resolveNewSessionContexts } from "./new-session-context-activation";
 
 function contribution(overrides: Partial<RegisteredNewSessionContext> = {}): RegisteredNewSessionContext {
 	return {
-		pluginId: "vetta-ui-design",
+		pluginId: "agent567-ui-design",
 		pluginName: "Vetta 设计",
-		contextId: "vetta-ui-design:design-resources",
+		contextId: "agent567-ui-design:design-resources",
 		label: "设计资源",
 		activateWhen: { agents: ["designer"] },
 		width: "input",
@@ -53,7 +53,7 @@ function team(memberProfileIds: readonly string[]): TeamDefinition {
 	};
 }
 
-const DESIGNER_BLUEPRINT = pluginBlueprintId("vetta-ui-design", "designer");
+const DESIGNER_BLUEPRINT = pluginBlueprintId("agent567-ui-design", "designer");
 
 describe("new session context activation", () => {
 	it("activates when the selected agent is one the plugin contributed", () => {
@@ -115,13 +115,13 @@ describe("new session context activation", () => {
 
 	it("activates on a mentioned skill and reports which ones matched", () => {
 		const active = resolveNewSessionContexts({
-			contributions: [contribution({ activateWhen: { skills: ["vetta-ui-design"] } })],
-			mentionedSkills: ["vetta-ui-design", "something-else"],
+			contributions: [contribution({ activateWhen: { skills: ["agent567-ui-design"] } })],
+			mentionedSkills: ["agent567-ui-design", "something-else"],
 		});
 
 		expect(active).toHaveLength(1);
 		expect(active[0]?.strength).toBe("mention");
-		expect(active[0]?.mentionedSkills).toEqual(["vetta-ui-design"]);
+		expect(active[0]?.mentionedSkills).toEqual(["agent567-ui-design"]);
 	});
 
 	it("orders the selected target's plugin ahead of a merely mentioned one", () => {
@@ -139,20 +139,23 @@ describe("new session context activation", () => {
 		});
 
 		expect(active.map((entry) => entry.contribution.contextId)).toEqual([
-			"vetta-ui-design:design-resources",
+			"agent567-ui-design:design-resources",
 			"another-plugin:notes",
 		]);
 	});
 
 	it("keeps one plugin's several tabs adjacent and in registration order", () => {
-		const first = contribution({ contextId: "vetta-ui-design:a", order: 0 });
-		const second = contribution({ contextId: "vetta-ui-design:b", order: 1 });
+		const first = contribution({ contextId: "agent567-ui-design:a", order: 0 });
+		const second = contribution({ contextId: "agent567-ui-design:b", order: 1 });
 
 		const active = resolveNewSessionContexts({
 			contributions: [second, first],
 			targetAgent: agent(DESIGNER_BLUEPRINT),
 		});
 
-		expect(active.map((entry) => entry.contribution.contextId)).toEqual(["vetta-ui-design:a", "vetta-ui-design:b"]);
+		expect(active.map((entry) => entry.contribution.contextId)).toEqual([
+			"agent567-ui-design:a",
+			"agent567-ui-design:b",
+		]);
 	});
 });

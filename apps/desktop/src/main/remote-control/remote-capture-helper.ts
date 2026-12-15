@@ -71,6 +71,15 @@ export function runRemoteCaptureHelper(): void {
 				{
 					...init,
 					inputEnabled: false,
+					waylandScreenTokens: {
+						async read() {
+							const saved = await channel.request("read-screen-token", null);
+							return typeof saved === "string" ? saved : null;
+						},
+						async replace(value) {
+							await channel.request("replace-screen-token", value);
+						},
+					},
 					onAutoShareScreenChange: async (enabled) => {
 						await channel.request("remember-screen", enabled);
 					},

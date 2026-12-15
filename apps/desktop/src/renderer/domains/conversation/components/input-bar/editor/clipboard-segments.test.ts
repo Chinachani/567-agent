@@ -38,6 +38,22 @@ describe("input segment clipboard format", () => {
 		).toEqual(segments);
 	});
 
+	it("writes 567 metadata and accepts both previous clipboard representations", () => {
+		const html = createInputSegmentsClipboardHtml(segments);
+		expect(html).toContain("data-agent567-input-segments");
+		expect(INPUT_SEGMENTS_CLIPBOARD_MIME).toBe("application/x-agent567-input-segments");
+		expect(
+			readInputSegmentsFromClipboard(
+				clipboardData({ "text/html": html.replaceAll("data-agent567-", "data-vetta-") }),
+			),
+		).toEqual(segments);
+		expect(
+			readInputSegmentsFromClipboard(
+				clipboardData({ "application/x-vetta-input-segments": serializeInputSegmentsForClipboard(segments) }),
+			),
+		).toEqual(segments);
+	});
+
 	it("rejects malformed, unsupported, or partially invalid payloads", () => {
 		expect(readInputSegmentsFromClipboard(clipboardData({ [INPUT_SEGMENTS_CLIPBOARD_MIME]: "{}" }))).toBeNull();
 		expect(

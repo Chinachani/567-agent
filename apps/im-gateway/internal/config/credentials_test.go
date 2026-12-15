@@ -27,7 +27,32 @@ func setTestHome(t *testing.T) string {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	t.Setenv("AGENT567_HOME", "")
+	t.Setenv("AGENT567_CONFIG_DIR", "")
 	return home
+}
+
+func TestConfigHomeKeepsExistingProfilesSeparate(t *testing.T) {
+	home := setTestHome(t)
+	for _, name := range []string{defaultConfigDirName, legacyConfigDirName} {
+		dir := filepath.Join(home, name)
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "state.json"), []byte(name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := configHome()
+	if err != nil || got != filepath.Join(home, defaultConfigDirName) {
+		t.Fatalf("configHome() = %q, %v", got, err)
+	}
+	for _, name := range []string{defaultConfigDirName, legacyConfigDirName} {
+		data, err := os.ReadFile(filepath.Join(home, name, "state.json"))
+		if err != nil || string(data) != name {
+			t.Fatalf("profile %s was changed: %v", name, err)
+		}
+	}
 }
 
 func TestLoadCredentials_AllSourcesEmpty(t *testing.T) {

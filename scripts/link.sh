@@ -41,12 +41,12 @@ if [[ -z "$BUN_GLOBAL_BIN" ]]; then
 fi
 
 mkdir -p "$BUN_GLOBAL_BIN"
-ln -sf "$CLI_APP_DIR/dist/cli.js" "$BUN_GLOBAL_BIN/vetta"
-ln -sf "$CLI_APP_DIR/dist/agent-cli.js" "$BUN_GLOBAL_BIN/vetta-agent"
-ln -sf "$CLI_APP_DIR/dist/agent-rpc-cli.js" "$BUN_GLOBAL_BIN/vetta-agent-rpc"
+ln -sf "$CLI_APP_DIR/dist/cli.js" "$BUN_GLOBAL_BIN/567-agent"
+ln -sf "$CLI_APP_DIR/dist/agent-cli.js" "$BUN_GLOBAL_BIN/567-agent-agent"
+ln -sf "$CLI_APP_DIR/dist/agent-rpc-cli.js" "$BUN_GLOBAL_BIN/567-agent-rpc"
 
 echo "Bun global bin: $BUN_GLOBAL_BIN"
 
 echo ""
-echo "Done. You can now run 'vetta', 'vetta-agent', or 'vetta-agent-rpc' from any directory."
-echo "Check: vetta --help"
+echo "Done. You can now run '567-agent', '567-agent-agent', or '567-agent-rpc' from any directory."
+echo "Check: 567-agent --help"

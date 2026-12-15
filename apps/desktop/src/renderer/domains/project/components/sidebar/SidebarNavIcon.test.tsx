@@ -13,7 +13,7 @@ function item(overrides: Partial<SidebarNavItem>): SidebarNavItem {
 	return {
 		key: "workspace:demo-plugin/board",
 		label: "演示视图",
-		icon: "vetta-plugin-nav-icon-1",
+		icon: "agent567-plugin-nav-icon-1",
 		active: false,
 		type: "custom",
 		...overrides,
@@ -51,12 +51,12 @@ describe("sidebar navigation icon", () => {
 		expect(image.tagName).toBe("IMG");
 		expect(image.getAttribute("src")).toBe("vetta-plugin://demo-plugin/assets/logo.png?v=1");
 		// A tinted mask class would repaint it with currentColor and destroy the colors.
-		expect(image.className).not.toContain("vetta-plugin-nav-icon-1");
+		expect(image.className).not.toContain("agent567-plugin-nav-icon-1");
 	});
 
 	it("keeps the sizing classes on both shapes so the row does not shift", () => {
 		const { unmount } = renderNav([item({})]);
-		const span = navButton("演示视图").querySelector("span.vetta-plugin-nav-icon-1");
+		const span = navButton("演示视图").querySelector("span.agent567-plugin-nav-icon-1");
 		expect(span?.className).toContain("h-4");
 		expect(span?.className).toContain("w-4");
 		unmount();

@@ -8,7 +8,7 @@ import {
 import { getDesktopModelSettingsService } from "../models/model-settings-host.js";
 import { probeModelProvider } from "../models/probe.js";
 
-const DOMAIN_MODEL_PROVIDER_OWNER = "vetta.domain.model";
+const DOMAIN_MODEL_PROVIDER_OWNER = "agent567.domain.model";
 
 function assertNotAborted(signal: AbortSignal): void {
 	if (signal.aborted) {

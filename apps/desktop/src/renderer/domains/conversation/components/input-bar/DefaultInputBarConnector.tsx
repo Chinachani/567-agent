@@ -1,5 +1,5 @@
 import { useBottomPanelPills } from "@domains/bottom-panel/hooks/useBottomPanelPills";
-import { pathBasename, toVettaFileUrl } from "@shared/lib/utils";
+import { pathBasename, toAgent567FileUrl } from "@shared/lib/utils";
 import type { InputBarContextMenuViewProps } from "@vetta-org/theme-ui/chat";
 import { Fragment, memo, useMemo } from "react";
 import { useTranslation } from "react-i18next";
@@ -62,7 +62,7 @@ export const DefaultInputBarConnector = memo(function DefaultInputBarConnector(
 			draft.imagePaths.map((path, index) => ({
 				path,
 				name: pathBasename(path),
-				url: toVettaFileUrl(path),
+				url: toAgent567FileUrl(path),
 				label: t("inputBar.capsule.imageBadge", { index: index + 1 }),
 			})),
 		[draft.imagePaths, t],

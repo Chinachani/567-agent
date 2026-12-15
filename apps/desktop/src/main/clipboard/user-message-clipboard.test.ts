@@ -36,8 +36,8 @@ describe("user message clipboard", () => {
 			"data:image/png;base64,second",
 		]);
 
-		expect(html).toContain('data-vetta-user-message="1"');
-		expect(html.match(/data-vetta-clipboard-image/g)).toHaveLength(2);
+		expect(html).toContain('data-agent567-user-message="1"');
+		expect(html.match(/data-agent567-clipboard-image/g)).toHaveLength(2);
 		expect(html).toContain("&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt;");
 		expect(html).not.toContain("<script>");
 	});
@@ -117,7 +117,7 @@ describe("user message clipboard", () => {
 		});
 	});
 
-	it("reads only marked Vetta rich messages", () => {
+	it("reads only marked legacy rich messages", () => {
 		expect(readUserMessageClipboard({ readHTML: () => "<p>ordinary</p>", readText: () => "ordinary" })).toBeNull();
 		expect(
 			readUserMessageClipboard({

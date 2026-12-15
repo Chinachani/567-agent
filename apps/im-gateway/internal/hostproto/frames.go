@@ -203,9 +203,9 @@ type InitFrame struct {
 	// CodingAgent overrides how the sidecar invokes the coding-agent
 	// subprocess for IM sessions. When omitted, the sidecar falls back to
 	// looking up `vetta` on PATH — fine for dev (where `bun link` puts it
-	// there) but broken in production where the Vetta.app bundle does not
+	// there) but broken in production where the 567 Agent.app bundle does not
 	// install a global CLI. Desktop-app's host runtime populates this with
-	// the Vetta.app executable path + the `--agent-rpc` discriminator so
+	// the 567 Agent.app executable path + the `--agent-rpc` discriminator so
 	// the spawned Electron process short-circuits into coding-agent's main.
 	CodingAgent *CodingAgentSpec `json:"codingAgent,omitempty"`
 }
@@ -216,7 +216,7 @@ type InitFrame struct {
 //	[Bin, PrefixArgs..., "--mode", "rpc", "--cwd", <cwd>, ...]
 //
 // PrefixArgs is where the parent stuffs e.g. `--agent-rpc` (to switch
-// Vetta.app into CLI mode) or, in dev, the Electron main-entry path.
+// 567 Agent.app into CLI mode) or, in dev, the Electron main-entry path.
 type CodingAgentSpec struct {
 	Bin        string   `json:"bin"`
 	PrefixArgs []string `json:"prefixArgs,omitempty"`
@@ -435,7 +435,7 @@ type SignalBindStartFrame struct {
 // SignalLogoutFrame requests the sidecar stop the signal transport and
 // forget the linked account. signal-cli's own device registration is left
 // on disk — unlinking a device is done from the phone — so this only drops
-// Vetta's use of it and returns to awaiting_bind.
+// 567 Agent's use of it and returns to awaiting_bind.
 type SignalLogoutFrame struct {
 	Type string `json:"type"` // always TypeSignalLogout
 }

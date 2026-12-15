@@ -3,6 +3,7 @@ import { join, resolve } from "node:path";
 import { getAgent567HomePath } from "@567agent/action-rpc";
 import { app } from "electron";
 import type { DesktopThemePackage, DesktopThemePackageSource } from "../../preload/api-types/themes.js";
+import { THEME_PROTOCOL_SCHEME } from "../../shared/resource-protocols.js";
 
 interface ThemeManifest {
 	id: string;
@@ -49,7 +50,7 @@ function parseManifest(path: string): ThemeManifest {
 }
 
 function toThemeUrl(source: DesktopThemePackageSource, themeId: string, relativePath: string, version: string): string {
-	return `vetta-theme://${source}--${themeId}/${relativePath.replaceAll("\\", "/")}?v=${encodeURIComponent(version)}`;
+	return `${THEME_PROTOCOL_SCHEME}://${source}--${themeId}/${relativePath.replaceAll("\\", "/")}?v=${encodeURIComponent(version)}`;
 }
 
 function toDevelopmentThemeUrl(origin: string, relativePath: string): string {

@@ -2,6 +2,7 @@ import type {
 	CodingAgentSandboxAuthorizationDecision,
 	CodingAgentSandboxAuthorizationFunctionRequest,
 } from "@567agent/coding-agent/function-extensions";
+import { PendingConversationRequests } from "./pending-conversation-requests.js";
 
 export type SandboxAuthorizationHandler = (
 	request: CodingAgentSandboxAuthorizationFunctionRequest,
@@ -10,27 +11,37 @@ export type SandboxAuthorizationHandler = (
 
 /** Desktop renderer 生命周期与 Coding Agent sandbox authorization function 之间的可重绑路由。 */
 export class DesktopSandboxAuthorizationBroker {
-	private readonly pending = new Map<string, CodingAgentSandboxAuthorizationFunctionRequest>();
+	private readonly pending = new PendingConversationRequests<
+		CodingAgentSandboxAuthorizationFunctionRequest,
+		CodingAgentSandboxAuthorizationDecision
+	>("deny");
+	private interactiveHandler: SandboxAuthorizationHandler | undefined;
 
 	hasPending(sessionId: string): boolean {
-		return [...this.pending.values()].some((request) => request.sessionId === sessionId);
+		return this.pending.list().some((request) => request.sessionId === sessionId);
 	}
 
-	private interactiveHandler: SandboxAuthorizationHandler | undefined;
+	listPending(): CodingAgentSandboxAuthorizationFunctionRequest[] {
+		return this.pending.list();
+	}
+
+	onChanged(
+		listener: (request: CodingAgentSandboxAuthorizationFunctionRequest, pending: boolean) => void,
+	): () => void {
+		return this.pending.onChanged(listener);
+	}
+
+	respondOnce(request: CodingAgentSandboxAuthorizationFunctionRequest, decision: "deny" | "allow_once"): boolean {
+		return this.pending.respond(request, decision);
+	}
 
 	isAvailable(): boolean {
 		return this.interactiveHandler !== undefined;
 	}
 
 	readonly handle: SandboxAuthorizationHandler = async (request, signal) => {
-		if (signal?.aborted) return Promise.resolve("deny");
 		if (!this.interactiveHandler) return "deny";
-		this.pending.set(request.requestId, request);
-		try {
-			return await this.interactiveHandler(request, signal);
-		} finally {
-			if (this.pending.get(request.requestId) === request) this.pending.delete(request.requestId);
-		}
+		return this.pending.handle(request, [this.interactiveHandler], signal);
 	};
 
 	setInteractiveHandler(handler: SandboxAuthorizationHandler): () => void {

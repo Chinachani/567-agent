@@ -116,8 +116,8 @@ func runInit(_ []string) int {
 	fmt.Println("Next steps:")
 	fmt.Println("  1. Edit the config to choose a transport (mock / feishu)")
 	fmt.Println("  2. For feishu: fill in credentials.yaml or run")
-	fmt.Println("       keyring set vetta-im-gateway feishu_app_id")
-	fmt.Println("       keyring set vetta-im-gateway feishu_app_secret")
+	fmt.Println("       keyring set 567-agent-im-gateway feishu_app_id")
+	fmt.Println("       keyring set 567-agent-im-gateway feishu_app_secret")
 	fmt.Println("  3. Run: im-gateway start")
 	return 0
 }

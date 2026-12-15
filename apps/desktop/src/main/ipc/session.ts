@@ -248,6 +248,7 @@ const CHANNELS = {
 	MCP_APP_READ_RESOURCE: "vetta:session:mcp-app-read-resource",
 	MCP_APP_RELEASE: "vetta:session:mcp-app-release",
 	SANDBOX_GRANT_REQUEST: "vetta:session:sandbox-grant-request",
+	SANDBOX_GRANT_RESOLVED: "vetta:session:sandbox-grant-resolved",
 	SANDBOX_GRANT_RESPONSE: "vetta:session:sandbox-grant-response",
 	SANDBOX_GRANTS_LIST: "vetta:session:sandbox-grants-list",
 	SANDBOX_GRANTS_REVOKE: "vetta:session:sandbox-grants-revoke",
@@ -663,7 +664,18 @@ export function registerSessionIpc(webContents: WebContents): () => void {
 				if (signal) signal.removeEventListener("abort", onAbort);
 				resolve(decision);
 			};
-			const onAbort = (): void => finish("deny");
+			const onAbort = (): void => {
+				finish("deny");
+				if (webContents.isDestroyed()) return;
+				try {
+					webContents.send(CHANNELS.SANDBOX_GRANT_RESOLVED, {
+						requestId: request.requestId,
+						sessionId: request.sessionId,
+					});
+				} catch {
+					// The request is already closed even if the renderer exited during delivery.
+				}
+			};
 			if (signal?.aborted) {
 				resolve("deny");
 				return;
@@ -1245,6 +1257,10 @@ export function registerSessionIpc(webContents: WebContents): () => void {
 
 	ipcMain.handle(CHANNELS.UPDATE_SETTINGS, async (_event, sessionId: unknown, partialSettings: SettingsPatch) => {
 		assertNonEmptyString(sessionId, "sessionId");
+		if (partialSettings.modelKey !== undefined) {
+			assertNonEmptyString(partialSettings.modelKey, "modelKey");
+			conversationService.assertPromptModel(sessionId, partialSettings.modelKey);
+		}
 		await runtime.updateSettings(sessionId, partialSettings);
 	});
 	ipcMain.handle(CHANNELS.SET_EXECUTION_MODE, async (_event, sessionId: unknown, mode: unknown) => {

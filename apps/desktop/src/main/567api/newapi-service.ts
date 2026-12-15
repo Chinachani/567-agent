@@ -1,11 +1,29 @@
 import type { Api567ModelSyncResult } from "../../preload/api-types/567api.js";
+import type { CenterAccess, CenterResult } from "../../shared/account-center.js";
 import { getProviderIconForGroup } from "../../shared/api567/group-display.js";
 import { isPaymentUnavailable } from "../../shared/api567/payment-failure.js";
-import type { Api567BilledSnapshot } from "../../shared/local-usage-log.js";
+import { type BillingRate, billingFromStatus } from "../../shared/billing-rate.js";
+import type { DeviceGrantRequest, DeviceGrantState } from "../../shared/device-grant.js";
+import type { Api567BilledSnapshot, Api567SiteUsage } from "../../shared/local-usage-log.js";
 import { DEFAULT_CHAT_INFERENCE_API } from "../../shared/model-inference-api.js";
-import { modelOutputKind } from "../../shared/model-output-kind.js";
+import { isImageOnlyGroup, modelOutputKind } from "../../shared/model-output-kind.js";
 import { isAccountResponseRejected } from "./access-token-refresh.js";
+import { AccountCenter, centerAccess } from "./account-center.js";
+import { DeviceNotes } from "./account-details.js";
+import { AccountRequestLimits } from "./account-request-limits.js";
 import { BilledUsageReader, retryAfter } from "./billed-usage.js";
+import { DeviceGrantService } from "./device-grant.js";
+import {
+	fullTokenKey,
+	parseTokenPage,
+	type RawNewApiToken,
+	selectGroupToken,
+	tokenGroup,
+	tokenName,
+} from "./group-tokens.js";
+import { siteUsagePage, siteUsageQuery } from "./site-usage.js";
+
+export type { RawNewApiToken } from "./group-tokens.js";
 
 function getModelScore(id: string): number {
 	const lower = id.toLowerCase();
@@ -38,6 +56,7 @@ import { getAgent567HomePath } from "@567agent/action-rpc";
 import { BrowserWindow } from "electron";
 import {
 	API567_DISCOVERY_ORIGIN,
+	API567_ROUTES,
 	type Api567RouteCatalog,
 	type Api567RouteId,
 	type Api567RouteProbe,
@@ -64,10 +83,10 @@ import {
 	getAccountIdentityKey,
 	getProviderIdForGroup,
 	isGroupAvailable,
-	isImageOnlyGroup,
 	isManaged567Provider,
 	isValidModelKeyInConfig,
 	mergeGroupModelsPreservingManualEdits,
+	partitionGroupModels,
 	providerIdForGroupName,
 } from "./group-selection.js";
 import { PasswordLoginEncryptionError, preparePasswordLogin } from "./password-login.js";
@@ -82,8 +101,10 @@ import { getApi567RouteStore } from "./service-route-store.js";
 
 const log = getAppLogger("567api");
 
-const QUOTA_PER_USD = 500000;
+const DEFAULT_QUOTA_PER_USD = 500_000;
+const OFFICIAL_BILLING: BillingRate = { perUsd: DEFAULT_QUOTA_PER_USD, symbol: "$", exchange: 1 };
 const AVAILABLE_GROUPS_CACHE_TTL_MS = 10 * 60 * 1000;
+const MANUAL_REFRESH_DEDUP_MS = 5_000;
 const BACKGROUND_REFRESH_ERROR_COOLDOWN_MS = 15 * 1000;
 
 function isExplicitAuthenticationFailure(error: unknown): boolean {
@@ -115,7 +136,12 @@ export interface Api567GroupInfo {
 	imageModels?: string[];
 }
 
-export interface Api567Session {
+export interface Api567Session extends CenterAccess {
+	/** Local disconnects remain explicit until the user reconnects the group. */
+	disconnectedGroups?: string[];
+	tokenScopedGroups?: string[];
+	groupsOrigin?: string;
+	groupSyncCompletedAt?: number;
 	isLoggedIn: boolean;
 	authType?: "access_token" | "account";
 	username?: string;
@@ -135,7 +161,9 @@ export interface Api567Session {
 	modelsCount?: number;
 }
 
-export interface Api567Status {
+export interface Api567Status extends CenterAccess {
+	billing?: BillingRate;
+	accountGeneration?: number;
 	serviceRouteError?: boolean;
 	serviceRoute?: Api567RouteId;
 	serviceRoutes?: Api567RouteCatalog;
@@ -163,18 +191,32 @@ export interface Api567Status {
 	modelsCount?: number;
 }
 
-export interface RawNewApiToken {
-	id: number;
-	name: string;
-	key?: string;
-	group?: string;
-	status: number;
-	remain_quota?: number;
-	unlimited_quota?: boolean;
+// The first two groups can populate small accounts immediately. Larger accounts
+// share this budget across already connected groups and newly discovered tokens.
+function createGroupPacer() {
+	let count = 0;
+	let nextAt = 0;
+	return async () => {
+		const delay = nextAt - Date.now();
+		if (delay > 0) await new Promise<void>((resolve) => setTimeout(resolve, delay));
+		count++;
+		if (count >= 2) nextAt = Date.now() + 1000;
+	};
 }
 
-function getSessionFilePath(): string {
-	return join(getAgent567HomePath(), "567api-session.json");
+interface GroupCredential {
+	key: string;
+	tokenScoped: boolean;
+	fromConfig?: boolean;
+}
+
+interface GroupConnection extends GroupCredential {
+	name: string;
+	ratio: number;
+	desc: string;
+	icon: string;
+	modelDefs: ModelDefinition[];
+	imageModelIds: string[];
 }
 
 interface HttpResponse<T = unknown> {
@@ -261,27 +303,7 @@ function request<T = unknown>(
 	});
 }
 
-function extractTokens(data: unknown): RawNewApiToken[] {
-	if (!data) return [];
-	if (Array.isArray(data)) return data as RawNewApiToken[];
-	if (typeof data === "object") {
-		const obj = data as Record<string, unknown>;
-		if (Array.isArray(obj.items)) return obj.items as RawNewApiToken[];
-		if (Array.isArray(obj.data)) return obj.data as RawNewApiToken[];
-		if (Array.isArray(obj.tokens)) return obj.tokens as RawNewApiToken[];
-		if (obj.data && typeof obj.data === "object") {
-			const nested = obj.data as Record<string, unknown>;
-			if (Array.isArray(nested.items)) return nested.items as RawNewApiToken[];
-			if (Array.isArray(nested.data)) return nested.data as RawNewApiToken[];
-		}
-	}
-	return [];
-}
-
 export { getProviderIconForGroup, getProviderIdForGroup };
-
-const NON_CHAT =
-	/embedding|embed|whisper|tts|audio|realtime|-live-|moderation|transcribe|rerank|vision-ocr|veo-|lyria|deep-research|computer-use|-character|livetranslate/i;
 
 function fetchPageHtml(urlStr: string, redirectCount = 0): Promise<{ html: string; url: string; status: number }> {
 	return new Promise((resolve, reject) => {
@@ -318,6 +340,14 @@ function fetchPageHtml(urlStr: string, redirectCount = 0): Promise<{ html: strin
 	});
 }
 
+class AccountRateLimitError extends Error {
+	constructor(until: number) {
+		const seconds = Math.max(1, Math.ceil((until - Date.now()) / 1000));
+		super(mainT("api567.rateLimited", { seconds }));
+		this.name = "AccountRateLimitError";
+	}
+}
+
 export class NewApiService {
 	private routeChangePending = false;
 	private routeDiscovery: Promise<Api567RouteCatalog> | undefined;
@@ -333,7 +363,7 @@ export class NewApiService {
 			return cached;
 		this.routeDiscovery = (async () => {
 			try {
-				const response = await request<unknown>(`${API567_DISCOVERY_ORIGIN}/api/status`, {
+				const response = await this.accountRequest<unknown>(`${API567_DISCOVERY_ORIGIN}/api/status`, {
 					signal: AbortSignal.timeout(8000),
 					maxBytes: 128 * 1024,
 				});
@@ -378,7 +408,7 @@ export class NewApiService {
 		if (!target) return { route, ok: false, error: "unavailable" };
 		const start = performance.now();
 		try {
-			const response = await request<{ success?: boolean }>(`${target.origin}/api/status`, {
+			const response = await this.accountRequest<{ success?: boolean }>(`${target.origin}/api/status`, {
 				signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(8000)]) : AbortSignal.timeout(8000),
 				maxBytes: 64 * 1024,
 			});
@@ -403,7 +433,7 @@ export class NewApiService {
 			if (!probe.ok) return probe;
 			if (this.preservedEncryptedSession || (loggedIn && !token)) return { route, ok: false, error: "unavailable" };
 			if (loggedIn) {
-				const response = await request<{ success?: boolean }>(`${target.origin}/api/user/self`, {
+				const response = await this.accountRequest<{ success?: boolean }>(`${target.origin}/api/user/self`, {
 					headers: { Authorization: `Bearer ${token}` },
 					signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(8000)]) : AbortSignal.timeout(8000),
 					maxBytes: 128 * 1024,
@@ -420,6 +450,13 @@ export class NewApiService {
 				return { route, ok: false, error: "account-changed" };
 			}
 			await getApi567RouteStore().select(route);
+			Object.assign(this.currentSession, {
+				role: undefined,
+				channelRead: false,
+				channelOperate: false,
+				channelWrite: false,
+				auditRead: false,
+			});
 			this.resetAccountRuntimeState();
 			try {
 				refreshSharedModelRouting();
@@ -438,15 +475,176 @@ export class NewApiService {
 		}
 	}
 	private static instance: NewApiService;
+	private readonly sessionFile = join(getAgent567HomePath(), "567api-session.json");
 	private currentSession: Api567Session = { isLoggedIn: false };
 	private preservedEncryptedSession = false;
-	private rateLimitedUntil = 0;
+	private readonly accountLimits = new AccountRequestLimits();
+	private readonly keyReadLimits = new AccountRequestLimits("token-key");
+
+	private get rateLimitedUntil(): number {
+		return this.accountLimits.get(this.baseServer);
+	}
+
+	private async requestWithCooldown<T = unknown>(
+		url: string,
+		options?: Parameters<typeof request>[1],
+	): Promise<HttpResponse<T>> {
+		const { origin, pathname } = new URL(url);
+		const keyRead = options?.method === "POST" && /^\/api\/token\/(?:\d+\/key|batch\/keys)$/.test(pathname);
+		const blockedUntil = Math.max(this.accountLimits.get(origin), keyRead ? this.keyReadLimits.get(origin) : 0);
+		if (blockedUntil > Date.now()) throw new AccountRateLimitError(blockedUntil);
+		const response = await request<T>(url, options);
+		if (response.status !== 429) return response;
+
+		const now = Date.now();
+		// Older sites share a single critical limit for login, renewal and key reads.
+		const scoped = keyRead && response.headers["x-567-ratelimit-scope"] === "token-key";
+		const limits = scoped ? this.keyReadLimits : this.accountLimits;
+		const until = await limits.record(origin, response.headers["retry-after"]);
+		const endpoint = pathname.replace(/\/token\/\d+\/key$/, "/token/:id/key");
+		log.warn("567 API rate limit", { endpoint, scoped, waitSeconds: Math.ceil((until - now) / 1000) });
+		if (scoped) throw new AccountRateLimitError(until);
+		return response;
+	}
+
+	private async accountRequest<T = unknown>(
+		url: string,
+		options?: Parameters<typeof request>[1],
+	): Promise<HttpResponse<T>> {
+		const response = await this.requestWithCooldown<T>(url, options);
+		if (response.status === 429) {
+			throw new AccountRateLimitError(this.accountLimits.get(new URL(url).origin));
+		}
+		return response;
+	}
+
 	private readonly accessTokenRefresh = new AccessTokenRefreshCoordinator();
 	private refreshQuotaPromise: Promise<{ success: boolean; quota?: number; quotaUsd?: number }> | null = null;
 	private accountGeneration = 0;
+	private center = new AccountCenter();
+	private readonly grants = new DeviceGrantService({
+		directory: join(getAgent567HomePath(), "device-grants"),
+		session: () => {
+			const { isLoggedIn, authType, userId, accessToken } = this.currentSession;
+			if (!isLoggedIn || authType !== "account" || !userId || !accessToken) return;
+			return { origin: this.baseServer, userId, accessToken, generation: this.accountGeneration };
+		},
+		request: (url, options) => this.accountRequest(url, options),
+	});
+	private getAccountAccess(): CenterAccess {
+		const { isLoggedIn, userId, role, channelRead, channelOperate, channelWrite, auditRead } = this.currentSession;
+		return isLoggedIn ? { userId, role, channelRead, channelOperate, channelWrite, auditRead } : {};
+	}
+	private applyProfile(profile: unknown) {
+		const access = centerAccess(profile);
+		if (!access.userId) {
+			if (this.currentSession.role !== undefined)
+				Object.assign(this.currentSession, {
+					role: undefined,
+					channelRead: false,
+					channelOperate: false,
+					channelWrite: false,
+					auditRead: false,
+				});
+			return;
+		}
+		if (this.currentSession.userId && this.currentSession.userId !== access.userId)
+			throw new Error("Account changed");
+		Object.assign(this.currentSession, access);
+	}
+	public async deviceGrant(input: DeviceGrantRequest): Promise<DeviceGrantState> {
+		if (this.currentSession.authType !== "account" || !this.currentSession.isLoggedIn)
+			return { status: "error", error: "session" };
+		const generation = this.accountGeneration;
+		try {
+			if (input?.action === "prepare" || input?.action === "refresh") {
+				const profile = await this.requestWithAuth<{ success: boolean; data?: { user?: unknown } }>(
+					`${this.baseServer}/api/user/self`,
+					{ maxBytes: 131072, signal: AbortSignal.timeout(10000) },
+					false,
+				);
+				this.assertCurrentAccount(generation);
+				if (!profile.data?.success) return { status: "error", error: "session" };
+				this.applyProfile(profile.data.data?.user ?? profile.data.data);
+				this.saveSession(this.currentSession);
+			}
+			return await this.grants.handle(input);
+		} catch (error) {
+			return { status: "error", error: error instanceof AccountRateLimitError ? "limited" : "failed" };
+		}
+	}
+	public async accountCenter(input: unknown): Promise<CenterResult> {
+		const generation = this.accountGeneration;
+		const server = this.baseServer;
+		const access = this.getAccountAccess();
+		const current = () =>
+			generation === this.accountGeneration &&
+			server === this.baseServer &&
+			this.currentSession.isLoggedIn &&
+			(access.role === undefined ||
+				(access.role === this.currentSession.role &&
+					access.channelRead === this.currentSession.channelRead &&
+					access.channelOperate === this.currentSession.channelOperate &&
+					access.channelWrite === this.currentSession.channelWrite &&
+					access.auditRead === this.currentSession.auditRead));
+		return this.center.run(input, {
+			generation,
+			access,
+			accountLogin: this.currentSession.authType === "account",
+			billing: () => this.readBillingRate(),
+			notes: () =>
+				access.userId
+					? new DeviceNotes(join(getAgent567HomePath(), "device-notes"), server, access.userId)
+					: undefined,
+			logout: async () => {
+				await this.logout();
+				await this.broadcastStatus();
+			},
+			current,
+			request: async (path, options) => {
+				const url = server + path;
+				const limits = {
+					maxBytes: (path === "/api/pricing" ? 8 : 2) * 1024 * 1024,
+					signal: AbortSignal.timeout(12000),
+				};
+				if (!options) return this.requestWithAuth(url, limits);
+				const token = await this.ensureValidAccessToken();
+				this.assertCurrentAccount(generation);
+				if (!current()) throw new Error("Account changed");
+				return this.accountRequest(url, { ...limits, ...options, headers: { Authorization: `Bearer ${token}` } });
+			},
+			onBalanceChanged: async () => {
+				// A read started before payment may still carry the old balance. Let it finish first.
+				if (this.refreshQuotaPromise) await this.refreshQuotaPromise;
+				if (current()) await this.refreshQuota(true);
+			},
+			onProfile: (data) => {
+				this.applyProfile(data);
+				if (
+					data &&
+					typeof data === "object" &&
+					"quota" in data &&
+					typeof data.quota === "number" &&
+					Number.isSafeInteger(data.quota)
+				) {
+					this.currentSession.quota = data.quota;
+					this.currentSession.quotaUsd = this.quotaDollars(data.quota);
+				}
+				this.saveSession(this.currentSession);
+			},
+			limitedUntil: () => this.rateLimitedUntil,
+		});
+	}
+	private readonly pendingGroupKeys = new Map<string, Promise<GroupCredential>>();
 	private billedUsage = new BilledUsageReader();
-	private billingRate?: { until: number; limitedUntil?: number; pending?: Promise<number | undefined> };
-	private groupsFetchFailed = false;
+	private siteUsageRequests = new Map<string, Promise<Api567SiteUsage>>();
+	private billingRate?: {
+		value?: BillingRate;
+		until: number;
+		limitedUntil?: number;
+		pending?: Promise<BillingRate | undefined>;
+	};
+	private lastGroupsFetchError: { at: number; error: unknown } | undefined;
 	private availableGroupsInFlight: {
 		gen: number;
 		force: boolean;
@@ -454,9 +652,11 @@ export class NewApiService {
 	} | null = null;
 	private backgroundRefreshInFlight: {
 		gen: number;
+		discover: boolean;
 		promise: Promise<{ refreshed: boolean; success: boolean }>;
 	} | null = null;
-	private startupBackgroundRefreshedGen = -1;
+	private lastManualRefreshAt = 0;
+	private initialDiscoveryPending = true;
 	private lastBackgroundRefreshErrorAt = 0;
 	private readonly confirmedModelProviderIds = new Set<string>();
 	private readonly failedModelProviderIds = new Set<string>();
@@ -511,12 +711,18 @@ export class NewApiService {
 
 	private resetAccountRuntimeState(): void {
 		this.accountGeneration += 1;
+		this.center = new AccountCenter();
+		this.refreshQuotaPromise = null;
+		this.accessTokenRefresh.reset();
+		this.pendingGroupKeys.clear();
 		this.billedUsage = new BilledUsageReader();
+		this.siteUsageRequests.clear();
 		this.billingRate = undefined;
-		this.groupsFetchFailed = false;
+		this.lastGroupsFetchError = undefined;
 		this.availableGroupsInFlight = null;
 		this.backgroundRefreshInFlight = null;
-		this.startupBackgroundRefreshedGen = -1;
+		this.lastManualRefreshAt = 0;
+		this.initialDiscoveryPending = true;
 		this.lastBackgroundRefreshErrorAt = 0;
 		this.confirmedModelProviderIds.clear();
 		this.failedModelProviderIds.clear();
@@ -525,7 +731,7 @@ export class NewApiService {
 
 	private getModelsRefreshState(): "idle" | "loaded" | "error" {
 		if (!this.currentSession.isLoggedIn) return "idle";
-		if (this.groupsFetchFailed || this.failedModelProviderIds.size > 0 || this.lastBackgroundRefreshErrorAt > 0) {
+		if (this.lastGroupsFetchError || this.failedModelProviderIds.size > 0 || this.lastBackgroundRefreshErrorAt > 0) {
 			return "error";
 		}
 		if (
@@ -544,7 +750,7 @@ export class NewApiService {
 
 	private getAvailableGroupsState(): "idle" | "loaded" | "error" {
 		if (!this.currentSession.isLoggedIn) return "idle";
-		if (this.groupsFetchFailed) return "error";
+		if (this.lastGroupsFetchError) return "error";
 		if (
 			this.hasConfirmedAvailableGroups() ||
 			(this.currentSession.availableGroups !== undefined &&
@@ -577,9 +783,11 @@ export class NewApiService {
 		});
 	}
 
-	public async getStatus(): Promise<Api567Status> {
+	public async getStatus(includeBilling = false): Promise<Api567Status> {
 		const routes = getApi567RouteStore();
 		if (!routes.selectedRoute) return { isLoggedIn: false, serviceRouteError: true, serviceRoutes: routes.catalog };
+		// Keep the first paint independent of the public status endpoint. Broadcast the rate once it arrives.
+		if (includeBilling && this.currentSession.isLoggedIn) void this.readBillingRate();
 		const activeModel = await this.reconcileWithModelConfig();
 		const availableGroupsState = this.getAvailableGroupsState();
 		const modelsRefreshState = this.getModelsRefreshState();
@@ -594,6 +802,8 @@ export class NewApiService {
 			serviceRoute: getApi567RouteStore().route,
 			serviceRoutes: getApi567RouteStore().catalog,
 			isLoggedIn: this.currentSession.isLoggedIn,
+			accountGeneration: this.accountGeneration,
+			...this.getAccountAccess(),
 			authType: this.currentSession.authType,
 			username: this.currentSession.username,
 			loginUsername: this.currentSession.loginUsername,
@@ -602,6 +812,7 @@ export class NewApiService {
 				: undefined,
 			quota: this.currentSession.quota,
 			quotaUsd: this.currentSession.quotaUsd,
+			billing: this.currentSession.isLoggedIn ? this.currentBilling() : undefined,
 			activeGroup: this.currentSession.activeGroup,
 			activeModel,
 			imageGroup: this.getImageGroup(),
@@ -726,7 +937,8 @@ export class NewApiService {
 			// A refresh that started before the manual sync can still hold the previous catalog.
 			await this.backgroundRefreshInFlight?.promise.catch(() => undefined);
 			if (this.accountGeneration !== gen) return { catalogSynced, groups: "skipped" };
-			const { success } = await this.refreshSyncedGroups();
+			// The metadata catalog just changed, so the previous group result is stale.
+			const { success } = await this.refreshGroupsAndModelsInBackground({ force: true, catalogChanged: true });
 			return { catalogSynced, groups: success ? "synced" : "failed" };
 		} catch (error) {
 			log.warn("Could not update 567 API group models", error);
@@ -738,39 +950,58 @@ export class NewApiService {
 	 * 后台安全刷新可用分组与已接入分组的模型列表（不创建或删除远端 Token，保护手动编辑与其他服务商）。
 	 */
 	public async refreshGroupsAndModelsInBackground(
-		options: { force?: boolean; startup?: boolean } = {},
+		options: { force?: boolean; startup?: boolean; catalogChanged?: boolean } = {},
 	): Promise<{ refreshed: boolean; success: boolean }> {
 		if (!this.currentSession.isLoggedIn || (this.preservedEncryptedSession && !this.currentSession.accessToken)) {
 			return { refreshed: false, success: false };
 		}
 		const gen = this.accountGeneration;
 		if (this.backgroundRefreshInFlight && this.backgroundRefreshInFlight.gen === gen) {
+			if (options.force) this.backgroundRefreshInFlight.discover = true;
 			return this.backgroundRefreshInFlight.promise;
 		}
 		if (Date.now() < this.rateLimitedUntil) {
 			return { refreshed: false, success: false };
 		}
-		const isStartupBypass = options.startup === true && this.startupBackgroundRefreshedGen !== gen;
-		if (!options.force && !isStartupBypass) {
+		const now = Date.now();
+		const completed = this.currentSession.groupSyncCompletedAt;
+		const fresh =
+			this.currentSession.groupsOrigin === this.baseServer &&
+			typeof completed === "number" &&
+			now >= completed &&
+			now - completed < AVAILABLE_GROUPS_CACHE_TTL_MS;
+		if (!options.force) {
 			if (
 				this.lastBackgroundRefreshErrorAt &&
-				Date.now() - this.lastBackgroundRefreshErrorAt < BACKGROUND_REFRESH_ERROR_COOLDOWN_MS
+				now - this.lastBackgroundRefreshErrorAt < BACKGROUND_REFRESH_ERROR_COOLDOWN_MS
 			) {
 				return { refreshed: false, success: false };
 			}
+			if (fresh && !this.lastBackgroundRefreshErrorAt && !this.lastGroupsFetchError) {
+				this.initialDiscoveryPending = false;
+				return { refreshed: false, success: true };
+			}
+		} else if (
+			!options.catalogChanged &&
+			this.lastManualRefreshAt &&
+			now >= this.lastManualRefreshAt &&
+			now - this.lastManualRefreshAt < MANUAL_REFRESH_DEDUP_MS
+		) {
+			return { refreshed: false, success: true };
 		}
-		if (isStartupBypass) {
-			this.startupBackgroundRefreshedGen = gen;
-		}
+		// The picker and settings can mount before the renderer's startup notification.
+		const discover = this.initialDiscoveryPending || options.force === true;
+		const pace = createGroupPacer();
 
 		const promise = (async (): Promise<{ refreshed: boolean; success: boolean }> => {
 			const initialGroupNames = new Set(this.currentSession.groups?.map((group) => group.name));
 			let available: Record<string, { desc: string; ratio: number }> = {};
 			let groupsOk = false;
 			try {
-				available = await this.getAvailableGroups(true);
+				available = await this.getAvailableGroups(options.force);
 				groupsOk = true;
 			} catch (err) {
+				if (err instanceof AccountRateLimitError) return { refreshed: false, success: false };
 				log.warn("Background refresh failed to fetch available groups:", err);
 			}
 			if (this.accountGeneration !== gen || !this.currentSession.isLoggedIn) {
@@ -800,14 +1031,23 @@ export class NewApiService {
 			for (const g of initialRemainingGroups) {
 				const providerId = providerIdForGroupName(g.name);
 				const provider = snapshot.providers[providerId];
-				if (!provider?.apiKey || !isManaged567Provider(providerId, provider, trustedOrigins)) {
+				if (!provider?.apiKey || !this.matchesGroupProvider(g.name, snapshot)) {
 					continue;
 				}
+				await pace();
+				if (gen !== this.accountGeneration || this.rateLimitedUntil > Date.now())
+					return { refreshed: false, success: false };
+				if (!this.currentSession.groups?.some((group) => group.name === g.name)) continue;
 				const rawName = g.name === "默认分组" ? "" : g.name;
-				const res = await this.fetchGroupModelsResult(rawName, provider.apiKey);
+				const res = await this.fetchGroupModelsResult(
+					rawName,
+					provider.apiKey,
+					this.currentSession.tokenScopedGroups?.includes(tokenGroup(rawName)),
+				);
 				if (this.accountGeneration !== gen || !this.currentSession.isLoggedIn) {
 					return { refreshed: false, success: false };
 				}
+				if (this.rateLimitedUntil > Date.now()) return { refreshed: false, success: false };
 				if (!res.ok) {
 					anyModelError = true;
 					failedInRun.add(providerId);
@@ -875,7 +1115,7 @@ export class NewApiService {
 						if (
 							!existing?.apiKey ||
 							existing.apiKey !== snapshot.providers[update.providerId]?.apiKey ||
-							!isManaged567Provider(update.providerId, existing, trustedOrigins)
+							!this.matchesGroupProvider(groupName, config)
 						) {
 							continue;
 						}
@@ -883,6 +1123,10 @@ export class NewApiService {
 						appliedRefreshedProviderIds.add(update.providerId);
 						appliedGroupNames.add(groupName);
 						const mergedModels = mergeGroupModelsPreservingManualEdits(update.modelDefs, existing.models);
+						// A previous sync can supply an upstream modelId absent from this response.
+						const partition = partitionGroupModels(groupName, mergedModels, update.imageModelIds);
+						update.modelDefs = partition.modelDefs;
+						update.imageModelIds = partition.imageModelIds;
 						const meta = available[groupName] ?? this.currentSession.availableGroups?.[groupName];
 						const ratio = meta?.ratio !== undefined ? meta.ratio : (groupMeta?.ratio ?? 1);
 						const rawName = groupName === "默认分组" ? "" : groupName;
@@ -897,7 +1141,7 @@ export class NewApiService {
 								"X-567-Group": encodeURIComponent(rawName || "default"),
 							},
 							modelsSyncedAt: new Date().toISOString(),
-							models: mergedModels,
+							models: update.modelDefs,
 						};
 						changed = true;
 					}
@@ -982,7 +1226,20 @@ export class NewApiService {
 			if (this.accountGeneration !== gen || !this.currentSession.isLoggedIn) {
 				return { refreshed: false, success: false };
 			}
-			const ok = groupsOk && !anyModelError;
+			if (groupsOk && this.rateLimitedUntil <= Date.now() && this.backgroundRefreshInFlight?.discover) {
+				try {
+					const imported = await this.importExistingGroupTokens(available, snapshot, gen, pace);
+					if (!imported) anyModelError = true;
+				} catch (error) {
+					anyModelError = true;
+					log.warn("Could not discover existing group tokens", {
+						limited: error instanceof AccountRateLimitError,
+					});
+				}
+				if (this.accountGeneration !== gen || !this.currentSession.isLoggedIn)
+					return { refreshed: false, success: false };
+			}
+			const ok = groupsOk && !anyModelError && this.rateLimitedUntil <= Date.now();
 			if (groupsOk) {
 				for (const name of Object.keys(available)) {
 					this.removedModelProviderIds.delete(providerIdForGroupName(name));
@@ -1003,8 +1260,13 @@ export class NewApiService {
 				this.confirmedModelProviderIds.delete(pid);
 			}
 			if (ok) {
+				this.initialDiscoveryPending = false;
+				this.currentSession.groupSyncCompletedAt = Date.now();
+				if (options.force && !options.catalogChanged) this.lastManualRefreshAt = Date.now();
 				this.lastBackgroundRefreshErrorAt = 0;
 			} else {
+				delete this.currentSession.groupSyncCompletedAt;
+				this.lastManualRefreshAt = 0;
 				this.lastBackgroundRefreshErrorAt = Date.now();
 			}
 			this.saveSession(this.currentSession);
@@ -1015,7 +1277,7 @@ export class NewApiService {
 			}
 		});
 
-		this.backgroundRefreshInFlight = { gen, promise };
+		this.backgroundRefreshInFlight = { gen, discover, promise };
 		return promise;
 	}
 
@@ -1028,8 +1290,8 @@ export class NewApiService {
 			return { success: false, message: "请输入有效的邮箱地址" };
 		}
 		try {
-			log.info(`Sending email verification code to: ${cleanEmail}`);
-			const res = await request<{ success: boolean; message?: string }>(
+			log.info("Requesting email verification code");
+			const res = await this.accountRequest<{ success: boolean; message?: string }>(
 				`${this.baseServer}/api/verification?email=${encodeURIComponent(cleanEmail)}`,
 			);
 			return {
@@ -1064,17 +1326,20 @@ export class NewApiService {
 		}
 
 		try {
-			log.info(`Registering new user: "${username}" with email "${email}"`);
-			const res = await request<{ success: boolean; message?: string }>(`${this.baseServer}/api/user/register`, {
-				method: "POST",
-				body: {
-					username,
-					password,
-					email,
-					verification_code,
-					...(aff_code ? { aff_code } : {}),
+			log.info("Starting 567 API registration");
+			const res = await this.accountRequest<{ success: boolean; message?: string }>(
+				`${this.baseServer}/api/user/register`,
+				{
+					method: "POST",
+					body: {
+						username,
+						password,
+						email,
+						verification_code,
+						...(aff_code ? { aff_code } : {}),
+					},
 				},
-			});
+			);
 
 			if (!res.data?.success) {
 				return {
@@ -1083,7 +1348,7 @@ export class NewApiService {
 				};
 			}
 
-			log.info(`Registration succeeded for "${username}", automatically logging in...`);
+			log.info("Registration succeeded, signing in");
 			return await this.loginWithPassword(username, password);
 		} catch (err) {
 			const msg = err instanceof Error ? err.message : String(err);
@@ -1253,7 +1518,7 @@ export class NewApiService {
 	private loadSession(): void {
 		this.preservedEncryptedSession = false;
 		try {
-			const path = getSessionFilePath();
+			const path = this.sessionFile;
 			if (existsSync(path)) {
 				const content = readFileSync(path, "utf8");
 				const raw = JSON.parse(content);
@@ -1298,11 +1563,19 @@ export class NewApiService {
 				this.currentSession = {
 					...raw,
 					...decrypted,
+					// Administrative capabilities must come from the current site, never a saved session.
+					role: undefined,
+					channelRead: false,
+					channelOperate: false,
+					channelWrite: false,
+					auditRead: false,
 				};
 				if (this.currentSession.isLoggedIn && !this.currentSession.accessToken) {
+					const generation = this.accountGeneration;
 					void this.ensureValidAccessToken().catch((err) => {
+						if (generation !== this.accountGeneration) return;
 						if (isExplicitAuthenticationFailure(err)) {
-							this.accessTokenRefresh.reset();
+							this.resetAccountRuntimeState();
 							this.saveSession({ isLoggedIn: false });
 							log.warn("The saved 567 API session was rejected; cleared its local session:", err);
 							return;
@@ -1322,7 +1595,7 @@ export class NewApiService {
 	private saveSession(session: Api567Session): void {
 		this.currentSession = session;
 		try {
-			const path = getSessionFilePath();
+			const path = this.sessionFile;
 			const toSave = {
 				...session,
 				accessToken: encryptSecret(session.accessToken),
@@ -1364,8 +1637,10 @@ export class NewApiService {
 	 */
 	public async reconcileWithModelConfig(): Promise<string | undefined> {
 		if (!this.currentSession.isLoggedIn) return;
+		const generation = this.accountGeneration;
 		try {
 			const config = await getDesktopModelSettingsService().getConfig();
+			if (generation !== this.accountGeneration) return;
 			const trustedOrigins = this.getTrustedOrigins();
 
 			const validGroups: Api567GroupInfo[] = [];
@@ -1392,16 +1667,18 @@ export class NewApiService {
 							if (typeof v === "string" && containsNonAscii(v)) configChanged = true;
 						}
 					}
-					const modelIds = provider.models.map((m) => m.id);
+					const { modelDefs, imageModelIds } = partitionGroupModels(g.name, provider.models, g.imageModels);
+					const modelIds = modelDefs.map((m) => m.id);
 					const groupInfo: Api567GroupInfo = {
 						...g,
 						ratio: expectedRatio,
 						enabled: !provider.disabled,
 						modelsCount: modelIds.length,
 						models: modelIds,
+						imageModels: imageModelIds.length || g.imageModels ? imageModelIds : undefined,
 					};
 					validGroups.push(groupInfo);
-					if (!provider.disabled) enabledGroups.push(groupInfo);
+					if (!provider.disabled && modelIds.length) enabledGroups.push(groupInfo);
 					totalModels += modelIds.length;
 				}
 			}
@@ -1414,6 +1691,7 @@ export class NewApiService {
 			}
 			if (configChanged) {
 				await this.mutateModelConfig((latest) => {
+					if (generation !== this.accountGeneration) return null;
 					let changed = false;
 					for (const g of validGroups) {
 						const pid = providerIdForGroupName(g.name);
@@ -1438,37 +1716,25 @@ export class NewApiService {
 				});
 			}
 
+			if (generation !== this.accountGeneration) return;
 			this.currentSession.groups = validGroups;
 			this.currentSession.modelsCount = totalModels;
 
-			const selectionPool = enabledGroups;
-			const slash = config.defaultModel?.indexOf("/") ?? -1;
-			const defaultProviderId = slash > 0 ? config.defaultModel!.slice(0, slash) : undefined;
-			const defaultModelId = slash > 0 ? config.defaultModel!.slice(slash + 1) : undefined;
+			const defaultKey = config.defaultModel ?? "";
+			const slash = defaultKey.indexOf("/");
+			const defaultProviderId = slash > 0 ? defaultKey.slice(0, slash) : undefined;
+			const defaultModelId = slash > 0 ? defaultKey.slice(slash + 1) : undefined;
 			const matchedFromDefault = defaultProviderId
-				? selectionPool.find((g) => providerIdForGroupName(g.name) === defaultProviderId)
+				? enabledGroups.find((g) => providerIdForGroupName(g.name) === defaultProviderId)
 				: undefined;
 			if (matchedFromDefault && defaultModelId && matchedFromDefault.models?.includes(defaultModelId)) {
 				this.currentSession.activeGroup = matchedFromDefault.name;
-			} else if (
-				this.currentSession.activeGroup &&
-				selectionPool.some((g) => g.name === this.currentSession.activeGroup)
-			) {
-				// Preserve existing valid activeGroup even when defaultModel uses another provider or is cleared.
-			} else {
+				return defaultModelId;
+			}
+			if (!enabledGroups.some((g) => g.name === this.currentSession.activeGroup)) {
 				this.currentSession.activeGroup = undefined;
 			}
-			const activeProvider =
-				this.currentSession.activeGroup && providerIdForGroupName(this.currentSession.activeGroup);
-			const prefix = activeProvider ? `${activeProvider}/` : undefined;
-			const activeProviderConfig = activeProvider ? config.providers[activeProvider] : undefined;
-			const activeModelId =
-				prefix && config.defaultModel?.startsWith(prefix) && !activeProviderConfig?.disabled
-					? config.defaultModel.slice(prefix.length)
-					: undefined;
-			return activeModelId && activeProviderConfig?.models?.some((m) => m.id === activeModelId)
-				? activeModelId
-				: undefined;
+			return undefined;
 		} catch (err) {
 			log.warn("Failed to reconcile 567api with models.json:", err);
 		}
@@ -1484,15 +1750,17 @@ export class NewApiService {
 
 		if (this.currentSession.cookie) {
 			log.info("Refreshing access token via session refresh cookie...");
-			return this.accessTokenRefresh.run(() => this.refreshAccountSession());
+			const generation = this.accountGeneration;
+			return this.accessTokenRefresh.run(() => this.refreshAccountSession(generation));
 		}
 
 		throw new Error("567 API 会话已过期，请重新登录");
 	}
 
-	private async refreshAccessTokenWithCookie(): Promise<string> {
+	private async refreshAccessTokenWithCookie(generation: number): Promise<string> {
+		this.assertCurrentAccount(generation);
 		try {
-			const refreshRes = await request<{
+			const refreshRes = await this.accountRequest<{
 				success: boolean;
 				message?: string;
 				code?: number | string;
@@ -1505,6 +1773,7 @@ export class NewApiService {
 				headers: { Cookie: this.currentSession.cookie ?? "", Origin: new URL(this.baseServer).origin },
 			});
 
+			this.assertCurrentAccount(generation);
 			const rawCookies = refreshRes.headers["set-cookie"];
 			let rotatedCookie = false;
 			if (rawCookies && refreshRes.status >= 200 && refreshRes.status < 400) {
@@ -1521,9 +1790,10 @@ export class NewApiService {
 			if (refreshRes.data?.success && refreshRes.data.data?.access_token) {
 				this.currentSession.accessToken = refreshRes.data.data.access_token;
 				const userData = refreshRes.data.data.user;
+				this.applyProfile(userData);
 				if (typeof userData?.quota === "number") {
 					this.currentSession.quota = userData.quota;
-					this.currentSession.quotaUsd = Number((userData.quota / QUOTA_PER_USD).toFixed(2));
+					this.currentSession.quotaUsd = this.quotaDollars(userData.quota);
 				}
 				if (userData?.display_name || userData?.username) {
 					this.currentSession.username = userData.display_name || userData.username;
@@ -1546,35 +1816,38 @@ export class NewApiService {
 				throw new RefreshCookieRejectedError("567 API refresh cookie was rejected", status);
 			}
 		} catch (error) {
-			if (error instanceof RefreshCookieRejectedError) throw error;
+			if (error instanceof RefreshCookieRejectedError || error instanceof AccountRateLimitError) throw error;
 			log.warn("Failed to refresh access token:", error);
 		}
 		throw new Error("567 API 会话续期失败，请稍后重试");
 	}
 
-	private refreshAccountSession(): Promise<string> {
+	private refreshAccountSession(generation: number): Promise<string> {
 		return refreshWithAccountRecovery(
-			() => this.refreshAccessTokenWithCookie(),
+			() => this.refreshAccessTokenWithCookie(generation),
 			() => {
 				try {
+					this.assertCurrentAccount(generation);
 					return loadAccountCredentials(getDesktopCredentialVault());
 				} catch (error) {
 					log.warn("Could not read saved 567 API account credentials:", error);
 					return undefined;
 				}
 			},
-			(credentials) => this.loginSilentlyWithPassword(credentials.username, credentials.password),
+			(credentials) => this.loginSilentlyWithPassword(credentials.username, credentials.password, generation),
 		);
 	}
 
-	private async loginSilentlyWithPassword(username: string, password: string): Promise<string> {
+	private async loginSilentlyWithPassword(username: string, password: string, generation: number): Promise<string> {
+		this.assertCurrentAccount(generation);
 		const baseServer = this.baseServer;
 		const body = preparePasswordLogin(
 			username,
 			password,
-			await request(`${baseServer}/api/user/login/encryption-key`, { maxBytes: 32768, timeoutMs: 8000 }),
+			await this.accountRequest(`${baseServer}/api/user/login/encryption-key`, { maxBytes: 32768, timeoutMs: 8000 }),
 		);
-		const loginRes = await request<{
+		this.assertCurrentAccount(generation);
+		const loginRes = await this.accountRequest<{
 			success: boolean;
 			message?: string;
 			data?: {
@@ -1585,6 +1858,7 @@ export class NewApiService {
 				quota?: number;
 			};
 		}>(`${baseServer}/api/user/login`, { method: "POST", body });
+		this.assertCurrentAccount(generation);
 		if (!loginRes.data?.success) {
 			const message = loginRes.data?.message || "567 API 账户自动登录失败，请重新登录";
 			if (loginRes.status < 500 && loginRes.status !== 429) throw new AccountLoginRejectedError(message);
@@ -1596,6 +1870,7 @@ export class NewApiService {
 			.filter((value) => value && value.slice(value.indexOf("=") + 1).length > 0)
 			.join("; ");
 		const user = loginRes.data.data?.user || loginRes.data.data;
+		this.applyProfile(user);
 		this.currentSession = {
 			...this.currentSession,
 			isLoggedIn: true,
@@ -1605,12 +1880,11 @@ export class NewApiService {
 			accessToken: loginRes.data.data?.access_token,
 			cookie: cookie || this.currentSession.cookie,
 			quota: user?.quota ?? this.currentSession.quota,
-			quotaUsd:
-				user?.quota === undefined ? this.currentSession.quotaUsd : Number((user.quota / QUOTA_PER_USD).toFixed(2)),
+			quotaUsd: user?.quota === undefined ? this.currentSession.quotaUsd : this.quotaDollars(user.quota),
 			lastUpdated: new Date().toISOString(),
 		};
 		this.saveSession(this.currentSession);
-		if (!this.currentSession.accessToken) return this.refreshAccessTokenWithCookie();
+		if (!this.currentSession.accessToken) return this.refreshAccessTokenWithCookie(generation);
 		log.info("567 API account session restored after refresh-cookie rejection");
 		return this.currentSession.accessToken;
 	}
@@ -1625,10 +1899,26 @@ export class NewApiService {
 			headers?: Record<string, string>;
 			body?: unknown;
 			timeoutMs?: number;
+			maxBytes?: number;
+			signal?: AbortSignal;
 		} = {},
+		useGrant = true,
 	): Promise<HttpResponse<T>> {
+		const generation = this.accountGeneration;
+		const grant =
+			useGrant && (!options.method || options.method === "GET") ? this.grants.tokenFor(urlStr) : undefined;
+		if (grant) {
+			const response = await this.accountRequest<T>(urlStr, {
+				...options,
+				headers: { ...options.headers, Authorization: `Bearer ${grant}` },
+			});
+			this.assertCurrentAccount(generation);
+			if (isAccountResponseRejected(response) || response.status === 403) this.grants.invalidate(grant);
+			return response;
+		}
 		let token = await this.ensureValidAccessToken();
-		let res = await request<T>(urlStr, {
+		this.assertCurrentAccount(generation);
+		let res = await this.accountRequest<T>(urlStr, {
 			...options,
 			headers: {
 				...options.headers,
@@ -1636,6 +1926,7 @@ export class NewApiService {
 			},
 		});
 
+		this.assertCurrentAccount(generation);
 		if (isAccountResponseRejected(res) && this.currentSession.cookie && this.currentSession.authType === "account") {
 			log.warn("Access token expired (HTTP 401), refreshing token and retrying request...");
 			try {
@@ -1645,9 +1936,10 @@ export class NewApiService {
 					() => {
 						this.currentSession.accessToken = undefined;
 					},
-					() => this.refreshAccountSession(),
+					() => this.refreshAccountSession(generation),
 				);
-				res = await request<T>(urlStr, {
+				this.assertCurrentAccount(generation);
+				res = await this.accountRequest<T>(urlStr, {
 					...options,
 					headers: {
 						...options.headers,
@@ -1655,6 +1947,8 @@ export class NewApiService {
 					},
 				});
 			} catch (refreshErr) {
+				this.assertCurrentAccount(generation);
+				if (refreshErr instanceof AccountRateLimitError) throw refreshErr;
 				log.warn("Failed to refresh token after 401:", refreshErr);
 				if (isExplicitAuthenticationFailure(refreshErr) && this.currentSession.isLoggedIn) {
 					log.warn("The 567 API explicitly rejected the active session; clearing the local login");
@@ -1663,10 +1957,7 @@ export class NewApiService {
 			}
 		}
 
-		if (res.status === 429) {
-			log.warn("Rate limited (HTTP 429) from 567 API, cooling down for 2 minutes.");
-			this.rateLimitedUntil = Date.now() + 2 * 60 * 1000;
-		}
+		this.assertCurrentAccount(generation);
 		return res;
 	}
 
@@ -1674,13 +1965,26 @@ export class NewApiService {
 	 * 获取 567 API 所有的可用分组信息（带 10 分钟本地缓存）
 	 */
 	public async getAvailableGroups(forceRefresh = false): Promise<Record<string, { desc: string; ratio: number }>> {
-		if (!forceRefresh && this.currentSession.availableGroups !== undefined && this.currentSession.groupsUpdated) {
+		if (
+			!forceRefresh &&
+			!this.lastGroupsFetchError &&
+			this.currentSession.groupsOrigin === this.baseServer &&
+			this.currentSession.availableGroups !== undefined &&
+			this.currentSession.groupsUpdated
+		) {
 			const age = Date.now() - new Date(this.currentSession.groupsUpdated).getTime();
 			if (Number.isFinite(age) && age >= 0 && age < AVAILABLE_GROUPS_CACHE_TTL_MS) {
 				return this.currentSession.availableGroups;
 			}
 		}
 
+		if (
+			!forceRefresh &&
+			this.lastGroupsFetchError &&
+			Date.now() - this.lastGroupsFetchError.at < BACKGROUND_REFRESH_ERROR_COOLDOWN_MS
+		) {
+			throw this.lastGroupsFetchError.error;
+		}
 		const gen = this.accountGeneration;
 		if (this.availableGroupsInFlight?.gen === gen) {
 			return this.availableGroupsInFlight.promise;
@@ -1692,7 +1996,7 @@ export class NewApiService {
 					success: boolean;
 					message?: string;
 					data?: Record<string, { desc?: string; ratio?: number }> | null;
-				}>(`${this.baseServer}/api/user/groups`);
+				}>(`${this.baseServer}/api/user/self/groups`);
 
 				if (
 					res.status !== 200 ||
@@ -1713,7 +2017,11 @@ export class NewApiService {
 					};
 				}
 				if (this.accountGeneration !== gen) return result;
-				this.groupsFetchFailed = false;
+				this.lastGroupsFetchError = undefined;
+				if (this.currentSession.groupsOrigin !== this.baseServer) {
+					delete this.currentSession.groupSyncCompletedAt;
+				}
+				this.currentSession.groupsOrigin = this.baseServer;
 				this.currentSession.availableGroups = result;
 				this.currentSession.groupsUpdated = new Date().toISOString();
 				this.saveSession(this.currentSession);
@@ -1721,7 +2029,7 @@ export class NewApiService {
 			} catch (err) {
 				log.warn("Failed to fetch user groups:", err);
 				if (this.accountGeneration === gen) {
-					this.groupsFetchFailed = true;
+					this.lastGroupsFetchError = { at: Date.now(), error: err };
 					void this.broadcastStatus();
 				}
 				throw err;
@@ -1741,13 +2049,14 @@ export class NewApiService {
 	 */
 	public async loginWithAccessToken(accessToken: string): Promise<{ success: boolean; message?: string }> {
 		try {
+			const started = this.accountGeneration;
 			const token = accessToken.trim();
 			if (!token) {
 				return { success: false, message: "账户令牌不能为空" };
 			}
 
 			log.info("Verifying 567api system access token...");
-			const selfRes = await request<{
+			const selfRes = await this.accountRequest<{
 				success: boolean;
 				message?: string;
 				data?: {
@@ -1768,6 +2077,8 @@ export class NewApiService {
 				headers: { Authorization: `Bearer ${token}` },
 			});
 
+			if (started !== this.accountGeneration)
+				return { success: false, message: mainT("api567Credentials.accountChanged") };
 			if (!selfRes.data || !selfRes.data.success || !selfRes.data.data) {
 				return {
 					success: false,
@@ -1783,7 +2094,7 @@ export class NewApiService {
 			const rawData = selfRes.data.data;
 			const userData = rawData.user || rawData;
 			const quota = userData.quota ?? 0;
-			const quotaUsd = Number((quota / QUOTA_PER_USD).toFixed(2));
+			const quotaUsd = this.quotaDollars(quota);
 			const displayName = userData.display_name || userData.username || "567 用户";
 
 			const prevSession = this.currentSession;
@@ -1798,13 +2109,17 @@ export class NewApiService {
 				prevSession.isLoggedIn && prevIdentity && nextIdentity && prevIdentity !== nextIdentity,
 			);
 			this.resetAccountRuntimeState();
+			const generation = this.accountGeneration;
 			if (switchedAccount) {
 				await this.clearManagedProvidersFromConfig();
+				if (generation !== this.accountGeneration)
+					return { success: false, message: mainT("api567Credentials.accountChanged") };
 			}
 
 			this.currentSession = {
 				isLoggedIn: true,
 				authType: "access_token",
+				...centerAccess(userData),
 				username: displayName,
 				loginUsername: userData?.username,
 				accessToken: token,
@@ -1817,23 +2132,15 @@ export class NewApiService {
 							imageGroup: prevSession.imageGroup,
 							imageModel: prevSession.imageModel,
 							groups: prevSession.groups,
+							disconnectedGroups: prevSession.disconnectedGroups,
+							tokenScopedGroups: prevSession.tokenScopedGroups,
 							availableGroups: prevSession.availableGroups,
 							groupsUpdated: prevSession.groupsUpdated,
 						}
 					: {}),
 			};
 			this.accessTokenRefresh.reset();
-			// 登录时只刷新目录与已接入分组，不替用户选择或创建分组令牌
-			try {
-				await this.refreshGroupsAndModelsInBackground({ startup: true });
-			} catch (syncErr) {
-				log.warn("Refresh group catalog failed on token login:", syncErr);
-			}
-			await this.reconcileWithModelConfig();
-			this.startupBackgroundRefreshedGen = this.accountGeneration;
-
-			this.saveSession(this.currentSession);
-			log.info(`567api access token login success for: ${displayName}, quota: ${quotaUsd}`);
+			this.finishLogin(generation);
 			return { success: true };
 		} catch (err) {
 			log.error("567api access token login error:", err);
@@ -1850,14 +2157,20 @@ export class NewApiService {
 				return { success: false, message: "用户名和密码不能为空" };
 			}
 
-			log.info(`Attempting password login for: ${username}`);
+			const started = this.accountGeneration;
+			log.info("Starting 567 API password login");
 			const baseServer = this.baseServer;
 			const body = preparePasswordLogin(
 				username.trim(),
 				password.trim(),
-				await request(`${baseServer}/api/user/login/encryption-key`, { maxBytes: 32768, timeoutMs: 8000 }),
+				await this.accountRequest(`${baseServer}/api/user/login/encryption-key`, {
+					maxBytes: 32768,
+					timeoutMs: 8000,
+				}),
 			);
-			const loginRes = await request<{
+			if (started !== this.accountGeneration)
+				return { success: false, message: mainT("api567Credentials.accountChanged") };
+			const loginRes = await this.accountRequest<{
 				success: boolean;
 				message?: string;
 				data?: {
@@ -1880,6 +2193,8 @@ export class NewApiService {
 				body,
 			});
 
+			if (started !== this.accountGeneration)
+				return { success: false, message: mainT("api567Credentials.accountChanged") };
 			if (!loginRes.data || !loginRes.data.success) {
 				return { success: false, message: loginRes.data?.message || "用户名或密码错误" };
 			}
@@ -1893,7 +2208,7 @@ export class NewApiService {
 			const accessToken = resData?.access_token;
 			const userData = resData?.user || resData;
 			const quota = userData?.quota ?? 0;
-			const quotaUsd = Number((quota / QUOTA_PER_USD).toFixed(2));
+			const quotaUsd = this.quotaDollars(quota);
 			const displayName = userData?.display_name || userData?.username || username;
 
 			const prevSession = this.currentSession;
@@ -1908,13 +2223,17 @@ export class NewApiService {
 				prevSession.isLoggedIn && prevIdentity && nextIdentity && prevIdentity !== nextIdentity,
 			);
 			this.resetAccountRuntimeState();
+			const generation = this.accountGeneration;
 			if (switchedAccount) {
 				await this.clearManagedProvidersFromConfig();
+				if (generation !== this.accountGeneration)
+					return { success: false, message: mainT("api567Credentials.accountChanged") };
 			}
 
 			this.currentSession = {
 				isLoggedIn: true,
 				authType: "account",
+				...centerAccess(userData),
 				username: displayName,
 				loginUsername: userData?.username,
 				accessToken,
@@ -1928,6 +2247,8 @@ export class NewApiService {
 							imageGroup: prevSession.imageGroup,
 							imageModel: prevSession.imageModel,
 							groups: prevSession.groups,
+							disconnectedGroups: prevSession.disconnectedGroups,
+							tokenScopedGroups: prevSession.tokenScopedGroups,
 							availableGroups: prevSession.availableGroups,
 							groupsUpdated: prevSession.groupsUpdated,
 						}
@@ -1947,17 +2268,7 @@ export class NewApiService {
 				log.warn("Could not securely save 567 API account credentials:", error);
 			}
 
-			// 登录时只刷新目录与已接入分组，不替用户选择或创建分组令牌
-			try {
-				await this.refreshGroupsAndModelsInBackground({ startup: true });
-			} catch (syncErr) {
-				log.warn("Refresh group catalog failed on password login:", syncErr);
-			}
-			await this.reconcileWithModelConfig();
-			this.startupBackgroundRefreshedGen = this.accountGeneration;
-
-			this.saveSession(this.currentSession);
-			log.info(`567api password login success for: ${username}, quota: ${quotaUsd}`);
+			this.finishLogin(generation);
 			return { success: true };
 		} catch (err) {
 			log.error("567api password login error:", err);
@@ -1973,131 +2284,257 @@ export class NewApiService {
 		}
 	}
 
-	/**
-	 * 获取指定 Token 的完整未脱敏 Key
-	 */
-	private async fetchFullKey(tokenId: number): Promise<string | undefined> {
-		try {
-			const keyRes = await this.requestWithAuth<{
-				success: boolean;
-				data?: { key?: string } | string;
-			}>(`${this.baseServer}/api/token/${tokenId}/key`, {
-				method: "POST",
-				body: {},
-			});
-
-			if (keyRes.data?.success && keyRes.data.data) {
-				const rawKey = typeof keyRes.data.data === "string" ? keyRes.data.data : keyRes.data.data.key;
-				if (rawKey && !rawKey.includes("*")) {
-					const clean = rawKey.trim();
-					return clean.startsWith("sk-") ? clean : `sk-${clean}`;
-				}
-			}
-		} catch (err) {
-			log.warn(`Failed to fetch full key for token ${tokenId}:`, err);
-		}
-		return undefined;
+	private finishLogin(generation: number): void {
+		this.assertCurrentAccount(generation);
+		this.saveSession(this.currentSession);
+		// The auth gate can open immediately. Its startup request shares this work.
+		void this.refreshGroupsAndModelsInBackground({ startup: true }).catch(() => {
+			if (generation === this.accountGeneration) log.warn("Group discovery failed after login");
+		});
 	}
 
-	/**
-	 * 单独接入某个分组：获取或创建专属 Key、拉取该分组模型、注册 Provider
-	 */
+	private assertCurrentAccount(generation: number): void {
+		if (generation !== this.accountGeneration || !this.currentSession.isLoggedIn) {
+			throw new Error(mainT("api567Credentials.accountChanged"));
+		}
+	}
+
+	private async readGroupTokens(generation: number): Promise<RawNewApiToken[]> {
+		const tokens = new Map<number, RawNewApiToken>();
+		// A partial list is never evidence that it is safe to create another token.
+		for (let page = 1; page <= 20; page++) {
+			this.assertCurrentAccount(generation);
+			const response = await this.requestWithAuth(`${this.baseServer}/api/token/?p=${page}&page_size=100&size=100`);
+			this.assertCurrentAccount(generation);
+			const parsed = response.status === 200 ? parseTokenPage(response.data) : undefined;
+			if (!parsed || (parsed.page !== undefined && parsed.page !== page)) break;
+			const before = tokens.size;
+			for (const token of parsed.items) tokens.set(token.id, token);
+			if (parsed.total === undefined || tokens.size >= parsed.total) return [...tokens.values()];
+			if (tokens.size === before) break;
+		}
+		throw new Error(mainT("api567Credentials.listFailed"));
+	}
+
+	private async readTokenKey(token: RawNewApiToken, generation: number): Promise<string> {
+		this.assertCurrentAccount(generation);
+		const existing = fullTokenKey(token.key);
+		if (existing) return existing;
+		const result = await this.requestWithAuth<{ success?: boolean; data?: { key?: string } | string }>(
+			`${this.baseServer}/api/token/${token.id}/key`,
+			{ method: "POST", body: {} },
+		);
+		this.assertCurrentAccount(generation);
+		const data = result.data?.data;
+		const key = fullTokenKey(typeof data === "string" ? data : data?.key);
+		if (result.status !== 200 || result.data?.success !== true || !key)
+			throw new Error(mainT("api567Credentials.unmaskFailed"));
+		return key;
+	}
+
+	private async readBatchKeys(tokens: RawNewApiToken[], generation: number): Promise<Map<number, string> | undefined> {
+		const ids = tokens.filter((t) => !fullTokenKey(t.key)).map((t) => t.id);
+		if (ids.length < 2) return undefined;
+		const keys = new Map<number, string>();
+		for (let i = 0; i < ids.length; i += 100) {
+			this.assertCurrentAccount(generation);
+			const batch = ids.slice(i, i + 100);
+			const result = await this.requestWithAuth<{ success?: boolean; data?: { keys?: Record<string, unknown> } }>(
+				`${this.baseServer}/api/token/batch/keys`,
+				{ method: "POST", body: { ids: batch } },
+			);
+			this.assertCurrentAccount(generation);
+			// Legacy sites share the critical login budget with individual key reads.
+			// Keep large imports manual there instead of consuming the budget at startup.
+			if (i === 0 && (result.status === 404 || result.status === 405)) return ids.length > 2 ? keys : undefined;
+			if (result.status !== 200 || result.data?.success !== true || !result.data.data?.keys)
+				throw new Error(mainT("api567Credentials.unmaskFailed"));
+			for (const id of batch) {
+				const key = fullTokenKey(result.data.data.keys[id]);
+				if (key) keys.set(id, key);
+			}
+		}
+		return keys;
+	}
+
+	private async importExistingGroupTokens(
+		available: NonNullable<Api567Session["availableGroups"]>,
+		snapshot: ModelsConfig,
+		generation: number,
+		pace: () => Promise<void>,
+	): Promise<boolean> {
+		const candidates = new Map<string, string>();
+		const occupied = new Set(this.currentSession.groups?.map((g) => tokenGroup(g.name)));
+		for (const name of Object.keys(available)) {
+			const target = tokenGroup(name);
+			const display = name || "默认分组";
+			if (
+				occupied.has(target) ||
+				this.currentSession.disconnectedGroups?.includes(target) ||
+				snapshot.providers[providerIdForGroupName(display)]
+			)
+				continue;
+			if (!candidates.has(target)) candidates.set(target, display);
+		}
+		if (!candidates.size) return true;
+		if (this.keyReadLimits.get(this.baseServer) > Date.now()) return false;
+		const tokens = await this.readGroupTokens(generation);
+		this.assertCurrentAccount(generation);
+		const selected = new Map<string, RawNewApiToken>();
+		for (const [target, name] of candidates) {
+			const token = selectGroupToken(tokens, target);
+			if (token) selected.set(name, token);
+		}
+		const keys = await this.readBatchKeys([...selected.values()], generation);
+		const connections: GroupConnection[] = [];
+		let complete = true;
+		for (const [name, token] of selected) {
+			await pace();
+			this.assertCurrentAccount(generation);
+			if (this.rateLimitedUntil > Date.now()) return false;
+			if (this.currentSession.disconnectedGroups?.includes(tokenGroup(name))) continue;
+			const key = keys
+				? (fullTokenKey(token.key) ?? keys.get(token.id))
+				: await this.readTokenKey(token, generation);
+			this.assertCurrentAccount(generation);
+			if (!key) {
+				complete = false;
+				continue;
+			}
+			const models = await this.fetchGroupModelsResult(name === "默认分组" ? "" : name, key, true);
+			this.assertCurrentAccount(generation);
+			if (this.rateLimitedUntil > Date.now()) return false;
+			if (!models.ok) {
+				complete = false;
+				continue;
+			}
+			const meta = available[name] ?? available[""];
+			connections.push({ name, key, tokenScoped: true, ratio: meta.ratio, desc: meta.desc, ...models });
+		}
+		await this.applyGroupConnections(connections, generation, "import");
+		return complete;
+	}
+
 	public async syncSingleGroup(
 		groupName: string,
 		groupMeta?: { desc?: string; ratio?: number },
 	): Promise<{ success: boolean; groupInfo?: Api567GroupInfo; message?: string }> {
 		const gen = this.accountGeneration;
 		try {
-			const rawGroupName = groupName === "默认分组" ? "" : groupName;
-			const displayGroupName = rawGroupName || "默认分组";
-			log.info(`Ensuring API key for group: "${displayGroupName}"`);
-			const apiKey = await this.resolveOrCreateApiKeyForGroup(rawGroupName);
-			if (this.accountGeneration !== gen) return { success: false, message: "账户状态已变更" };
-
-			log.info(`Fetching models for group: "${displayGroupName}"`);
-			const { modelDefs, imageModelIds, icon } = await this.fetchGroupModelsWithImages(rawGroupName, apiKey);
-			if (this.accountGeneration !== gen) return { success: false, message: "账户状态已变更" };
-
-			const providerId = providerIdForGroupName(rawGroupName);
-			const meta = groupMeta ?? this.currentSession.availableGroups?.[displayGroupName];
-			const ratio =
-				meta?.ratio !== undefined
-					? meta.ratio
-					: (this.currentSession.availableGroups?.[displayGroupName]?.ratio ?? 1);
-			const desc = meta?.desc ?? this.currentSession.availableGroups?.[displayGroupName]?.desc ?? "";
-			const displayName = rawGroupName ? `567 · ${rawGroupName} (${ratio}x)` : "567 API";
-
-			let finalModelDefs = modelDefs;
-			await this.mutateModelConfig((config) => {
-				if (this.accountGeneration !== gen) return null;
-				const existingProvider = config.providers[providerId];
-				finalModelDefs = mergeGroupModelsPreservingManualEdits(modelDefs, existingProvider?.models);
-
-				config.providers[providerId] = {
-					...(existingProvider?.disabled === undefined ? {} : { disabled: existingProvider.disabled }),
-					...(existingProvider?.authHeader === undefined ? {} : { authHeader: existingProvider.authHeader }),
-					modelOverrides: existingProvider?.modelOverrides,
-					baseUrl: this.baseV1,
-					apiKey,
-					displayName,
-					api: existingProvider?.api ?? DEFAULT_CHAT_INFERENCE_API,
-					managedChatProtocolVersion: 1,
-					icon,
-					headers: { "X-567-Group": encodeURIComponent(rawGroupName || "default") },
-					modelsSyncedAt: new Date().toISOString(),
-					models: finalModelDefs,
-				};
-
-				const prefix = `${providerId}/`;
-				const previousModel = config.defaultModel?.startsWith(prefix)
-					? config.defaultModel.slice(prefix.length)
-					: undefined;
-				if (previousModel !== undefined && !finalModelDefs.some((model) => model.id === previousModel)) {
-					const best = pickBestModel(finalModelDefs);
-					if (best) {
-						config.defaultModel = `${providerId}/${best.id}`;
-					} else {
-						delete config.defaultModel;
-					}
-				}
-				return config;
-			});
-			if (this.accountGeneration !== gen) return { success: false, message: "账户状态已变更" };
-
-			const modelIds = finalModelDefs.map((m) => m.id);
-			const groupInfo: Api567GroupInfo = {
-				name: displayGroupName,
-				desc,
-				ratio,
-				enabled: true,
-				modelsCount: modelIds.length,
-				models: modelIds,
-				imageModels: imageModelIds,
+			const rawName = groupName === "默认分组" ? "" : groupName;
+			const name = rawName || "默认分组";
+			const credential = await this.resolveOrCreateApiKeyForGroup(rawName);
+			this.assertCurrentAccount(gen);
+			const models = await this.fetchGroupModelsResult(rawName, credential.key, credential.tokenScoped);
+			this.assertCurrentAccount(gen);
+			if (!models.ok) return { success: false, message: models.error };
+			const meta = this.currentSession.availableGroups?.[name];
+			const connection = {
+				name,
+				...credential,
+				...models,
+				ratio: groupMeta?.ratio ?? meta?.ratio ?? 1,
+				desc: groupMeta?.desc ?? meta?.desc ?? "",
 			};
-
-			const existingGroups = (this.currentSession.groups ?? []).filter((g) => g.name !== displayGroupName);
-			existingGroups.push(groupInfo);
-			this.currentSession.groups = existingGroups;
-
-			if (!this.currentSession.apiKey) {
-				this.currentSession.apiKey = apiKey;
-			}
-			this.currentSession.modelsCount = existingGroups.reduce((sum, g) => sum + (g.modelsCount ?? 0), 0);
-			this.confirmedModelProviderIds.add(providerId);
-			this.failedModelProviderIds.delete(providerId);
-			this.removedModelProviderIds.delete(providerId);
-
+			const [groupInfo] = await this.applyGroupConnections([connection], gen, "manual");
+			this.assertCurrentAccount(gen);
+			if (!groupInfo) return { success: false, message: mainT("api567Model.groupUnavailable") };
 			this.saveSession(this.currentSession);
 			return { success: true, groupInfo };
 		} catch (err) {
 			const msg = err instanceof Error ? err.message : String(err);
-			log.error(`Error syncing group ${groupName}:`, err);
+			log.error("Error syncing group", err);
 			return { success: false, message: msg };
 		}
 	}
 
+	// Publish a batch once. Recheck local removals and manual providers against
+	// the serialized config, since fetching a large account can take several seconds.
+	private async applyGroupConnections(
+		connections: GroupConnection[],
+		generation: number,
+		source: "import" | "manual",
+	): Promise<Api567GroupInfo[]> {
+		if (!connections.length) return [];
+		const applied: Array<{ info: Api567GroupInfo; credential: GroupCredential }> = [];
+		await this.mutateModelConfig((config) => {
+			this.assertCurrentAccount(generation);
+			applied.length = 0;
+			for (const connection of connections) {
+				const { name, ratio, desc, key, icon, modelDefs, imageModelIds } = connection;
+				const rawName = name === "默认分组" ? "" : name;
+				const providerId = providerIdForGroupName(name);
+				const existing = config.providers[providerId];
+				if (source === "import" && (existing || this.currentSession.disconnectedGroups?.includes(tokenGroup(name))))
+					continue;
+				if (existing && !this.matchesGroupProvider(name, config)) continue;
+				if (connection.fromConfig && (!this.isConnectedGroup(name) || existing?.apiKey !== key)) continue;
+				const merged = mergeGroupModelsPreservingManualEdits(modelDefs, existing?.models);
+				const { modelDefs: models, imageModelIds: imageModels } = partitionGroupModels(name, merged, imageModelIds);
+				config.providers[providerId] = {
+					...(existing?.disabled === undefined ? {} : { disabled: existing.disabled }),
+					...(existing?.authHeader === undefined ? {} : { authHeader: existing.authHeader }),
+					modelOverrides: existing?.modelOverrides,
+					baseUrl: this.baseV1,
+					apiKey: key,
+					displayName: rawName ? `567 · ${rawName} (${ratio}x)` : "567 API",
+					api: existing?.api ?? DEFAULT_CHAT_INFERENCE_API,
+					managedChatProtocolVersion: 1,
+					icon,
+					headers: { "X-567-Group": encodeURIComponent(rawName || "default") },
+					modelsSyncedAt: new Date().toISOString(),
+					models,
+				};
+				const prefix = `${providerId}/`;
+				const previous = config.defaultModel?.startsWith(prefix)
+					? config.defaultModel.slice(prefix.length)
+					: undefined;
+				if (previous !== undefined && !models.some((model) => model.id === previous)) {
+					const best = pickBestModel(models);
+					if (best) config.defaultModel = `${providerId}/${best.id}`;
+					else delete config.defaultModel;
+				}
+				applied.push({
+					credential: connection,
+					info: {
+						name,
+						desc,
+						ratio,
+						enabled: !existing?.disabled,
+						modelsCount: models.length,
+						models: models.map((model) => model.id),
+						imageModels,
+					},
+				});
+			}
+			return applied.length ? config : null;
+		});
+		this.assertCurrentAccount(generation);
+		if (!applied.length) return [];
+		const session = this.currentSession;
+		const groups = new Map(session.groups?.map((group) => [group.name, group]));
+		const scoped = new Set(session.tokenScopedGroups);
+		for (const { info, credential } of applied) {
+			const target = tokenGroup(info.name);
+			if (source === "manual")
+				session.disconnectedGroups = session.disconnectedGroups?.filter((group) => group !== target);
+			if (credential.tokenScoped) scoped.add(target);
+			else scoped.delete(target);
+			groups.set(info.name, info);
+			if (!session.apiKey) session.apiKey = credential.key;
+			const providerId = providerIdForGroupName(info.name);
+			this.confirmedModelProviderIds.add(providerId);
+			this.failedModelProviderIds.delete(providerId);
+			this.removedModelProviderIds.delete(providerId);
+		}
+		session.tokenScopedGroups = [...scoped];
+		session.groups = [...groups.values()];
+		session.modelsCount = session.groups.reduce((sum, g) => sum + (g.modelsCount ?? 0), 0);
+		return applied.map(({ info }) => info);
+	}
+
 	/**
-	 * 移除某个分组的接入：不仅从本地 models.json 卸载，同时自动从中转站删除对应的 567 Agent 令牌！
+	 * 分组令牌可能由多个客户端共用，移除仅断开本机接入。
 	 */
 	public async removeGroup(groupName: string): Promise<{ success: boolean; message?: string }> {
 		try {
@@ -2106,12 +2543,15 @@ export class NewApiService {
 			const providerId = providerIdForGroupName(rawGroupName);
 			const trustedOrigins = this.getTrustedOrigins();
 
-			// 1. 从本地 models.json 移除
+			const generation = this.accountGeneration;
+			let removedKey: string | undefined;
 			await this.mutateModelConfig((config) => {
+				if (generation !== this.accountGeneration) return null;
 				if (
 					config.providers[providerId] &&
 					isManaged567Provider(providerId, config.providers[providerId], trustedOrigins)
 				) {
+					removedKey = config.providers[providerId]?.apiKey;
 					delete config.providers[providerId];
 					if (config.defaultModel?.startsWith(`${providerId}/`)) {
 						delete config.defaultModel;
@@ -2121,27 +2561,15 @@ export class NewApiService {
 				return null;
 			});
 
-			// 2. 查找并从中转站服务器删除由 567 Agent 创建的专属令牌，释放 10 个 Token 的配额！
-			try {
-				const targetName = rawGroupName ? `567 Agent [${rawGroupName}]` : "567 Agent";
-				const listRes = await this.requestWithAuth<unknown>(`${this.baseServer}/api/token/?p=0&size=100`);
-				const tokens = extractTokens(listRes.data);
-				const matched = tokens.find(
-					(t) =>
-						t.name === targetName || (rawGroupName && t.group === rawGroupName && t.name.startsWith("567 Agent")),
-				);
-				if (matched) {
-					log.info(`Deleting remote token id=${matched.id} ("${matched.name}") from NewAPI server...`);
-					await this.requestWithAuth(`${this.baseServer}/api/token/${matched.id}`, {
-						method: "DELETE",
-					});
-					log.info(`Remote token id=${matched.id} deleted successfully`);
-				}
-			} catch (delErr) {
-				log.warn(`Failed to delete remote token for group ${groupName}:`, delErr);
-			}
-
-			// 3. 更新会话状态
+			this.assertCurrentAccount(generation);
+			const target = tokenGroup(groupName);
+			this.currentSession.disconnectedGroups = [
+				...new Set([...(this.currentSession.disconnectedGroups ?? []), target]),
+			];
+			this.currentSession.tokenScopedGroups = this.currentSession.tokenScopedGroups?.filter(
+				(group) => group !== target,
+			);
+			if (this.currentSession.apiKey === removedKey) this.currentSession.apiKey = undefined;
 			this.currentSession.groups = (this.currentSession.groups ?? []).filter(
 				(g) => g.name !== groupName && g.name !== displayGroupName,
 			);
@@ -2169,6 +2597,7 @@ export class NewApiService {
 	 * 设置主力分组及可选模型。仅切组时允许补接入；明确选模型时必须匹配现有模型，避免失败操作改变默认配置。
 	 */
 	public async setActiveGroup(groupName: string, modelName?: string): Promise<{ success: boolean; message?: string }> {
+		if (isImageOnlyGroup(groupName)) return { success: false, message: mainT("api567Model.unavailable") };
 		const generation = this.accountGeneration;
 		if (
 			!this.currentSession.isLoggedIn ||
@@ -2220,34 +2649,20 @@ export class NewApiService {
 		}
 	}
 
-	/**
-	 * 获取指定分组所支持的模型列表
-	 */
-	private async fetchGroupModelsWithImages(
-		groupName: string,
-		apiKey: string,
-	): Promise<{ modelDefs: ModelDefinition[]; imageModelIds: string[]; icon: string }> {
-		const result = await this.fetchGroupModelsResult(groupName, apiKey);
-		if (!result.ok) {
-			throw new Error(result.error);
-		}
-		return result;
-	}
-
 	private async fetchGroupModelsResult(
 		groupName: string,
 		apiKey: string,
+		tokenScoped = false,
 	): Promise<
 		{ ok: true; modelDefs: ModelDefinition[]; imageModelIds: string[]; icon: string } | { ok: false; error: string }
 	> {
 		const generation = this.accountGeneration;
-		const catalogPromise = loadApi567ModelCatalog();
 		let models: ModelDefinition[] = [];
 		let userModelsSucceeded = false;
 		let v1ModelsSucceeded = false;
 		let lastError = "Failed to fetch group models";
 
-		if (groupName) {
+		if (groupName && !tokenScoped) {
 			try {
 				const res = await this.requestWithAuth<{ success: boolean; data?: unknown }>(
 					`${this.baseServer}/api/user/models?group=${encodeURIComponent(groupName)}`,
@@ -2262,10 +2677,12 @@ export class NewApiService {
 				}
 			} catch (error) {
 				lastError = error instanceof Error ? error.message : String(error);
+				if (error instanceof AccountRateLimitError || generation !== this.accountGeneration)
+					return { ok: false, error: lastError };
 				log.warn("Could not fetch group model metadata", error);
 			}
 		}
-		const { catalog } = await catalogPromise;
+		const { catalog } = await loadApi567ModelCatalog();
 		if (!this.currentSession.isLoggedIn || this.accountGeneration !== generation) {
 			return { ok: false, error: "Account changed while loading group models" };
 		}
@@ -2283,7 +2700,7 @@ export class NewApiService {
 			})
 		) {
 			try {
-				const res = await request<{ data?: unknown }>(`${this.baseV1}/models`, {
+				const res = await this.accountRequest<{ data?: unknown }>(`${this.baseV1}/models`, {
 					timeoutMs: userModelsSucceeded ? 5000 : undefined,
 					headers: {
 						Authorization: `Bearer ${apiKey}`,
@@ -2299,32 +2716,25 @@ export class NewApiService {
 						const metadata = new Map(listed.map((model) => [model.id, model]));
 						models = models.map((model) => combineModelMetadata(model, metadata.get(model.id)));
 					}
+				} else if (res.status === 401) {
+					return { ok: false, error: mainT("api567Credentials.groupKeyRejected") };
 				} else {
 					lastError = `Models endpoint returned HTTP ${res.status}`;
 				}
 			} catch (error) {
 				lastError = error instanceof Error ? error.message : String(error);
+				if (error instanceof AccountRateLimitError) return { ok: false, error: lastError };
 				log.warn("Could not fetch compatible model metadata", error);
 			}
 		}
 		if (!userModelsSucceeded && !v1ModelsSucceeded) {
 			return { ok: false, error: lastError };
 		}
-		const desc = this.currentSession.availableGroups?.[groupName]?.desc || "";
-		const isDrawingGroup = isImageOnlyGroup(groupName, desc);
-		const imageModelIds: string[] = [];
 		const enriched = models.map((model) => enrichApi567Model(model, catalog));
-		const chatModels = enriched.filter((model) => {
-			const kind = modelOutputKind(model.id, model);
-			const drawingOnly = kind === "image-only" || (isDrawingGroup && kind === "unknown");
-			if (drawingOnly || kind === "text-and-image") imageModelIds.push(model.id);
-			return !drawingOnly && (kind === "text-and-image" || !NON_CHAT.test(model.id));
-		});
 		const groupIcon = getProviderIconForGroup(groupName);
 		return {
 			ok: true,
-			modelDefs: chatModels,
-			imageModelIds,
+			...partitionGroupModels(groupName, enriched),
 			icon: groupIcon === "agent567" ? (api567CatalogGroupIcon(catalog, enriched) ?? groupIcon) : groupIcon,
 		};
 	}
@@ -2333,45 +2743,70 @@ export class NewApiService {
 	 * 对外暴露获取或创建专属 API Key (sk-...)
 	 */
 	public async getApiKey(groupName?: string): Promise<string> {
-		return this.resolveOrCreateApiKeyForGroup(groupName === "默认分组" ? "" : groupName);
+		return (await this.resolveOrCreateApiKeyForGroup(groupName === "默认分组" ? "" : groupName)).key;
 	}
 
-	/**
-	 * 使用指定分组解析或创建专属 API Key (sk-...)
-	 */
-	private async resolveOrCreateApiKeyForGroup(groupName?: string): Promise<string> {
-		const targetName = groupName ? `567 Agent [${groupName}]` : "567 Agent";
-		const targetGroup = groupName || "default";
-		const matchesGroup = (token: RawNewApiToken) => token.status === 1 && (token.group || "default") === targetGroup;
-		const readTokens = async () => {
-			const response = await this.requestWithAuth<unknown>(`${this.baseServer}/api/token/?p=0&size=100`);
-			if (
-				response.status !== 200 ||
-				(response.data &&
-					typeof response.data === "object" &&
-					"success" in response.data &&
-					response.data.success !== true)
-			) {
-				throw new Error(mainT("api567Credentials.listFailed"));
-			}
-			return extractTokens(response.data);
-		};
-		const readKey = async (token: RawNewApiToken) => {
-			if (token.key && !token.key.includes("*") && token.key.trim().length >= 20) {
-				const key = token.key.trim();
-				return key.startsWith("sk-") ? key : `sk-${key}`;
-			}
-			const key = await this.fetchFullKey(token.id);
-			if (!key) throw new Error(mainT("api567Credentials.unmaskFailed"));
-			return key;
-		};
+	private async resolveOrCreateApiKeyForGroup(groupName = ""): Promise<GroupCredential> {
+		const target = tokenGroup(groupName);
+		const pending = this.pendingGroupKeys.get(target);
+		if (pending) return pending;
+		const promise = this.resolveGroupCredential(groupName, this.accountGeneration);
+		this.pendingGroupKeys.set(target, promise);
+		try {
+			return await promise;
+		} finally {
+			if (this.pendingGroupKeys.get(target) === promise) this.pendingGroupKeys.delete(target);
+		}
+	}
 
-		const existing = await readTokens();
-		const matched =
-			existing.find((token) => matchesGroup(token) && token.name === targetName) ??
-			(groupName ? existing.find(matchesGroup) : undefined);
-		if (matched) return readKey(matched);
-		// A full account is not permission to rename or repurpose a different group's key.
+	private isConnectedGroup(name: string): boolean {
+		return (
+			!!this.currentSession.groups?.some((group) => group.name === name) &&
+			!this.currentSession.disconnectedGroups?.includes(tokenGroup(name))
+		);
+	}
+
+	private matchesGroupProvider(name: string, config: ModelsConfig): boolean {
+		const id = providerIdForGroupName(name);
+		const provider = config.providers[id];
+		if (!isManaged567Provider(id, provider, this.getTrustedOrigins())) return false;
+		// Two names can have the same legacy provider slug. Never borrow the other group's key.
+		const header = provider.headers?.["X-567-Group"];
+		if (header !== undefined) return header === encodeURIComponent(tokenGroup(name));
+		return !this.currentSession.groups?.some(
+			(group) => group.name !== name && providerIdForGroupName(group.name) === id,
+		);
+	}
+
+	private async resolveGroupCredential(groupName: string, generation: number): Promise<GroupCredential> {
+		const name = groupName || "默认分组";
+		this.assertCurrentAccount(generation);
+		if (this.isConnectedGroup(name)) {
+			const config = await getDesktopModelSettingsService().getConfig();
+			this.assertCurrentAccount(generation);
+			const provider = config.providers[providerIdForGroupName(name)];
+			if (!this.isConnectedGroup(name) || (provider && !this.matchesGroupProvider(name, config))) {
+				throw new Error(mainT("api567Model.groupUnavailable"));
+			}
+			if (provider?.apiKey) {
+				return {
+					key: provider.apiKey,
+					tokenScoped: this.currentSession.tokenScopedGroups?.includes(tokenGroup(name)) ?? false,
+					fromConfig: true,
+				};
+			}
+		}
+		const until = this.keyReadLimits.get(this.baseServer);
+		if (until > Date.now()) throw new AccountRateLimitError(until);
+		const targetName = tokenName(groupName);
+		const existing = await this.readGroupTokens(generation);
+		this.assertCurrentAccount(generation);
+		const matched = selectGroupToken(existing, groupName);
+		if (matched)
+			return {
+				key: await this.readTokenKey(matched, generation),
+				tokenScoped: matched.name !== targetName || !!matched.model_limits_enabled || !!matched.allow_ips?.trim(),
+			};
 		if (existing.length >= 10) throw new Error(mainT("api567Credentials.limitReached"));
 
 		const created = await this.requestWithAuth<{ success?: boolean; message?: string }>(
@@ -2390,10 +2825,13 @@ export class NewApiService {
 		if (created.status !== 200 || !created.data?.success) {
 			throw new Error(created.data?.message || mainT("api567Credentials.createFailed"));
 		}
-		const reloaded = await readTokens();
-		const own = reloaded.find((token) => matchesGroup(token) && token.name === targetName);
+		const reloaded = await this.readGroupTokens(generation);
+		const own = selectGroupToken(
+			reloaded.filter((t) => t.name === targetName),
+			groupName,
+		);
 		if (!own) throw new Error(mainT("api567Credentials.createFailed"));
-		return readKey(own);
+		return { key: await this.readTokenKey(own, generation), tokenScoped: false };
 	}
 
 	public async getUsageGroupNames(): Promise<Map<string, string | undefined>> {
@@ -2414,62 +2852,136 @@ export class NewApiService {
 		return result;
 	}
 
+	public async readSiteUsage(input: unknown): Promise<Api567SiteUsage> {
+		if (!this.currentSession.isLoggedIn) return { status: "signed-out" };
+		const { params, query } = siteUsageQuery(input);
+		const generation = this.accountGeneration;
+		const server = this.baseServer;
+		const key = params.toString();
+		const previous = this.siteUsageRequests.get(key);
+		if (previous) return previous;
+		if (this.siteUsageRequests.size >= 3) return { status: "unavailable" };
+		const operation = (async (): Promise<Api567SiteUsage> => {
+			try {
+				const response = await this.requestWithAuth(`${server}/api/log/self?${params}`, {
+					maxBytes: 1024 * 1024,
+					signal: AbortSignal.timeout(10000),
+				});
+				if (generation !== this.accountGeneration || server !== this.baseServer) return { status: "signed-out" };
+				if (response.status === 401 || response.status === 403) return { status: "restricted" };
+				if (response.status !== 200) return { status: "unavailable" };
+				const page = siteUsagePage(response.data, query);
+				if (page.status !== "ready") return page;
+				const billing = await this.readBillingRate();
+				if (generation !== this.accountGeneration || server !== this.baseServer) return { status: "signed-out" };
+				return { ...page, billing };
+			} catch (error) {
+				if (generation !== this.accountGeneration) return { status: "signed-out" };
+				if (error instanceof AccountRateLimitError) return { status: "limited", retryAt: this.rateLimitedUntil };
+				return { status: "unavailable" };
+			}
+		})();
+		this.siteUsageRequests.set(key, operation);
+		try {
+			return await operation;
+		} finally {
+			if (this.siteUsageRequests.get(key) === operation) this.siteUsageRequests.delete(key);
+		}
+	}
+
+	private currentBilling(): BillingRate | undefined {
+		if (this.billingRate) return this.billingRate.value;
+		const server = this.baseServer;
+		return server === API567_ROUTES.mainland || server === API567_ROUTES.germany ? OFFICIAL_BILLING : undefined;
+	}
+
+	private quotaDollars(quota: number) {
+		return Number((quota / (this.billingRate?.value?.perUsd ?? DEFAULT_QUOTA_PER_USD)).toFixed(2));
+	}
+
+	private async readBillingRate(refresh = true) {
+		const server = this.baseServer;
+		if (
+			refresh &&
+			this.rateLimitedUntil <= Date.now() &&
+			(!this.billingRate || this.billingRate.until <= Date.now())
+		) {
+			const rate: NonNullable<typeof this.billingRate> = {
+				value: this.currentBilling(),
+				until: Date.now() + 5 * 60_000,
+			};
+			this.billingRate = rate;
+			rate.pending = this.requestWithCooldown<{ success?: boolean; data?: Record<string, unknown> }>(
+				`${server}/api/status`,
+				{
+					signal: AbortSignal.timeout(5000),
+					maxBytes: 128 * 1024,
+				},
+			)
+				.then((response) => {
+					if (response.status === 429 || response.headers["retry-after"]) {
+						rate.until = Math.max(rate.until, retryAfter(response.headers["retry-after"], Date.now()));
+						if (response.status === 429) rate.limitedUntil = rate.until;
+					}
+					if (response.status === 200 && response.data?.success === true && response.data.data) {
+						const billing = billingFromStatus(response.data.data);
+						const previous = rate.value;
+						if (billing) rate.until = Date.now() + 15 * 60_000;
+						rate.value = billing;
+						if (
+							this.billingRate === rate &&
+							(billing?.perUsd !== previous?.perUsd ||
+								billing?.symbol !== previous?.symbol ||
+								billing?.exchange !== previous?.exchange)
+						) {
+							if (this.currentSession.quota !== undefined) {
+								this.currentSession.quotaUsd = this.quotaDollars(this.currentSession.quota);
+							}
+							void this.broadcastStatus();
+						}
+					}
+					return rate.value;
+				})
+				.catch(() => rate.value);
+		}
+		return this.billingRate?.pending ?? this.currentBilling();
+	}
 	public async readBilledUsage(): Promise<Api567BilledSnapshot> {
 		if (!this.currentSession.isLoggedIn) return { status: "signed-out" };
 		const reader = this.billedUsage;
 		const server = this.baseServer;
 		const bill = await reader.read(
 			async (from, to) => {
-				const token = await this.ensureValidAccessToken();
-				if (reader !== this.billedUsage || server !== this.baseServer) throw new Error("Account changed");
 				const query = new URLSearchParams({ type: "2", start_timestamp: String(from), end_timestamp: String(to) });
-				return request<{ success?: boolean; data?: { quota?: number } }>(`${server}/api/log/self/stat?${query}`, {
+				const url = `${server}/api/log/self/stat?${query}`;
+				const grant = this.grants.tokenFor(url);
+				const token = grant ?? (await this.ensureValidAccessToken());
+				if (reader !== this.billedUsage || server !== this.baseServer) throw new Error("Account changed");
+				const response = await this.requestWithCooldown<{ success?: boolean; data?: { quota?: number } }>(url, {
 					headers: { Authorization: `Bearer ${token}` },
-					signal: AbortSignal.timeout(8_000),
-					maxBytes: 32 * 1024,
+					signal: AbortSignal.timeout(8000),
+					maxBytes: 32768,
 				});
+				if (
+					grant &&
+					reader === this.billedUsage &&
+					(isAccountResponseRejected(response) || response.status === 403)
+				)
+					this.grants.invalidate(grant);
+				return response;
 			},
 			Math.max(this.rateLimitedUntil, this.billingRate?.limitedUntil ?? 0),
 		);
 		if (reader !== this.billedUsage || server !== this.baseServer) return { status: "unavailable" };
 		if (bill.quota == null) return bill;
-		if (
-			bill.status === "ready" &&
-			this.rateLimitedUntil <= Date.now() &&
-			(!this.billingRate || this.billingRate.until <= Date.now())
-		) {
-			const rate: NonNullable<typeof this.billingRate> = { until: Date.now() + 5 * 60_000 };
-			this.billingRate = rate;
-			rate.pending = request<{ success?: boolean; data?: { quota_per_unit?: unknown } }>(`${server}/api/status`, {
-				signal: AbortSignal.timeout(5000),
-				maxBytes: 128 * 1024,
-			})
-				.then((response) => {
-					if (response.status === 429 || response.headers["retry-after"]) {
-						rate.until = Math.max(rate.until, retryAfter(response.headers["retry-after"], Date.now()));
-						if (response.status === 429) rate.limitedUntil = rate.until;
-					}
-					const value = response.data?.data?.quota_per_unit;
-					if (
-						response.status === 200 &&
-						response.data?.success === true &&
-						typeof value === "number" &&
-						Number.isFinite(value) &&
-						value > 0
-					) {
-						rate.until = Date.now() + 24 * 60 * 60_000;
-						return value;
-					}
-					return undefined;
-				})
-				.catch(() => undefined);
-		}
-		const perUsd = await this.billingRate?.pending;
+		const billing = await this.readBillingRate(bill.status === "ready");
+
 		if (reader !== this.billedUsage || server !== this.baseServer) return { status: "unavailable" };
 		return {
 			...bill,
 			retryAt: Math.max(bill.retryAt ?? 0, this.billingRate?.limitedUntil ?? 0),
-			usd: perUsd ? bill.quota / perUsd : undefined,
+			billing,
+			usd: billing ? bill.quota / billing.perUsd : undefined,
 		};
 	}
 
@@ -2500,6 +3012,7 @@ export class NewApiService {
 			}
 		}
 
+		const generation = this.accountGeneration;
 		const execute = async (): Promise<{ success: boolean; quota?: number; quotaUsd?: number }> => {
 			try {
 				const res = await this.requestWithAuth<{
@@ -2510,12 +3023,13 @@ export class NewApiService {
 						user?: { quota?: number; username?: string };
 					};
 				}>(`${this.baseServer}/api/user/self`);
-
+				if (generation !== this.accountGeneration) return { success: false };
 				if (res.data?.success && res.data.data) {
 					const userData = res.data.data.user || res.data.data;
+					this.applyProfile(userData);
 					if (typeof userData.quota === "number") {
 						const quota = userData.quota;
-						const quotaUsd = Number((quota / QUOTA_PER_USD).toFixed(2));
+						const quotaUsd = this.quotaDollars(quota);
 						this.saveSession({
 							...this.currentSession,
 							loginUsername: userData.username || this.currentSession.loginUsername,
@@ -2533,7 +3047,7 @@ export class NewApiService {
 		};
 
 		this.refreshQuotaPromise = execute().finally(() => {
-			this.refreshQuotaPromise = null;
+			if (generation === this.accountGeneration) this.refreshQuotaPromise = null;
 		});
 
 		return this.refreshQuotaPromise;
@@ -2544,7 +3058,6 @@ export class NewApiService {
 	 */
 	public async logout(): Promise<void> {
 		this.resetAccountRuntimeState();
-		this.accessTokenRefresh.reset();
 		try {
 			removeAccountCredentials(getDesktopCredentialVault());
 		} catch (error) {

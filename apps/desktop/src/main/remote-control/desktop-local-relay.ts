@@ -209,6 +209,19 @@ export class DesktopLocalRelay {
 		return Boolean(this.server?.listening);
 	}
 
+	canInteract(pairingId: string, connectionId: string, peerDeviceId: string): boolean {
+		const room = this.pairRooms.get(pairingId);
+		return Boolean(
+			this.credentials?.pairingId === pairingId &&
+				room?.desktop?.readyState === WebSocket.OPEN &&
+				room.mobile?.readyState === WebSocket.OPEN &&
+				room.desktopHello?.connectionId === connectionId &&
+				room.mobileHello?.deviceId === peerDeviceId &&
+				room.mobileHello.capabilities.chat &&
+				room.mobileHello.capabilities.sessionRead,
+		);
+	}
+
 	private handleRelayConnection(
 		ws: WebSocket,
 		pairingId: string,
@@ -257,7 +270,11 @@ export class DesktopLocalRelay {
 				}
 
 				if (frame.type === "hello") {
-					if (frame.role !== role || (role === "mobile" && !this.bindMobileResume(pairingId, resumeSecret))) {
+					if (
+						(role === "desktop" ? room.desktopHello : room.mobileHello) ||
+						frame.role !== role ||
+						(role === "mobile" && !this.bindMobileResume(pairingId, resumeSecret))
+					) {
 						ws.close(4002, "Invalid remote handshake");
 						return;
 					}
@@ -291,7 +308,7 @@ export class DesktopLocalRelay {
 					continue;
 				}
 
-				if (frame.type === "hello_ack" || !(role === "desktop" ? room.desktopHello : room.mobileHello)) continue;
+				if (frame.type === "hello_ack" || !room.desktopHello || !room.mobileHello) continue;
 				const peer = role === "desktop" ? room!.mobile : room!.desktop;
 				if (peer && peer.readyState === WebSocket.OPEN) {
 					peer.send(`${line}\n`);

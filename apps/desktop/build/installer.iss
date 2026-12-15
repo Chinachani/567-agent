@@ -86,8 +86,8 @@ Source: "{#SourceDir}\versions\{#AppVersion}\*"; DestDir: "{code:GetUpdateVersio
 Source: "{#SourceDir}\versions\{#AppVersion}\resources\app.asar"; DestDir: "{code:GetUpdateVersionDirectory}\resources"; Flags: ignoreversion nocompression; Check: IsBackgroundUpdate
 
 [Icons]
-Name: "{group}\567 Agent"; Filename: "{app}\567-Agent.exe"; Check: IsNotBackgroundUpdate
-Name: "{autodesktop}\567 Agent"; Filename: "{app}\567-Agent.exe"; Tasks: desktopicon; Check: IsNotBackgroundUpdate
+Name: "{group}\567 Agent"; Filename: "{app}\567-Agent.exe"; IconFilename: "{app}\567-Agent.exe"; IconIndex: 0; AppUserModelID: "com.api567.agent"; Check: IsNotBackgroundUpdate
+Name: "{autodesktop}\567 Agent"; Filename: "{app}\567-Agent.exe"; IconFilename: "{app}\567-Agent.exe"; IconIndex: 0; AppUserModelID: "com.api567.agent"; Tasks: desktopicon; Check: IsNotBackgroundUpdate
 
 [Registry]
 Root: HKCU; Subkey: "Software\Classes\.567plugin"; ValueType: string; ValueName: ""; ValueData: "567Agent.PluginPackage"; Flags: uninsdeletevalue; Check: IsNotBackgroundUpdate
@@ -143,7 +143,7 @@ function CreateHardLinkW(
 
 function IsBackgroundUpdate(): Boolean;
 begin
-  Result := CompareText(ExpandConstant('{param:VETTAUPDATE|false}'), 'true') = 0;
+  Result := CompareText(ExpandConstant('{param:AGENT567UPDATE|{param:VETTAUPDATE|false}}'), 'true') = 0;
 end;
 
 function IsNotBackgroundUpdate(): Boolean;
@@ -163,9 +163,9 @@ function InitializeSetup(): Boolean;
 begin
   Result := True;
   if IsBackgroundUpdate() and
-     (Trim(ExpandConstant('{param:VETTASTOREROOT}')) = '') then
+     (Trim(ExpandConstant('{param:AGENT567STOREROOT|{param:VETTASTOREROOT}}')) = '') then
   begin
-    Log('VETTASTOREROOT is required for a background update.');
+    Log('AGENT567STOREROOT is required for a background update.');
     Result := False;
   end;
 end;
@@ -300,7 +300,7 @@ begin
     if RegQueryStringValue(HKCU, AppRegistrySubkey, DataRootValueName, RegisteredRoot) and (Trim(RegisteredRoot) <> '') then
       Result := RegisteredRoot
     else
-      Result := ExpandConstant('{param:VETTADATAROOT}');
+      Result := ExpandConstant('{param:AGENT567DATAROOT|{param:VETTADATAROOT}}');
     { Updaters before data-location support do not send this parameter. }
     if Trim(Result) = '' then
       Result := GetSavedDataRoot();
@@ -316,7 +316,7 @@ end;
 function GetUpdateStoreRoot(Value: String): String;
 begin
   if IsBackgroundUpdate() then
-    Result := ExpandConstant('{param:VETTASTOREROOT}')
+    Result := ExpandConstant('{param:AGENT567STOREROOT|{param:VETTASTOREROOT}}')
   else
     Result := AddBackslash(GetDataRoot('')) + 'windows-updates';
 end;
@@ -359,7 +359,7 @@ begin
   DataDirectoryPage.Add('');
   { Also allow unattended ordinary installations to select the same data
     directory as the wizard. This does not enable background-update mode. }
-  DataDirectoryPage.Values[0] := ExpandConstant('{param:VETTADATAROOT}');
+  DataDirectoryPage.Values[0] := ExpandConstant('{param:AGENT567DATAROOT|{param:VETTADATAROOT}}');
   if Trim(DataDirectoryPage.Values[0]) = '' then
     DataDirectoryPage.Values[0] := GetSavedDataRoot();
 end;
@@ -574,7 +574,7 @@ begin
   if not IsBackgroundUpdate() then
     exit;
 
-  ProgressFilePath := ExpandConstant('{param:VETTAPROGRESS}');
+  ProgressFilePath := ExpandConstant('{param:AGENT567PROGRESS|{param:VETTAPROGRESS}}');
   if (ProgressFilePath = '') or (MaxProgress <= 0) then
     exit;
 

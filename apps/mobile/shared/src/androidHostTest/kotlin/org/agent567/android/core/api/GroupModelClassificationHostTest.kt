@@ -28,7 +28,11 @@ import org.agent567.android.data.session.SettingsSessionStore
 import org.agent567.android.ui.AppViewModel
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertNull
+import org.agent567.android.core.model.ChatStreamEvent
+import org.agent567.android.core.chat.InferenceApi
+import org.agent567.android.core.net.Agent567Json
+import org.agent567.android.domain.conversation.parseModelCatalog
+import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -38,22 +42,26 @@ class GroupModelClassificationHostTest {
         Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { dispatcher ->
             runBlocking(dispatcher) {
                 val imageOnly = listOf("nano-banana-2.1", "seedream-v5.5")
-                val dual = "gemini-2.5-flash-image"
+                val drawingWithCaptions = "gemini-2.5-flash-image"
                 val vision = "qwen-vl-max"
                 val manual = "custom-renderer"
-                val cachedIds = imageOnly + listOf(vision, dual, manual)
+                val cachedIds = imageOnly + listOf(vision, drawingWithCaptions, manual)
                 val freshIds = cachedIds + "new-chat-model"
                 val allowRefresh = CountDownLatch(1)
                 val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
                 server.createContext("/") { request ->
                     val body = when (request.requestURI.path) {
-                        "/api/user/groups" -> {
+                        "/api/user/self/groups" -> {
                             check(allowRefresh.await(15, TimeUnit.SECONDS))
                             """{"success":true,"data":{"shared":{},"drawing":{}}}"""
                         }
                         "/api/user/models" -> {
                             val ids = if (request.requestURI.query == "group=drawing") imageOnly else freshIds
-                            """{"success":true,"data":${JsonArray(ids.map(::JsonPrimitive))}}"""
+                            val aliases = listOf(
+                                Agent567Json.parseToJsonElement("""{"id":"opaque","modelId":"AGY/Nano_Banana_Pro/4k","output":["text"]}"""),
+                                Agent567Json.parseToJsonElement("""{"id":"multimodal","output":["text","image"]}"""),
+                            )
+                            """{"success":true,"data":${JsonArray(ids.map(::JsonPrimitive) + aliases)}}"""
                         }
                         "/api/user/self" -> """{"success":true,"data":{"id":7,"username":"test","quota":500000,"group":"shared"}}"""
                         "/v1/models" -> """{"data":[]}"""
@@ -82,9 +90,9 @@ class GroupModelClassificationHostTest {
                 val viewModel = AppViewModel(container)
                 try {
                     val cached = withTimeout(15_000) { viewModel.state.first { it.bootstrapped } }
-                    assertEquals(listOf(vision, dual, manual), cached.models.map { it.id })
-                    assertEquals(dual, cached.selectedModelId)
-                    assertEquals(imageOnly + dual, cached.availableImageModels)
+                    assertEquals(listOf(vision, manual), cached.models.map { it.id })
+                    assertEquals(vision, cached.selectedModelId)
+                    assertEquals(imageOnly + drawingWithCaptions, cached.availableImageModels)
                     assertEquals(cachedIds, cached.imageGroupModelIds)
                     viewModel.setActiveImageModel(manual)
                     assertEquals(manual, viewModel.state.value.activeImageModel)
@@ -93,21 +101,26 @@ class GroupModelClassificationHostTest {
                     val refreshed = withTimeout(15_000) {
                         viewModel.state.first { !it.catalogLoading && !it.imageModelsLoading }
                     }
-                    assertEquals(listOf(vision, dual, manual, "new-chat-model"), refreshed.models.map { it.id })
-                    assertEquals(dual, preferences.lastModelId)
-                    assertEquals(imageOnly + dual, refreshed.availableImageModels)
-                    assertEquals(freshIds, refreshed.imageGroupModelIds)
-                    assertEquals(freshIds, preferences.getCachedGroupModels("shared"))
+                    assertEquals(listOf(vision, manual, "new-chat-model", "multimodal"), refreshed.models.map { it.id })
+                    assertEquals(vision, preferences.lastModelId)
+                    assertEquals(imageOnly + listOf(drawingWithCaptions, "opaque", "multimodal"), refreshed.availableImageModels)
+                    assertEquals(freshIds + listOf("opaque", "multimodal"), refreshed.imageGroupModelIds)
+                    assertEquals(freshIds + listOf("opaque", "multimodal"), preferences.getCachedGroupModels("shared"))
                     assertEquals(manual, refreshed.activeImageModel)
 
                     viewModel.setActive567Group("drawing")
-                    val drawingChat = withTimeout(15_000) {
-                        viewModel.state.first { it.active567Group == "drawing" && !it.catalogLoading && !it.imageModelsLoading }
+                    assertEquals("shared", viewModel.state.value.active567Group)
+                    assertEquals(manual, viewModel.state.value.activeImageModel)
+                    val repository = container.client.models
+                    val restored = repository.cachedGroupModels("shared")
+                    assertEquals(refreshed.models.map { it.id }, repository.conversationModels(restored).map { it.id })
+                    for (api in listOf(InferenceApi.Completions, InferenceApi.Responses)) {
+                        for ((group, alias) in listOf("shared" to "opaque", "shared" to drawingWithCaptions, "画图" to "legacy")) {
+                            preferences.setModelInferenceApi(group, alias, api)
+                            val event = container.client.chat.stream(alias, emptyList(), groupName = group).first()
+                            assertTrue(assertIs<ChatStreamEvent.Error>(event).exception.message.orEmpty().contains("绘图"))
+                        }
                     }
-                    assertTrue(drawingChat.models.isEmpty())
-                    assertNull(drawingChat.selectedModelId)
-                    assertEquals(imageOnly, preferences.getCachedGroupModels("drawing"))
-                    assertEquals(manual, drawingChat.activeImageModel)
                 } finally {
                     allowRefresh.countDown()
                     viewModel.viewModelScope.coroutineContext.job.cancelAndJoin()
@@ -117,4 +130,23 @@ class GroupModelClassificationHostTest {
                 }
             }
         }
+
+    @Test
+    fun remoteModelsKeepDistinctGroupKeysAndDropDrawingRoutesEvenWithCaptions() {
+        val catalog = parseModelCatalog(Agent567Json.parseToJsonElement("""{
+            "currentModelId":"edge/alias",
+            "models":[
+              {"id":"one/chat","modelId":"chat","name":"同名","groupName":"主力"},
+              {"id":"two/chat","modelId":"chat","name":"同名","providerName":"备用"},
+              {"id":"567api_image_model/chat"}, {"id":"edge/custom","groupName":"绘图专用"},
+              {"id":"edge/alias","modelId":"gateway/Gemini_3_Pro_Image/4k","output":["text","image"]},
+              {"id":"edge/hidden","name":"纳米香蕉"}, {"id":"edge/tag","tags":["image-generation"]},
+              {"id":"edge/out","capabilities":{"output":["image"]}}, {"id":"edge/ocr","input":["image"],"output":["text"]}
+            ]
+        }"""))
+        assertTrue(catalog.currentModelUnavailable)
+        assertEquals(null, catalog.currentModelId)
+        assertEquals(listOf("one/chat", "two/chat", "edge/ocr"), catalog.models.map { it.id })
+        assertEquals(listOf("主力", "备用", "edge"), catalog.models.map { it.groupName })
+    }
 }

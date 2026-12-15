@@ -1,6 +1,6 @@
 # GitHub 开源能力市场格式
 
-Desktop 从 GitHub 下载配置 ref 的归档，并在本地读取 `.vetta/marketplace.json`。GitHub 不承担搜索、筛选或分页；这些操作全部基于客户端已校验的本地快照完成。
+Desktop 从 GitHub 下载配置 ref 的归档，在本地依次查找 `.567agent/marketplace.json`、根目录的 `marketplace.json` 和旧版 `.vetta/marketplace.json`。GitHub 不承担搜索、筛选或分页；这些操作全部基于客户端已校验的本地快照完成。
 
 ## 推荐发布模式：静态分发分支
 
@@ -310,7 +310,7 @@ Bundle 没有独立安装产物，只组合本来源的成员。成员支持 `sk
   "version": "1.0.0",
   "config": {
     "members": [
-      { "type": "skill", "slug": "hello-vetta" },
+      { "type": "skill", "slug": "hello-567" },
       { "type": "mcp", "slug": "context7" },
       { "type": "plugin", "slug": "demo-plugin" }
     ]
@@ -458,7 +458,7 @@ abilities/mcp/context7/
 
 - 新增字段应优先设计为可选字段，不改变已有字段含义。
 - 客户端版本低于 `minAppVersion` 时不会激活新快照；存在旧的兼容快照时继续使用旧快照。
-- 开发期不兼容缺少 `minAppVersion` 或使用旧字段名的 Manifest；直接修改仓库中的 `.vetta/marketplace.json`。
+- 开发期不兼容缺少 `minAppVersion` 或使用旧字段名的 Manifest；在 `.567agent/marketplace.json` 中维护当前清单，旧仓库可沿用 `.vetta/marketplace.json`。
 - 旧 Desktop 不理解 schema v3，且会拒绝整个来源并沿用已有缓存。v3 来源应使用
   单独 ref 或仓库；旧来源保持 v1/v2 和目录构建文件，直到旧客户端退出支持。
 - 当前不使用 `marketplace-index.json`。多版本选择发生在插件条目中，不依赖第二份索引。
@@ -497,7 +497,7 @@ bun scripts/quality/run-vitest.mjs --run apps/desktop/src/main/abilities/open-ma
 
 同一来源身份下，`marketplaceVersion` 对应的内容仍然不可变。来源身份发生变化时，即使新来源暂时使用相同的 `marketplaceVersion`，也允许下载并建立新的缓存快照。
 
-能力页打开时优先立即返回本地快照，并在后台读取 GitHub 上的 `.vetta/marketplace.json`。只有远端 `marketplaceVersion` 变化时才下载完整仓库归档；更新成功不发送通知，已打开的能力页只静默重读本地快照，未打开时则在下次进入时读取。后台检查失败时继续使用已有快照，不向用户产生干扰；用户主动点击刷新仍会立即执行完整同步并返回结果。
+能力页打开时优先立即返回本地快照，并在后台读取 GitHub 上的 `.567agent/marketplace.json`。仅在收到 HTTP 404 时回退到 `.vetta/marketplace.json`。只有远端 `marketplaceVersion` 变化时才下载完整仓库归档；更新成功不发送通知，已打开的能力页只静默重读本地快照，未打开时则在下次进入时读取。后台检查失败时继续使用已有快照，不向用户产生干扰；用户主动点击刷新仍会立即执行完整同步并返回结果。
 
 ## 内置来源配置
 

@@ -10,38 +10,36 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.shape.CircleShape
 import org.agent567.android.ui.components.Agent567AmberBadge
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
-import org.agent567.android.ui.components.Agent567MainPageScaffold
-import org.agent567.android.ui.components.NewConversationButton
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChatBubbleOutline
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Computer
-import androidx.compose.material.icons.filled.CloudQueue
-import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.material.icons.filled.Smartphone
+import androidx.compose.material.icons.filled.Add
+import org.agent567.android.ui.components.GroupedListPage
 import org.agent567.android.ui.components.MobileIconTile
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.saveable.rememberSaveable
-import kotlinx.coroutines.delay
 import org.agent567.android.domain.session.localHistoryDays
-import org.agent567.android.domain.session.nowEpochMs
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -50,10 +48,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import org.agent567.android.domain.device.SessionListItem
 import org.agent567.android.ui.components.FilterChipRow
+import org.agent567.android.ui.components.TourStep
+import org.agent567.android.ui.components.tourTarget
 import org.agent567.android.ui.components.EmptyState
 import org.agent567.android.ui.components.ListRow
 import org.agent567.android.ui.components.Agent567TextField
@@ -62,7 +64,6 @@ import org.agent567.android.ui.components.Agent567TextInputDialog
 import org.agent567.android.ui.i18n.Str
 import org.agent567.android.ui.theme.agent567Extra
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SessionsScreen(
     sessions: List<SessionListItem>,
@@ -83,15 +84,16 @@ fun SessionsScreen(
     onRetryOperation: () -> Unit = {},
     onRefreshDesktopSessions: () -> Unit = {},
     onRefreshSessions: () -> Unit = onRefreshDesktopSessions,
+    onBack: (() -> Unit)? = null,
+    onOpenDrawer: (() -> Unit)? = null,
+    taskCount: Int = 0,
+    onOpenTaskCenter: () -> Unit = {},
 ) {
-    var openMenuSessionId by remember { mutableStateOf<String?>(null) }
-    var renameTarget by remember { mutableStateOf<SessionListItem?>(null) }
-    var deleteTarget by remember { mutableStateOf<SessionListItem?>(null) }
-    var renameTitle by rememberSaveable { mutableStateOf("") }
     val filters = listOf(Str.filterAll, Str.filterDesktop, Str.filterCloud)
+    val keyword = query.trim()
     val filtered =
         sessions.filter { s ->
-            val qOk = query.isBlank() || s.title.contains(query, ignoreCase = true)
+            val qOk = s.matchesSearch(keyword)
             val fOk =
                 when (filterIndex) {
                     1 -> !s.isCloud
@@ -101,13 +103,8 @@ fun SessionsScreen(
             qOk && fOk
         }
 
-    val days by produceState(remember { localHistoryDays(nowEpochMs()) }) {
-        while (true) {
-            val now = nowEpochMs()
-            value = localHistoryDays(now)
-            delay((value.tomorrow - now).coerceIn(1_000L, 60_000L))
-        }
-    }
+    val now by rememberSessionListTime()
+    val days = remember(now) { localHistoryDays(now) }
     val groups = remember(filtered, days) {
         filtered.groupBy { session ->
             when {
@@ -120,163 +117,114 @@ fun SessionsScreen(
         }
     }
 
-    Agent567MainPageScaffold(
+    GroupedListPage(
         title = Str.sessionsTitle,
-        actions = {
-            NewConversationButton(onClick = onNewConversation)
-            IconButton(
-                onClick = onRefreshSessions,
-                enabled = filterIndex != 1 || !desktopSessionsLoading,
-            ) {
-                Icon(Icons.Default.Refresh, contentDescription = Str.refreshSessions)
-            }
-        },
-    ) { padding ->
-        LazyColumn(
-            modifier = Modifier.padding(padding).fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 24.dp),
-
-        ) {
-            item {
-                Column {
-            Text(Str.mobileSessionsHint, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.agent567Extra.secondaryText, modifier = Modifier.padding(bottom = 14.dp))
-            Agent567TextField(
-                value = query,
-                onValueChange = onQueryChange,
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                placeholder = { Text(Str.searchSessions) },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+        onOpenDrawer = onOpenDrawer,
+        onBack = onBack,
+        actionLabel = Str.newConversation,
+        actionIcon = Icons.Default.Add,
+        onAction = onNewConversation,
+        actionModifier = Modifier.tourTarget(TourStep.NewChat),
+    ) {
+        if (taskCount > 0) item {
+            org.agent567.android.ui.components.GroupedListRow(
+                title = Str.taskCenterTitle,
+                subtitle = "$taskCount 项任务有动态",
+                onClick = onOpenTaskCenter,
             )
             Spacer(Modifier.height(12.dp))
-            FilterChipRow(
-                options = filters,
-                selectedIndex = filterIndex,
-                onSelect = onFilterChange,
-            )
-            if (filterIndex == 1 && !desktopSessionsError.isNullOrBlank()) {
-                Text(
-                    desktopSessionsError,
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(vertical = 6.dp),
-                )
-            }
-            if (filterIndex == 1 && !desktopSessionsWarning.isNullOrBlank()) {
-                Text(
-                    desktopSessionsWarning,
-                    color = MaterialTheme.colorScheme.tertiary,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(vertical = 6.dp),
-                )
-            }
-            operationError?.let { message ->
-                androidx.compose.material3.Surface(color = MaterialTheme.colorScheme.errorContainer) {
-                    Column(Modifier.fillMaxWidth().padding(12.dp)) {
-                        Text(message, color = MaterialTheme.colorScheme.onErrorContainer)
-                        androidx.compose.foundation.layout.Row {
-                            androidx.compose.material3.TextButton(onClick = onRetryOperation) { Text(Str.retry) }
-                            androidx.compose.material3.TextButton(onClick = onDismissOperationError) { Text(Str.close) }
-                        }
+        }
+        item {
+            Column {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    SessionSearchField(query, Str.searchSessions, onQueryChange, Modifier.weight(1f))
+                    IconButton(onClick = onRefreshSessions, enabled = filterIndex != 1 || !desktopSessionsLoading) {
+                        Icon(Icons.Default.Refresh, contentDescription = Str.refreshSessions)
                     }
                 }
-            }
-            Spacer(Modifier.height(12.dp))
-                }
-            }
-            when {
-                filtered.isEmpty() && filterIndex == 1 && desktopSessionsLoading -> item {
-                    Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
-                        CircularProgressIndicator()
-                        Spacer(Modifier.height(12.dp))
-                        Text(Str.loadingDesktopSessions, color = MaterialTheme.agent567Extra.secondaryText)
-                    }
-                }
-                filtered.isEmpty() -> item {
-                    EmptyState(
-                        title = if (query.isBlank()) Str.noSessions else Str.noSessionsMatch,
-                        subtitle = if (query.isBlank()) Str.noSessionsHint else null,
-                        icon = Icons.Default.ChatBubbleOutline,
-                        modifier = Modifier.fillMaxWidth(),
+                Spacer(Modifier.height(12.dp))
+                FilterChipRow(
+                    options = filters,
+                    selectedIndex = filterIndex,
+                    onSelect = onFilterChange,
+                )
+                if (filterIndex == 1 && !desktopSessionsError.isNullOrBlank()) {
+                    Text(
+                        desktopSessionsError,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(vertical = 6.dp),
                     )
                 }
-                else -> groups.forEach { (label, entries) ->
-                    item(key = "group:$label") {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            if (label == Str.historyToday) {
-                                Box(
-                                    Modifier
-                                        .size(7.dp)
-                                        .clip(CircleShape)
-                                        .background(MaterialTheme.agent567Extra.amberAccent),
-                                )
-                            }
-                            Text(
-                                label,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.agent567Extra.secondaryText,
+                if (filterIndex == 1 && !desktopSessionsWarning.isNullOrBlank()) {
+                    Text(
+                        desktopSessionsWarning,
+                        color = MaterialTheme.colorScheme.tertiary,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(vertical = 6.dp),
+                    )
+                }
+                operationError?.let { message ->
+                    SessionOperationError(message, onRetryOperation, onDismissOperationError)
+                }
+                Spacer(Modifier.height(12.dp))
+            }
+        }
+        when {
+            filtered.isEmpty() && filterIndex == 1 && desktopSessionsLoading -> item {
+                Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
+                    CircularProgressIndicator()
+                    Spacer(Modifier.height(12.dp))
+                    Text(Str.loadingDesktopSessions, color = MaterialTheme.agent567Extra.secondaryText)
+                }
+            }
+            filtered.isEmpty() -> item {
+                EmptyState(
+                    title = if (query.isBlank()) Str.noSessions else Str.noSessionsMatch,
+                    subtitle = if (query.isBlank()) Str.noSessionsHint else null,
+                    icon = Icons.Default.ChatBubbleOutline,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            else -> groups.forEach { (label, entries) ->
+                item(key = "group:$label") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (label == Str.historyToday) {
+                            Box(
+                                Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.agent567Extra.amberAccent),
                             )
-                            Agent567AmberBadge("${entries.size}")
                         }
+                        Text(
+                            label,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.agent567Extra.secondaryText,
+                        )
+                        Agent567AmberBadge("${entries.size}")
                     }
-                    // Keep each conversation lazy even when thousands fall into the same date bucket.
-                    itemsIndexed(entries, key = { _, entry -> "session:${entry.id}" }, contentType = { _, _ -> "session" }) { index, item ->
-                        val top = if (index == 0) 16.dp else 0.dp
-                        val bottom = if (index == entries.lastIndex) 16.dp else 0.dp
-                        Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(top, top, bottom, bottom))
-                            .background(MaterialTheme.colorScheme.surface).padding(horizontal = 10.dp)) {
+                }
+                // Keep each conversation lazy even when thousands fall into the same date bucket.
+                itemsIndexed(entries, key = { _, entry -> "session:${entry.id}" }, contentType = { _, _ -> "session" }) { index, item ->
+                    SessionGroupSurface(first = index == 0, last = index == entries.lastIndex) {
+                        Column(Modifier.padding(horizontal = 10.dp)) {
                             ListRow(
-                                title = item.title,
+                                title = item.listTitle,
                                 leading = {
                                     MobileIconTile(
-                                        icon = if (item.isCloud) Icons.Default.CloudQueue else Icons.Default.Computer,
+                                        icon = if (item.isCloud) Icons.Default.Smartphone else Icons.Default.Computer,
                                         accent = item.isCloud,
                                     )
                                 },
-                                subtitle = "${item.sourceLabel} · ${item.timeLabel}",
+                                subtitle = item.listSubtitle(now),
                                 trailing = {
-                                    Box {
-                                        IconButton(onClick = { openMenuSessionId = item.id }) {
-                                            Icon(
-                                                Icons.Default.MoreVert,
-                                                contentDescription = Str.sessionActions,
-                                                tint = MaterialTheme.agent567Extra.secondaryText,
-                                            )
-                                        }
-                                        DropdownMenu(
-                                            expanded = openMenuSessionId == item.id,
-                                            onDismissRequest = { openMenuSessionId = null },
-                                        ) {
-                                            if (item.remoteSessionId == null) {
-                                                DropdownMenuItem(
-                                                    text = { Text(Str.rename) },
-                                                    leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
-                                                    onClick = {
-                                                        openMenuSessionId = null
-                                                        renameTitle = item.title
-                                                        renameTarget = item
-                                                    },
-                                                )
-                                            }
-                                            DropdownMenuItem(
-                                                text = { Text(Str.delete) },
-                                                leadingIcon = { Icon(Icons.Default.DeleteOutline, contentDescription = null) },
-                                                onClick = {
-                                                    openMenuSessionId = null
-                                                    if (confirmBeforeDelete) {
-                                                        deleteTarget = item
-                                                    } else {
-                                                        onDeleteSession(item.id)
-                                                    }
-                                                },
-                                            )
-                                        }
-                                    }
+                                    SessionActions(item, confirmBeforeDelete, onRenameSession, onDeleteSession)
                                 },
                                 onClick = { onOpenSession(item) },
                                 showDivider = index < entries.lastIndex,
@@ -287,7 +235,97 @@ fun SessionsScreen(
             }
         }
     }
+}
 
+@Composable
+internal fun SessionGroupSurface(first: Boolean, last: Boolean, content: @Composable () -> Unit) {
+    val top = if (first) 16.dp else 0.dp
+    val bottom = if (last) 16.dp else 0.dp
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(top, top, bottom, bottom),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        content = content,
+    )
+}
+
+@Composable
+internal fun SessionSearchField(
+    query: String,
+    placeholder: String,
+    onQueryChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val focus = LocalFocusManager.current
+    Agent567TextField(
+        value = query,
+        onValueChange = onQueryChange,
+        modifier = modifier,
+        placeholder = { Text(placeholder) },
+        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
+        trailingIcon = if (query.isEmpty()) null else {
+            {
+                IconButton(onClick = {
+                    onQueryChange("")
+                    focus.clearFocus()
+                }) {
+                    Icon(Icons.Default.Close, "清空搜索")
+                }
+            }
+        },
+    )
+}
+
+@Composable
+internal fun SessionActions(
+    item: SessionListItem,
+    confirmBeforeDelete: Boolean,
+    onRenameSession: (String, String) -> Unit,
+    onDeleteSession: (String) -> Unit,
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+    var renameTarget by remember { mutableStateOf<SessionListItem?>(null) }
+    var deleteTarget by remember { mutableStateOf<SessionListItem?>(null) }
+    var renameTitle by rememberSaveable { mutableStateOf("") }
+    Box {
+        IconButton(onClick = { menuOpen = true }) {
+            Icon(
+                Icons.Default.MoreVert,
+                contentDescription = Str.sessionActions,
+                tint = MaterialTheme.agent567Extra.secondaryText,
+            )
+        }
+        DropdownMenu(
+            expanded = menuOpen,
+            onDismissRequest = { menuOpen = false },
+        ) {
+            if (item.remoteSessionId == null) {
+                DropdownMenuItem(
+                    text = { Text(Str.rename) },
+                    leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                    onClick = {
+                        menuOpen = false
+                        renameTitle = item.title
+                        renameTarget = item
+                    },
+                )
+            }
+            DropdownMenuItem(
+                text = { Text(Str.delete) },
+                leadingIcon = { Icon(Icons.Default.DeleteOutline, contentDescription = null) },
+                onClick = {
+                    menuOpen = false
+                    if (confirmBeforeDelete) {
+                        deleteTarget = item
+                    } else {
+                        onDeleteSession(item.id)
+                    }
+                },
+            )
+        }
+    }
     renameTarget?.let { target ->
         Agent567TextInputDialog(
             title = Str.renameSession,
@@ -314,5 +352,18 @@ fun SessionsScreen(
             },
             onDismiss = { deleteTarget = null },
         )
+    }
+}
+
+@Composable
+internal fun SessionOperationError(message: String, onRetryOperation: () -> Unit, onDismissOperationError: () -> Unit) {
+    androidx.compose.material3.Surface(color = MaterialTheme.colorScheme.errorContainer) {
+        Column(Modifier.fillMaxWidth().padding(12.dp)) {
+            Text(message, color = MaterialTheme.colorScheme.onErrorContainer)
+            androidx.compose.foundation.layout.Row {
+                androidx.compose.material3.TextButton(onClick = onRetryOperation) { Text(Str.retry) }
+                androidx.compose.material3.TextButton(onClick = onDismissOperationError) { Text(Str.close) }
+            }
+        }
     }
 }

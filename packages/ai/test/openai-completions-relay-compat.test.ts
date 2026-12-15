@@ -6,6 +6,7 @@ import {
 	createControlledSseResponse,
 	createProviderTestTransport,
 	emptySseResponse,
+	jsonResponse,
 	sseResponse,
 } from "../src/testing/provider-test-transport.js";
 import type { AssistantMessage, Context, Model, ProviderStreamOptions } from "../src/types.js";
@@ -23,6 +24,59 @@ const context: Context = {
 afterEach(() => vi.useRealTimers());
 
 describe("openai-completions relay compatibility", () => {
+	it("asks a content-negotiating relay for streaming replies across turns and retries", async () => {
+		const requests = Array.from({ length: 3 }, () => ({ headers }: { headers: Headers }, index: number) => {
+			if (headers.get("accept") !== "text/event-stream") return jsonResponse({ choices: [] });
+			return index === 0 ? emptySseResponse() : relaySse([relayChunk({ content: "ok" }, "stop")]);
+		});
+		const transport = createProviderTestTransport(requests);
+		for (const sessionId of ["restored", "new"]) {
+			const result = await streamSimple(relayModel(), context, {
+				...relayOptions(transport.fetch),
+				sessionId,
+				emptyResponseBackoffMs: 0,
+			}).result();
+			expect(textOf(result)).toBe("ok");
+		}
+		expect(transport.requests).toHaveLength(3);
+		for (const request of transport.requests) expect(JSON.parse(request.body ?? "{}").stream).toBe(true);
+	});
+
+	it("does not replay a 200 JSON response as an unmetered empty stream", async () => {
+		const transport = createProviderTestTransport([
+			jsonResponse(
+				{ choices: [{ message: { content: "private response" } }] },
+				{
+					headers: { "content-type": "Application/JSON; charset=utf-8" },
+				},
+			),
+			relaySse([relayChunk({ content: "duplicate" }, "stop")]),
+		]);
+		const result = await streamSimple(relayModel(), context, {
+			...relayOptions(transport.fetch),
+			emptyResponseBackoffMs: 0,
+		}).result();
+		expect(transport.requests).toHaveLength(1);
+		expect(result).toMatchObject({
+			stopReason: "error",
+			failure: { providerCode: "non_stream_response", retryable: false },
+		});
+		expect(JSON.stringify(result)).not.toContain("private response");
+	});
+
+	it("accepts valid deltas despite a mislabeled response and keeps explicit accept headers", async () => {
+		const wire = relaySse([relayChunk({ content: "ok" }, "stop")]);
+		wire.headers.set("content-type", "application/json");
+		const transport = createProviderTestTransport([wire]);
+		const result = await streamSimple(
+			{ ...relayModel(), headers: { aCcEpT: "*/*" } },
+			context,
+			relayOptions(transport.fetch),
+		).result();
+		expect(textOf(result)).toBe("ok");
+		expect(transport.requests[0]?.headers.get("accept")).toBe("*/*");
+	});
+
 	it.each(["wire stream", "stop chunk"])("recovers an unmetered empty %s in the normal chat stream", async (mode) => {
 		const empty = mode === "wire stream" ? emptySseResponse() : relaySse([relayChunk({}, "stop")]);
 		const transport = createProviderTestTransport([empty, relaySse([relayChunk({ content: "recovered" }, "stop")])]);

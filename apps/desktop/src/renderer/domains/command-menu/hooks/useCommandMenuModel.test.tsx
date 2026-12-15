@@ -12,6 +12,7 @@ const sessionSearchState = vi.hoisted(() => ({
 	limited: false,
 	skipped: 0,
 	sources: [],
+	retry: vi.fn(),
 }));
 const useSessionSearch = vi.hoisted(() => vi.fn(() => sessionSearchState));
 const scopeBindings = vi.hoisted(() => ({ current: [] as { key: string; run: () => void }[] }));
@@ -79,6 +80,9 @@ beforeEach(() => {
 	scopeBindings.current = [];
 	sessionSearchState.results = [];
 	sessionSearchState.loading = false;
+	sessionSearchState.error = false;
+	sessionSearchState.skipped = 0;
+	sessionSearchState.retry.mockClear();
 	useSessionSearch.mockClear();
 	projectSessions.current = [];
 	Object.defineProperty(window, "vetta", {
@@ -124,6 +128,67 @@ it("keeps the selection anchored to the id when async session results arrive", a
 	rerender();
 	await waitFor(() => expect(result.current.groups.some((group) => group.key === "sessions")).toBe(true));
 	expect(result.current.selectedId).toBe(anchored);
+});
+
+it("waits for the session search and opens its first hit instead of the marketplace fallback", async () => {
+	const onOpenSession = vi.fn();
+	sessionSearchState.loading = true;
+	const { result, rerender } = renderHook(() => useCommandMenuModel({ onOpenSession }));
+	act(() => result.current.onQueryChange("MapEditor"));
+	press("enter");
+	expect(navigate).not.toHaveBeenCalled();
+	expect(result.current.open).toBe(true);
+	sessionSearchState.results = [sessionResult("/w/map.jsonl", "MapEditor")];
+	rerender();
+	await waitFor(() => expect(result.current.selectedId).toBe("session:/w/map.jsonl"));
+	press("enter");
+	expect(onOpenSession).toHaveBeenCalledWith("/w/proj", "/w/map.jsonl", undefined);
+});
+
+it("keeps a deliberately selected marketplace action while waiting for sessions", () => {
+	sessionSearchState.loading = true;
+	const { result, rerender } = render();
+	act(() => result.current.onQueryChange("MapEditor"));
+	press("arrowdown");
+	sessionSearchState.results = [sessionResult("/w/map.jsonl", "MapEditor")];
+	rerender();
+	expect(result.current.selectedId).toBe("ability:marketplace-search");
+	press("shift+tab");
+	expect(result.current.selectedId).toBe("session:/w/map.jsonl");
+	press("tab");
+	press("enter");
+	expect(navigate).toHaveBeenCalledWith({ to: "/abilities", search: { q: "MapEditor", scope: "discover" } });
+});
+
+it("prefers an actual settings match over the marketplace fallback", () => {
+	const { result } = render();
+	const setting = result.current.groups.find((group) => group.key === "settings")?.items[0];
+	if (!setting) throw new Error("Missing settings entry");
+	act(() => result.current.onQueryChange(setting.title));
+	expect(result.current.selectedId).toBe(setting.id);
+});
+
+it("restores installed abilities after clearing an unfinished lookup", async () => {
+	const list = vi.fn().mockImplementationOnce(() => new Promise(() => {})).mockResolvedValue([]);
+	Object.assign(window.agent567.skills, { list });
+	const { result } = render();
+	act(() => result.current.onQueryChange("first"));
+	act(() => result.current.onQueryChange(""));
+	act(() => result.current.onQueryChange("MapEditor"));
+	await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+});
+
+it.each(["error", "partial"])("offers an in-place retry for a %s search without losing the query", async (kind) => {
+	sessionSearchState.error = kind === "error";
+	sessionSearchState.skipped = kind === "partial" ? 1 : 0;
+	const { result } = render();
+	act(() => result.current.onQueryChange("MapEditor"));
+	await waitFor(() => expect(result.current.selectedId).toBe("sessions:retry"));
+	press("enter");
+	expect(sessionSearchState.retry).toHaveBeenCalledOnce();
+	expect(result.current.open).toBe(true);
+	expect(result.current.query).toBe("MapEditor");
+	expect(navigate).not.toHaveBeenCalled();
 });
 
 it("falls back to the first row only when the anchored id disappears", async () => {
@@ -217,6 +282,26 @@ it("closes on escape and on a second mod+k without navigating", () => {
 	store.set(commandMenuOpenAtom, true);
 	press("escape");
 	expect(store.get(commandMenuOpenAtom)).toBe(false);
+});
+
+it.each(["escape", "mod+k", "backdrop"])("restores the composer and selection after %s", (method) => {
+	const composer = document.createElement("textarea");
+	const search = document.createElement("input");
+	document.body.append(composer, search);
+	try {
+		composer.value = "unfinished";
+		composer.focus();
+		composer.setSelectionRange(2, 5);
+		const { result } = render();
+		search.focus();
+		if (method === "backdrop") act(() => result.current.onClose());
+		else press(method);
+		expect(document.activeElement).toBe(composer);
+		expect([composer.selectionStart, composer.selectionEnd]).toEqual([2, 5]);
+	} finally {
+		composer.remove();
+		search.remove();
+	}
 });
 
 it("clears the query when closed so the next open starts empty", async () => {

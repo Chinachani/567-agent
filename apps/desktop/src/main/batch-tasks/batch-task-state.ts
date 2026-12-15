@@ -1,9 +1,10 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { readFile } from "node:fs/promises";
 import type { SessionExecutionMode } from "@567agent/runtime-core";
-import { existingProjectStatePath } from "../config/project-state-paths.js";
+import { atomicWriteJSONAsync } from "@567agent/toolkit/atomic-write";
+import { existingProjectStatePath, projectStatePath } from "../config/project-state-paths.js";
 import { getAppLogger } from "../logger.js";
 import { discoverBatchProjects } from "./batch-task-storage";
+import { serializeProjectOperation } from "./queue.js";
 
 const log = getAppLogger("batch-state");
 
@@ -26,43 +27,46 @@ export type ProjectTaskStates = Record<string, BatchTaskState>;
 // ─── Per-project cache ───
 
 const cachedStates = new Map<string, ProjectTaskStates>();
-const saveTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
-function statesPath(projectDir: string): string {
-	return join(projectDir, ".567agent", "task-states.json");
-}
-
-export async function loadProjectTaskStates(projectDir: string): Promise<ProjectTaskStates> {
-	const cached = cachedStates.get(projectDir);
-	if (cached) return cached;
-
-	let states: ProjectTaskStates = {};
+async function readProjectTaskStates(projectDir: string): Promise<ProjectTaskStates> {
 	try {
 		const data = await readFile(existingProjectStatePath(projectDir, "task-states.json"), "utf-8");
-		states = JSON.parse(data) as ProjectTaskStates;
-	} catch {
-		// file doesn't exist yet
+		const states: unknown = JSON.parse(data);
+		if (!states || typeof states !== "object" || Array.isArray(states)) throw new Error("Invalid batch task states");
+		return states as ProjectTaskStates;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+		throw error;
 	}
+}
+
+async function readCachedStates(projectDir: string): Promise<ProjectTaskStates> {
+	const cached = cachedStates.get(projectDir);
+	if (cached) return cached;
+	const states = await readProjectTaskStates(projectDir);
 	cachedStates.set(projectDir, states);
 	return states;
 }
 
-async function saveProjectTaskStates(projectDir: string, states: ProjectTaskStates): Promise<void> {
-	const dir = join(projectDir, ".567agent");
-	await mkdir(dir, { recursive: true });
-	await writeFile(statesPath(projectDir), JSON.stringify(states, null, 2), "utf-8");
-}
+export const loadProjectTaskStates = serializeProjectOperation(readCachedStates);
 
-function scheduleFlush(projectDir: string): void {
-	if (saveTimers.has(projectDir)) return;
-	const timer = setTimeout(async () => {
-		saveTimers.delete(projectDir);
-		const states = cachedStates.get(projectDir);
-		if (states) {
-			await saveProjectTaskStates(projectDir, states);
+const changeStates = serializeProjectOperation(
+	async (projectDir: string, change: (states: ProjectTaskStates) => boolean) => {
+		const states = { ...(await readCachedStates(projectDir)) };
+		if (!change(states)) return;
+		try {
+			await atomicWriteJSONAsync(projectStatePath(projectDir, "task-states.json"), states);
+			cachedStates.set(projectDir, states);
+		} catch (error) {
+			cachedStates.delete(projectDir);
+			throw error;
 		}
-	}, 50);
-	saveTimers.set(projectDir, timer);
+	},
+);
+
+// Called only inside a queued reset or deletion, after all previous state writes have settled.
+export function releaseProjectTaskStates(projectDir: string): void {
+	cachedStates.delete(projectDir);
 }
 
 export async function getTaskState(projectDir: string, taskId: string): Promise<BatchTaskState | undefined> {
@@ -71,21 +75,18 @@ export async function getTaskState(projectDir: string, taskId: string): Promise<
 }
 
 export async function saveTaskState(projectDir: string, taskId: string, state: BatchTaskState): Promise<void> {
-	const states = await loadProjectTaskStates(projectDir);
-	states[taskId] = state;
-	log.debug(`State scheduled to save: project=${projectDir}, task=${taskId}, status=${state.status}`);
-	scheduleFlush(projectDir);
+	await changeStates(projectDir, (states) => {
+		states[taskId] = state;
+		return true;
+	});
 }
 
 export async function deleteTaskState(projectDir: string, taskId: string): Promise<void> {
-	const states = await loadProjectTaskStates(projectDir);
-	delete states[taskId];
-	scheduleFlush(projectDir);
-}
-
-export async function clearAllTaskStates(projectDir: string): Promise<void> {
-	cachedStates.set(projectDir, {});
-	scheduleFlush(projectDir);
+	await changeStates(projectDir, (states) => {
+		if (!states[taskId]) return false;
+		delete states[taskId];
+		return true;
+	});
 }
 
 export async function updateTaskState(
@@ -93,47 +94,28 @@ export async function updateTaskState(
 	taskId: string,
 	patch: Partial<BatchTaskState>,
 ): Promise<void> {
-	const states = await loadProjectTaskStates(projectDir);
-	if (states[taskId]) {
-		states[taskId] = {
-			...states[taskId],
-			...patch,
-			lastModified: Date.now(),
-		};
-		scheduleFlush(projectDir);
-	}
+	await changeStates(projectDir, (states) => {
+		if (!states[taskId]) return false;
+		states[taskId] = { ...states[taskId], ...patch, lastModified: Date.now() };
+		return true;
+	});
 }
 
 export async function recoverRunningTasks(): Promise<void> {
-	log.info(`recoverRunningTasks: checking for stale running tasks`);
-	const projectDirs = await discoverBatchProjects();
-	let modified = false;
-
-	for (const projectDir of projectDirs) {
-		const states = await loadProjectTaskStates(projectDir);
-		let projectModified = false;
-
-		for (const taskId of Object.keys(states)) {
-			const state = states[taskId];
-			if (state.status === "running") {
-				log.warn(`Recovering stale task ${taskId} (project ${projectDir})`);
-				state.status = "failed";
-				state.error = "应用异常退出";
-				state.completedAt = Date.now();
-				state.lastModified = Date.now();
-				projectModified = true;
-				modified = true;
-			}
+	for (const projectDir of await discoverBatchProjects()) {
+		try {
+			await changeStates(projectDir, (states) => {
+				let changed = false;
+				for (const [id, state] of Object.entries(states)) {
+					if (state.status !== "running") continue;
+					const now = Date.now();
+					states[id] = { ...state, status: "failed", error: "应用异常退出", completedAt: now, lastModified: now };
+					changed = true;
+				}
+				return changed;
+			});
+		} catch {
+			log.warn(`Cannot recover task states in ${projectDir}`);
 		}
-
-		if (projectModified) {
-			await saveProjectTaskStates(projectDir, states);
-		}
-	}
-
-	if (modified) {
-		log.info(`Stale tasks recovered and saved`);
-	} else {
-		log.info(`No stale running tasks found`);
 	}
 }

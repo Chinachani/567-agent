@@ -13,7 +13,7 @@
 
 - `plugin-sdk/`：插件运行时 API 和类型。
 - `plugin-vite/`：插件 Vite 配置与 zip 打包工具。
-- `plugin-cli/`：从 npm 包、本地 .vettapkg（兼容旧 .zip）或 URL 安装插件的公开 CLI。
+- `plugin-cli/`：从 npm 包、本地 `.567plugin`（兼容旧 `.vettapkg` 和 `.zip`）或 URL 安装插件的公开 CLI。
 - `presets/`：随 567 Agent 发布的系统插件。
 - `externals/`：不随 App 打包的外置插件示例。
 
@@ -47,14 +47,14 @@ Preset 不会安装到 `~/.567agent/plugins`。
 
 ```json
 {
-  "name": "@example/vetta-plugin-demo",
+  "name": "@example/567-plugin-demo",
   "version": "1.0.0",
-  "files": ["release/vetta-plugin.vettapkg"],
-  "vetta": {
+  "files": ["release/567-plugin.567plugin"],
+  "agent567": {
     "schemaVersion": 1,
     "type": "desktop-plugin",
     "pluginId": "demo",
-    "archive": "release/vetta-plugin.vettapkg"
+    "archive": "release/567-plugin.567plugin"
   }
 }
 ```
@@ -69,7 +69,7 @@ vettaPluginFederation({
 发布 npm 包后，用户需要先启动 567 Agent，再执行：
 
 ```bash
-npx @vetta-org/plugin-cli add @example/vetta-plugin-demo
+npx @vetta-org/plugin-cli add @example/567-plugin-demo
 ```
 
 CLI 使用 `npm pack --ignore-scripts` 获取包，校验 npm 元数据后仅提取声明的 zip；
@@ -80,7 +80,7 @@ Desktop 会再次校验摘要、插件 id 与版本，然后沿用现有授权�
 上游能力本身以 Agent CLI 为产品面时，插件可用 `plugin.json#providers.cli` 声明宿主需要准备的 executable、探测 argv
 和安装命令。用户启用插件后，Desktop 展示真实的检查、安装、验证与失败状态；全部 Provider 就绪前不会发布该插件的
 Agent 贡献。插件 Renderer 通过 `ctx.cliProviders` 订阅状态、重试或启动上游原生配置流程，Agent 则继续通过已有 Shell
-直接使用 CLI，不增加 Vetta Action、MCP 或自定义 Tool。
+直接使用 CLI，不增加 567 Agent Action、MCP 或自定义 Tool。
 
 能力专属的安装与配置界面使用 `ctx.ui.registerAbilityDetailSlot`，由宿主固定渲染在匹配 slug 的能力详情页 Header 下方。
 停用或卸载插件会停止宿主持有的进程，但不会卸载全局 CLI 或清除上游凭据。完整决策见

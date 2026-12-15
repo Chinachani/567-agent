@@ -1,9 +1,8 @@
 import { stat } from "node:fs/promises";
-import { join } from "node:path";
+import { basename } from "node:path";
 import type { RuntimeHost } from "@567agent/runtime-core";
 import { recordBatchProjectCreated } from "../app-monitor/app-monitor-service.js";
 import type { ExecutionModeOverride } from "../execution-mode.js";
-import { readDesktopConfig } from "../ipc/fs.js";
 import { getAppLogger } from "../logger.js";
 import {
 	abortTask as abortTaskExecutor,
@@ -15,7 +14,7 @@ import {
 	isTaskRunning,
 	removeFromPending,
 } from "./batch-task-executor.js";
-import { clearAllTaskStates, deleteTaskState, recoverRunningTasks } from "./batch-task-state.js";
+import { deleteTaskState, recoverRunningTasks } from "./batch-task-state.js";
 import {
 	type BatchProject,
 	type BatchSkillRef,
@@ -218,14 +217,6 @@ export class BatchTaskService {
 			throw new BatchTaskServiceError("BATCH_PROJECT_FOLDERS_REQUIRED", "创建批量项目至少需要一个源目录。");
 		}
 
-		const config = await readDesktopConfig();
-		const projectDir = join(config.workspacePath, name);
-		const existing = await stat(projectDir).catch(() => undefined);
-		if (existing) {
-			throw new BatchTaskServiceError("BATCH_PROJECT_ALREADY_EXISTS", "同名项目目录已经存在。", {
-				projectId: projectDir,
-			});
-		}
 		await this.assertDirectories(data.folders);
 
 		const project = await createProjectStorage(
@@ -239,7 +230,14 @@ export class BatchTaskService {
 			data.notifyEnabled,
 			data.timeoutMinutes,
 			data.skill,
-		);
+		).catch((error: NodeJS.ErrnoException) => {
+			if (error.code !== "EEXIST" || error.syscall !== "mkdir" || !error.path || basename(error.path) !== name) {
+				throw error;
+			}
+			throw new BatchTaskServiceError("BATCH_PROJECT_ALREADY_EXISTS", "同名项目目录已经存在。", {
+				projectId: error.path,
+			});
+		});
 		recordBatchProjectCreated();
 		return projectForClient(project);
 	}
@@ -383,7 +381,6 @@ export class BatchTaskService {
 		for (const task of project.tasks) {
 			await this.deleteSessionIfPresent(task, runtime);
 		}
-		await clearAllTaskStates(projectId);
 		await resetProjectFiles(projectId);
 
 		const refreshedProject = await this.requireProject(projectId);

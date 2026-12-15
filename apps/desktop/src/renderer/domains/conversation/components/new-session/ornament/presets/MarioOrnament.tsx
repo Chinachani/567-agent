@@ -1,5 +1,6 @@
 import { PixelMarioBlocks } from "@shared/components/mario/PixelMarioBlocks";
 import { SPRITE_SIZE } from "@shared/components/mario/mario-sprites";
+import { readPreference, writePreference } from "@shared/lib/local-preferences";
 import { motion, useReducedMotion } from "motion/react";
 import { useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -11,7 +12,7 @@ const MARIO_BLOCK = SPRITE_SIZE * MARIO_UNIT;
 /** 整排 120px，介于 Vivi（144/480）与星轨（96/360）之间，门槛也按宽度取中间一档。 */
 const MARIO_MIN_SLOT_WIDTH = 420;
 /** 顶没顶过记在本地：换台机器重新顶一次无所谓，不值得占一条设置项。 */
-const MARIO_POPPED_STORAGE_KEY = "vetta-new-session-mario-popped";
+const MARIO_POPPED_STORAGE_KEY = "agent567-new-session-mario-popped";
 
 interface MarioOrnamentProps {
 	autoplay: boolean;
@@ -35,7 +36,7 @@ export function MarioOrnament({ autoplay, mounted }: MarioOrnamentProps): JSX.El
 	const handleHit = useCallback(() => {
 		setPopped((current) => {
 			const next = !current;
-			window.localStorage.setItem(MARIO_POPPED_STORAGE_KEY, String(next));
+			writePreference(MARIO_POPPED_STORAGE_KEY, String(next));
 			return next;
 		});
 	}, []);
@@ -71,5 +72,5 @@ export function MarioOrnament({ autoplay, mounted }: MarioOrnamentProps): JSX.El
 
 function readMarioPopped(): boolean {
 	// 默认没顶过：一上来就把蘑菇挂在半空，会让人以为这是张贴图而不是能顶的砖块。
-	return window.localStorage.getItem(MARIO_POPPED_STORAGE_KEY) === "true";
+	return readPreference(MARIO_POPPED_STORAGE_KEY) === "true";
 }

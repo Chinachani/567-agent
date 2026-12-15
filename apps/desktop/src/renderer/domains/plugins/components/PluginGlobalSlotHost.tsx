@@ -466,13 +466,13 @@ export function PluginGlobalSlotHost(): JSX.Element | null {
 	if (slots.length === 0) return null;
 
 	return (
-		<div className="contents vetta-plugin-host">
+		<div className="contents agent567-plugin-host">
 			{slots.map((slot) => {
 				const SlotComponent = slot.component;
 				const pluginId = slot.id.slice(0, slot.id.indexOf(":"));
 				return (
 					<PluginSlotErrorBoundary key={slot.id} pluginSlotId={slot.id}>
-						<div className="contents vetta-plugin" data-vetta-plugin-slot={slot.id}>
+						<div className="contents agent567-plugin" data-agent567-plugin-slot={slot.id}>
 							<PluginI18nBoundary pluginId={pluginId}>
 								<SlotComponent />
 							</PluginI18nBoundary>

@@ -13,7 +13,7 @@ import (
 	"strings"
 	"sync"
 
-	"vetta-ssh-helper/internal/protocol"
+	"567-agent-ssh-helper/internal/protocol"
 )
 
 // Mutations through this helper share a lock so revision checking and publication
@@ -261,7 +261,7 @@ func fsWriteFile(p writeFileParams) (any, *protocol.Error) {
 		}
 	}
 	// Same directory, so the rename stays on one filesystem and is atomic.
-	temp, err := os.CreateTemp(filepath.Dir(target), "."+filepath.Base(target)+".vetta-tmp-*")
+	temp, err := os.CreateTemp(filepath.Dir(target), "."+filepath.Base(target)+".567agent-tmp-*")
 	if err != nil {
 		return nil, mapFsError(err)
 	}

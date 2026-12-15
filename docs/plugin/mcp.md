@@ -149,4 +149,4 @@ App 继承可信 Renderer 能力或 MCP 凭据。
 
 ## 参考实现
 
-- `packages/plugins/externals/cowart-vetta`：活动面板 + 插件内聚 MCP（画布工具）
+- `packages/plugins/externals/cowart-agent567`：活动面板 + 插件内聚 MCP（画布工具）

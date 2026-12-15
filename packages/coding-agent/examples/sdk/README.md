@@ -37,7 +37,7 @@ import {
 } from "@567agent/coding-agent/sdk";
 
 const cwd = process.cwd();
-const conversationDir = join(cwd, ".vetta", "conversations");
+const conversationDir = join(cwd, ".567agent", "conversations");
 const model = getModel("anthropic", "claude-opus-4-5");
 
 const { session, diagnostics } = await createCodingAgentSession({

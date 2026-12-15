@@ -145,10 +145,10 @@ export function buildInnoUpdateArguments(
 		"/NOCLOSEAPPLICATIONS",
 		"/NORESTARTAPPLICATIONS",
 		"/SP-",
-		"/VETTAUPDATE=true",
-		`/VETTASTOREROOT=${storeRoot}`,
-		`/VETTADATAROOT=${dataRoot}`,
-		`/VETTAPROGRESS=${progressPath}`,
+		"/AGENT567UPDATE=true",
+		`/AGENT567STOREROOT=${storeRoot}`,
+		`/AGENT567DATAROOT=${dataRoot}`,
+		`/AGENT567PROGRESS=${progressPath}`,
 		`/LOG=${logPath}`,
 	];
 }

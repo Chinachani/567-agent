@@ -21,7 +21,6 @@ import org.agent567.android.ui.remote.RemoteFullscreenOrientation
 import org.agent567.android.ui.remote.RemoteTouchLayer
 import org.agent567.android.ui.remote.RemoteFullscreenToolbar
 import org.agent567.android.ui.remote.RemoteKeyboardShortcuts
-import org.agent567.android.ui.remote.RemoteKeyboardQuickKeys
 import org.junit.Rule
 import org.junit.runner.RunWith
 import kotlin.test.*
@@ -35,12 +34,12 @@ class RemoteTouchScreenTest {
     private val relativeMoves = mutableListOf<Pair<Float, Float>>()
     private var transform by mutableStateOf(RemoteViewTransform())
 
-    private fun showControls(relative: Boolean = false) {
+    private fun showControls(relative: Boolean = false, swipeToScroll: Boolean = true) {
         composeRule.setContent {
             RemoteTouchLayer(1920, 1080, transform, { transform = it },
                 { t, p, b, a -> inputs += Input(t, p, b, a) }, { x, y -> scrolls += x to y }, { _, _ -> },
                 Modifier.size(300.dp, 200.dp).testTag("remote"), trackpadMode = relative,
-                onRelativePointer = { x, y -> relativeMoves += x to y })
+                onRelativePointer = { x, y -> relativeMoves += x to y }, swipeToScroll = swipeToScroll)
         }
     }
 
@@ -95,7 +94,8 @@ class RemoteTouchScreenTest {
         }
         composeRule.onNodeWithContentDescription(Str.remoteExpandControls).performClick()
         composeRule.onNodeWithText(Str.remoteTrackpad).performScrollTo().performClick()
-        composeRule.onNodeWithText("${Str.remoteTouch} · ${Str.remoteTouchOption}").assertIsEnabled().performClick()
+        composeRule.onNode(hasText(Str.remoteTouch) and hasAnyAncestor(isDialog()))
+            .assertIsDisplayed().assertIsNotSelected().assertIsEnabled().performClick()
         composeRule.onNodeWithTag("tablet").performTouchInput { click(Offset(width * .75f, centerY)) }
         composeRule.runOnIdle {
             assertTrue(direct)
@@ -117,7 +117,7 @@ class RemoteTouchScreenTest {
 
     @Test fun primaryKeyboardKeysStayVisibleWithoutOpeningTheToolsPanel() {
         val keys = mutableListOf<Pair<String, String>>()
-        composeRule.setContent { RemoteKeyboardQuickKeys(onKey = { key, action -> keys += key to action }) }
+        composeRule.setContent { RemoteKeyboardShortcuts(onKey = { key, action -> keys += key to action }) }
 
         composeRule.onNodeWithText("Tab").performClick()
         composeRule.onNodeWithText("Enter").performClick()
@@ -158,7 +158,7 @@ class RemoteTouchScreenTest {
             assertEquals(listOf("Backspace" to "down", "Backspace" to "up"), keys)
             connection
         }
-        composeRule.onNodeWithText(Str.remoteHideKeyboard).performClick()
+        composeRule.onNodeWithContentDescription(Str.remoteHideKeyboard).performClick()
         composeRule.runOnIdle { assertFalse(connection.commitText("stale", 1)); assertEquals(listOf("中"), texts) }
     }
 
@@ -171,8 +171,34 @@ class RemoteTouchScreenTest {
         }
     }
 
-    @Test fun aTapAndADragSendDistinctCompleteMouseGestures() {
+    @Test fun tabletSwipeScrollsAtContactAndHoldingFirstStillDrags() {
         showControls()
+        composeRule.onNodeWithTag("remote").performTouchInput {
+            down(Offset(width * .75f, centerY))
+            moveTo(Offset(width * .75f, centerY - 60))
+            advanceEventTime(800)
+            moveTo(Offset(width * .75f, centerY - 90))
+            up()
+        }
+        composeRule.runOnIdle {
+            assertEquals("pointer.move", inputs.single().type)
+            assertTrue(inputs.single().position.x in .74f.. .76f)
+            assertTrue(scrolls.isNotEmpty() && scrolls.all { it.second > 0f })
+            inputs.clear()
+            scrolls.clear()
+        }
+        composeRule.onNodeWithTag("remote").performTouchInput {
+            down(center); advanceEventTime(800); moveTo(Offset(centerX + 50, centerY)); up()
+        }
+        composeRule.runOnIdle {
+            assertEquals(listOf("down", null, "up"), inputs.map { it.action })
+            assertTrue(inputs.last().position.x > inputs.first().position.x)
+            assertTrue(scrolls.isEmpty())
+        }
+    }
+
+    @Test fun aTapAndADragSendDistinctCompleteMouseGestures() {
+        showControls(swipeToScroll = false)
         composeRule.onNodeWithTag("remote").performTouchInput { click(center) }
         composeRule.runOnIdle { assertEquals(listOf("down", "up"), inputs.map { it.action }); inputs.clear() }
         composeRule.onNodeWithTag("remote").performTouchInput { swipe(Offset(centerX - 60, centerY), Offset(centerX + 60, centerY)) }
@@ -197,7 +223,7 @@ class RemoteTouchScreenTest {
     }
 
     @Test fun cancelledDragReleasesTheMouseAndBlackMarginsIgnoreTaps() {
-        showControls()
+        showControls(swipeToScroll = false)
         composeRule.onNodeWithTag("remote").performTouchInput { click(Offset(centerX, 1f)) }
         composeRule.runOnIdle { assertTrue(inputs.isEmpty()) }
         composeRule.onNodeWithTag("remote").performTouchInput {
@@ -207,7 +233,7 @@ class RemoteTouchScreenTest {
     }
 
     @Test fun addingASecondFingerReleasesAnExistingDragWithoutAnotherClick() {
-        showControls()
+        showControls(swipeToScroll = false)
         composeRule.onNodeWithTag("remote").performTouchInput {
             down(0, center); moveTo(0, Offset(centerX + 50, centerY))
             down(1, Offset(centerX - 50, centerY)); moveTo(1, Offset(centerX - 80, centerY))
@@ -234,8 +260,9 @@ class RemoteTouchScreenTest {
         composeRule.setContent { RemoteFullscreenToolbar(true, false, false, "5 ms", "", {}, {}, {}, {}) }
         composeRule.onNodeWithContentDescription(Str.remoteExpandControls).performClick()
         composeRule.onNodeWithText(Str.remoteTrackpad).performScrollTo().performClick()
-        composeRule.onNodeWithText(org.agent567.android.ui.i18n.Str.remoteDirectUnavailable).assertIsDisplayed()
-        composeRule.onNodeWithText("${Str.remoteTouch} · ${Str.remoteTouchOption}").assertIsNotEnabled()
+        composeRule.onNodeWithText(Str.remoteDirectUnavailable).assertIsDisplayed()
+        composeRule.onNode(hasText(Str.remoteTouch) and hasAnyAncestor(isDialog()))
+            .performScrollTo().assertIsDisplayed().assertIsNotEnabled()
     }
 
     @Test fun threeFingerPanMovesOnlyTheZoomedView() {
@@ -253,12 +280,18 @@ class RemoteTouchScreenTest {
 
     @Test fun absoluteHostOffersDirectTouchAsAnExplicitChoice() {
         var direct by mutableStateOf(false)
-        composeRule.setContent { RemoteFullscreenToolbar(false, direct, false, "5 ms", "", {}, { direct = it }, {}, {}) }
+        var scroll by mutableStateOf(true)
+        composeRule.setContent { RemoteFullscreenToolbar(false, direct, false, "5 ms", "", {}, { direct = it }, {}, {},
+            swipeToScroll = scroll, onSwipeToScroll = { scroll = it }) }
         composeRule.onNodeWithContentDescription(Str.remoteExpandControls).performClick()
         composeRule.onNodeWithText(Str.remoteTrackpad).performScrollTo().performClick()
-        composeRule.onNodeWithText("${Str.remoteTouch} · ${Str.remoteTouchOption}").performClick()
+        composeRule.onNode(hasText(Str.remoteTouch) and hasAnyAncestor(isDialog())).assertIsDisplayed().performClick()
         composeRule.onNodeWithText(Str.remoteTouch).assertIsDisplayed()
-        composeRule.runOnIdle { assertTrue(direct) }
+        composeRule.onNodeWithText(Str.remoteTouch).performClick()
+        composeRule.onNode(hasText(Str.remoteTouch) and hasAnyAncestor(isDialog())).assertIsSelected()
+        composeRule.onNodeWithText(Str.remoteSwipeScroll).performScrollTo().assertIsOn().performClick()
+        composeRule.onNodeWithText(Str.remoteSwipeDragHint).assertExists()
+        composeRule.runOnIdle { assertTrue(direct); assertFalse(scroll) }
     }
 
     @Test fun aLongPressOffersTheRemoteRightButton() {

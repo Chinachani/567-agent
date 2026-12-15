@@ -234,6 +234,21 @@ it("confirms removal, keeps data on cancel, and leaves failed deletes available 
 	await waitFor(() => expect(disk.providers["my-proxy"]).toBeUndefined());
 });
 
+it("rejects drawing defaults and keeps the provider editable when saving old settings", async () => {
+	const hook = await addProvider("https://example.test/v1");
+	const models = [{ id: "vision" }, { id: "legacy", modelId: "relay/banana-pro/v2" }, { id: "chat" }];
+	await act(async () =>
+		hook.result.current.saveConfig({ providers: { "my-proxy": { models } }, defaultModel: "my-proxy/vision" }),
+	);
+	await act(async () => hook.result.current.onSetDefaultModel("my-proxy", "legacy"));
+	expect(disk.defaultModel).toBe("my-proxy/vision");
+	await act(async () => hook.result.current.onChangeDefaultModel("my-proxy/chat"));
+	expect(disk.defaultModel).toBe("my-proxy/chat");
+	await act(async () => hook.result.current.saveConfig({ ...disk, defaultModel: "my-proxy/legacy" }));
+	expect(disk.defaultModel).toBeUndefined();
+	expect(disk.providers["my-proxy"].models).toEqual(models);
+});
+
 it("confirms deleting a model and clears its default only after confirmation", async () => {
 	const hook = await addProvider("https://example.test/v1");
 	await act(async () =>

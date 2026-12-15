@@ -172,8 +172,8 @@ const HOME_SECRETS = [
 	"Library/Cookies",
 ];
 
-/** Under `~/.vetta` only these hold things the phone should see: session workspaces, uploads, knowledge. */
-const VETTA_READABLE = new Set(["conversation", "workspace", "im-gateway", "knowledges", "remote-uploads"]);
+/** Under `~/.567agent` only these hold things the phone should see: session workspaces, uploads, knowledge. */
+const AGENT_HOME_READABLE = new Set(["conversation", "workspace", "im-gateway", "knowledges", "remote-uploads"]);
 
 function segments(value: string): string[] {
 	return value.split(/[\\/]+/).filter(Boolean);
@@ -190,7 +190,7 @@ export function isBlockedForPhone(target: string, context: Pick<RemotePathContex
 	const checkedParts = context.path.sep === "\\" && !remote ? parts.map((part) => part.toLowerCase()) : parts;
 	if (checkedParts.some((part) => SECRET_DIRECTORIES.has(part))) return true;
 	const stateDirectory = checkedParts.findIndex((part) => part === ".567agent" || part === ".vetta");
-	if (stateDirectory >= 0 && !VETTA_READABLE.has(checkedParts[stateDirectory + 1] ?? "")) return true;
+	if (stateDirectory >= 0 && !AGENT_HOME_READABLE.has(checkedParts[stateDirectory + 1] ?? "")) return true;
 	if (remote) {
 		// Remote home is not the desktop home; match sensitive suffixes at any depth.
 		const value = `/${checkedParts.join("/")}/`;

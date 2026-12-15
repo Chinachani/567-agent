@@ -140,7 +140,7 @@ describe("image generation media tools", () => {
 
 		await expect(
 			tool<GenerateToolInput>("generate-image").handler(toolContext({ prompt: "draw a fox", size: "1280x720" })),
-		).resolves.toMatchObject({ ok: true, images: [image] });
+		).resolves.toMatchObject({ ok: true, images: [image], summary: expect.stringContaining("<agent567-images>") });
 		expect(submit).toHaveBeenCalledWith({
 			operation: "generate",
 			providerId: "desktop-app:api567",

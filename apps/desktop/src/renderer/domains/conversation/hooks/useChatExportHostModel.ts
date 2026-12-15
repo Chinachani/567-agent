@@ -1,3 +1,5 @@
+import { i18n } from "@shared/i18n";
+import { ipcErrorMessage } from "@shared/lib/ipc-error";
 import type { ChatConversationItem } from "@shared/store/atoms";
 import { authUserAtom } from "@shared/store/auth-atoms";
 import { useAtomValue } from "jotai";
@@ -11,8 +13,8 @@ function nextPaint(): Promise<void> {
 }
 
 function safeFileName(value: string): string {
-	const normalized = value.trim().replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_");
-	return `${normalized || "567 Agent 会话"}.html`;
+	const normalized = value.replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_");
+	return `${normalized}.html`;
 }
 
 export interface ChatExportHostModel {
@@ -38,13 +40,19 @@ export function useChatExportHostModel({
 				await nextPaint();
 				const root = rootRef.current;
 				if (!root || cancelled) return;
-				const html = await buildChatHtmlDocument(root, title, authUser?.nickname);
+				const exportTitle = title.trim() || i18n.t("chat:chatExport.defaultSessionName");
+				const html = await buildChatHtmlDocument(root, exportTitle, authUser?.nickname);
 				if (cancelled) return;
-				await window.agent567.dialog.saveHtml(safeFileName(title), html);
+				await window.agent567.dialog.saveHtml(safeFileName(exportTitle), html);
 			} catch (error) {
-				console.error("[ChatExport] export failed", error);
+				const reason = ipcErrorMessage(error);
+				console.error(
+					"[ChatExport] export failed",
+					error instanceof Error && error.message === reason ? error : reason,
+				);
 				if (!cancelled) {
-					alert(error instanceof Error ? `导出失败：${error.message}` : "导出失败");
+					const failureTitle = i18n.t("project:exportDialog.failedTitle");
+					alert(error instanceof Error && reason ? `${failureTitle}\n${reason}` : failureTitle);
 				}
 			} finally {
 				if (!cancelled) onFinished();

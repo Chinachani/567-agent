@@ -169,7 +169,10 @@ object OpenAiSseParser {
             }
 
             if (textToEmit.isNotEmpty()) {
-                listOf(ChatStreamEvent.Delta(textToEmit, providerSources(message?.get("annotations") ?: delta?.get("annotations"), nested = true))) + usageEvents + ChatStreamEvent.Done
+                val reason = (firstChoice?.get("finish_reason") as? JsonPrimitive)?.contentOrNull
+                val deltaEvent = ChatStreamEvent.Delta(textToEmit, providerSources(message?.get("annotations") ?: delta?.get("annotations"), nested = true))
+                val finish = if (reason == "length") listOf(ChatStreamEvent.Finished(reason)) else emptyList()
+                listOf(deltaEvent) + usageEvents + finish + ChatStreamEvent.Done
             } else {
                 if (choices == null) usageEvents else usageEvents + ChatStreamEvent.Done
             }
@@ -197,8 +200,11 @@ class OpenAiSseStreamParser {
     )
     private val pending = linkedMapOf<Int, PendingToolCall>()
     private var totalToolArgumentChars = 0
+    private var lastToolCalls: List<org.agent567.android.core.model.ChatToolCall> = emptyList()
     internal var toolActivityCount = 0L
         private set
+
+    internal fun completedToolCalls(): List<org.agent567.android.core.model.ChatToolCall> = lastToolCalls
 
     fun parseLine(line: String): List<ChatStreamEvent> {
         val trimmed = line.trim()
@@ -259,15 +265,19 @@ class OpenAiSseStreamParser {
     }
 
     private fun flushTools(): List<ChatStreamEvent> {
+        // A trailing [DONE] must not clear the batch already flushed by finish_reason.
+        if (pending.isEmpty()) return emptyList()
         val calls = mutableListOf<ChatStreamEvent>()
         for (call in pending.values) {
             val arguments = call.arguments.toString()
             if (call.id.isBlank() || call.name.isBlank() || arguments.isBlank()) {
+                lastToolCalls = emptyList()
                 clearTools()
                 return listOf(ChatStreamEvent.Error(Agent567Exception.Protocol("工具调用缺少完整参数")))
             }
             val parsed = runCatching { Agent567Json.parseToJsonElement(arguments) }.getOrNull()
             if (parsed !is kotlinx.serialization.json.JsonObject) {
+                lastToolCalls = emptyList()
                 clearTools()
                 return listOf(ChatStreamEvent.Error(Agent567Exception.Protocol("工具调用参数必须是有效 JSON 对象")))
             }
@@ -277,6 +287,13 @@ class OpenAiSseStreamParser {
                 toolName = call.name,
                 arguments = arguments,
             )
+        }
+        lastToolCalls = calls.mapNotNull { event ->
+            val tool = event as? ChatStreamEvent.Tool
+            val id = tool?.toolCallId ?: return@mapNotNull null
+            val name = tool.toolName
+            val arguments = tool.arguments ?: return@mapNotNull null
+            org.agent567.android.core.model.ChatToolCall(id, name, arguments)
         }
         clearTools()
         return calls

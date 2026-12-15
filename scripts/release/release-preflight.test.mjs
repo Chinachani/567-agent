@@ -22,7 +22,7 @@ const facts = (overrides = {}) => ({
 	dirty: "",
 	head: "abc1234 chore(release): 合并 dev 发布 v0.5.70",
 	commitCount: 12,
-	pluginChanges: ["vetta-ui-design 0.7.6 → 0.7.8"],
+	pluginChanges: ["agent567-ui-design 0.7.6 → 0.7.8"],
 	...overrides,
 });
 
@@ -33,7 +33,7 @@ describe("release preflight", () => {
 		expect(warnings).toEqual([]);
 		expect(summary.join("\n")).toContain("将发布 v0.5.70（修订号升级，上一个版本 v0.5.69）");
 		expect(summary.join("\n")).toContain("新增 2 条 / 修复 1 条");
-		expect(summary.join("\n")).toContain("vetta-ui-design 0.7.6 → 0.7.8");
+		expect(summary.join("\n")).toContain("agent567-ui-design 0.7.6 → 0.7.8");
 	});
 
 	// desktop-release 对版本号不符的 tag 只会静默跳过，这一项必须在推 tag 前拦住。

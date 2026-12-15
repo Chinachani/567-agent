@@ -21,7 +21,7 @@ export class BrowserSessionRegistry {
 		sessionId?: string;
 	}): BrowserSessionRecord {
 		const session: BrowserSession = {
-			id: input.sessionId ?? `vetta-${randomUUID()}`,
+			id: input.sessionId ?? `agent567-${randomUUID()}`,
 			source: input.source,
 			profile: input.profile,
 			headed: input.headed,

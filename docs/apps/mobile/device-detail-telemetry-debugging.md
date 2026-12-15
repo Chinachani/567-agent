@@ -143,7 +143,7 @@ bun run check
 bun run --cwd apps/desktop build:dev-processes
 
 Set-Location apps/mobile
-./gradlew.bat :androidApp:assembleDebug --no-daemon
+./gradlew.bat :androidApp:assembleDebugTest --no-daemon
 ```
 
 `bun run check` 不运行测试，因此不能替代两个定向行为测试。
@@ -154,15 +154,14 @@ Set-Location apps/mobile
 
 ```powershell
 $adb = "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe"
-$apk = "C:\develop\yiyun\vetta\open-vetta\apps\mobile\androidApp\build\outputs\apk\debug\androidApp-debug.apk"
+$apk = "C:\develop\yiyun\vetta\open-vetta\apps\mobile\androidApp\build\outputs\apk\debugTest\androidApp-debugTest.apk"
 
 & $adb devices
 & $adb install -r $apk
-& $adb shell am force-stop org.vetta.android
-& $adb shell monkey -p org.vetta.android -c android.intent.category.LAUNCHER 1
+& $adb shell am start -W -n com.api567.agent.test/org.agent567.android.MainActivity
 ```
 
-`install -r` 保留 SharedPreferences，但远程连接对象只存在于进程内。重启 APP 后看到欢迎页或“未连接”不代表数据被清空；进入主界面后仍需重新发起控制连接。
+`install -r` 保留 SharedPreferences，重启后应用会在恢复账号登录后尝试重连已配对的电脑。远程控制需要在「设备」页重新发起。
 
 ### 7.2 截图和 UI 树
 
@@ -173,8 +172,8 @@ $probeDir = Join-Path $env:TEMP "vetta-mobile-probe"
 New-Item -ItemType Directory -Force $probeDir | Out-Null
 
 & $adb exec-out screencap -p > (Join-Path $probeDir "device-detail.png")
-& $adb shell uiautomator dump /sdcard/vetta-device-detail.xml
-& $adb pull /sdcard/vetta-device-detail.xml (Join-Path $probeDir "device-detail.xml")
+& $adb shell uiautomator dump /sdcard/agent567-device-detail.xml
+& $adb pull /sdcard/agent567-device-detail.xml (Join-Path $probeDir "device-detail.xml")
 ```
 
 只提取验收字段，不把完整 XML 输出到终端：
@@ -244,9 +243,9 @@ Get-CimInstance Win32_Process |
 - 必须检查持久化状态时，只返回字段是否存在或长度，不返回值。
 - 截图、UI XML 和日志完成验收后立即删除；公开工单只记录脱敏状态和数值。
 
-### 安装 APK 后回到欢迎页
+### 安装 APK 后回到登录页
 
-`install -r` 保留数据，但欢迎页和当前导航状态可能重置。点击“先逛逛”进入主界面后，会话记录仍在；远程连接需要重新建立。这不是安装失败，也不应立即执行 `pm clear`。
+先核对包名、签名和构建类型。正式版、测试版和调试版各自保存账号和配对记录。首次安装、已退出账号或登录失效时，先登录原账号，再检查会话和「设备」列表。保留应用数据供排查。
 
 ## 9. 下次排查的最短路径
 

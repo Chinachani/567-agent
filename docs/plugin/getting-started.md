@@ -16,7 +16,7 @@ cd my-plugin && npm install
 **手册就在工程里**——它随 `@vetta-org/plugin-sdk` 一起装进 `node_modules`：
 
 ```bash
-npx vetta-plugin-cli docs      # 装完依赖后可用；未装时用 npx @vetta-org/plugin-cli docs + 它对应的 SDK 版本
+npm run docs
 ```
 
 **不要硬编码那个路径**：工作区可能把依赖提升到仓库根，一仓多插件时各插件还可能钉不同的
@@ -29,20 +29,21 @@ SDK 版本。这条命令按 Node 的解析规则找，拿回来的永远是当�
 装进正在运行的 567 Agent：
 
 ```bash
-npm run install:vetta          # = vite build && vetta-plugin pack && vetta-plugin-cli add .
-npx vetta-plugin-cli reload my-plugin   # 提示有 pending 版本时
+npm run install:567
+npx @vetta-org/plugin-cli reload my-plugin   # 提示有 pending 版本时
 ```
 
 `add` 传目录即可（`add .`）：它向上找到最近的 `plugin.json`，再定位该工程打出来的归档，
 交给正在运行的 Desktop 校验、授权、安装，**不直接写** `~/.567agent/plugins`。
 
-CLI 的帮助与生成指引使用 567 Agent 名称；`vetta-plugin-cli`、`install:vetta` 和
-`vetta-guide-revision` 保留兼容。旧工程的指引可用 `npx @vetta-org/plugin-cli init --refresh-guide`
+新版工具提供 `567-plugin-cli` 和 `567-plugin`，新工程生成 `install:567` 脚本和 `agent567-guide-revision` 标记。
+旧工程仍可使用已安装的 `vetta-plugin-cli`、`vetta-plugin` 及原有的 `install:vetta` 脚本。
+CLI 也识别旧的 `vetta-guide-revision` 标记。旧工程的指引可用 `npx @vetta-org/plugin-cli init --refresh-guide`
 更新；无版本标记的手写 `AGENTS.md` 不会被覆盖，可加 `--dry-run` 查看后手动合并。
 
 ### 一仓多插件（能力市场 hub）
 
-仓库根有 `.vetta/marketplace.json` 时（如官方能力市场那种布局），命令一律作用于「最近的那个
+市场根目录优先使用 `.567agent/marketplace.json`，也识别旧的 `.vetta/marketplace.json`。命令作用于「最近的那个
 插件」，所以先 `cd` 进目标插件目录。`init` 只创建插件工程，不改市场索引；准备发布时手动登记
 条目，再在仓库根运行 `sync --check` 核对派生字段与构建产物。
 
@@ -228,6 +229,33 @@ GitHub 能力市场有两种分发合同：schema v1/v2 从 `source.path` 目录
 [`docs/open-marketplace.md`](../open-marketplace.md#pluginmcp-与-bundle) 和
 [ADR-0120](../adr/0120-plugin-marketplace-releases-are-versioned-artifacts.md)。
 
+### 通过 npm 分发
+
+在 `vettaPluginFederation` 中设置 `package: { npmArchive: true }`，并将以下字段合入 `package.json`。
+`agent567.pluginId` 和 npm 包的 `version` 分别要与 `plugin.json` 的 `id` 和 `version` 一致。
+
+```json
+{
+  "name": "@example/demo",
+  "version": "1.0.0",
+  "files": ["release/567-plugin.567plugin"],
+  "agent567": {
+    "schemaVersion": 1,
+    "type": "desktop-plugin",
+    "pluginId": "demo",
+    "archive": "release/567-plugin.567plugin"
+  }
+}
+```
+
+`vite build` 会生成版本包 `release/demo-1.0.0.567plugin`，并在声明的固定路径写入相同内容。
+旧版工具使用 `vetta` 元数据字段。新工具也能读取它，两个字段只能声明一个。旧工程可继续声明 `release/vetta-plugin.vettapkg`。迁移时同时调整 `files` 和 `agent567.archive`，
+重新构建后用 `npm pack --dry-run --ignore-scripts` 核对文件清单。
+
+启动桌面端后，运行 `npx @vetta-org/plugin-cli add @example/demo`。CLI 只提取元数据指定的归档，
+兼容已发布包中自定义的 `.567plugin`、`.vettapkg` 和 `.zip` 相对路径。绝对路径、包含 `..`
+的路径和缺失的文件都会导致安装失败。
+
 ## 7. 安装
 
 ### GUI
@@ -258,9 +286,9 @@ GitHub 能力市场有两种分发合同：schema v1/v2 从 `source.path` 目录
 }
 ```
 
-- 路径：本机可读 **`.567plugin` 绝对路径**（不限 cwd；兼容旧 `.zip`）。
+- 路径：本机可读 **`.567plugin` 绝对路径**（不限 cwd；兼容旧 `.vettapkg` 和 `.zip`）。
 - 用户确认后：按 `plugin.json` **一次授予声明权限**并默认**启用**。
-- Desktop API：`window.vetta.plugins.installFromPath(path, { grantedPermissions?, enable? })`。
+- Desktop API：`window.agent567.plugins.installFromPath(path, { grantedPermissions?, enable? })`。
 - 不可覆盖系统插件 id。
 
 > **系统插件（presets）**不经此安装流，见 [system-plugins.md](./system-plugins.md)。

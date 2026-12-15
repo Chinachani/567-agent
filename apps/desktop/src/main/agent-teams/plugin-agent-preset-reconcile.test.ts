@@ -9,7 +9,7 @@ import {
 } from "./plugin-agent-preset-reconcile.js";
 import type { PluginAgentPreset, PluginTeamPreset } from "./plugin-agent-presets.js";
 
-const PLUGIN_ID = "vetta-ui-design";
+const PLUGIN_ID = "agent567-ui-design";
 const BLUEPRINT_ID = pluginBlueprintId(PLUGIN_ID, "designer");
 const PROVIDER_ID = "preset-agent";
 const DEVELOPER_BLUEPRINT = pluginBlueprintId(PROVIDER_ID, "developer");

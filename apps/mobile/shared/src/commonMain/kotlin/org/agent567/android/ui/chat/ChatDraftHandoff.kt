@@ -18,7 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -50,6 +50,7 @@ import org.agent567.android.domain.session.LocalMessage
 import org.agent567.android.domain.session.MessageStatus
 import org.agent567.android.domain.session.formatLocalMessageTime
 import org.agent567.android.domain.session.nowEpochMs
+import org.agent567.android.ui.connect.DesktopTargetPicker
 import org.agent567.android.ui.i18n.Str
 import org.agent567.android.ui.theme.agent567Extra
 
@@ -101,7 +102,7 @@ data class DraftHandoffActions(
 )
 
 fun isMessageSelectableForDraftHandoff(message: LocalMessage): Boolean =
-    message.status != MessageStatus.Streaming && message.conversationText.isNotBlank()
+    message.role != ChatRole.Tool && message.status != MessageStatus.Streaming && message.conversationText.isNotBlank()
 
 fun formatDraftHandoffText(messages: List<LocalMessage>, selectedIds: List<String>): String {
     if (selectedIds.isEmpty()) return ""
@@ -135,13 +136,8 @@ fun newDraftHandoffIdempotencyKey(): String =
     "draft-${nowEpochMs().toString(16)}-${Random.nextLong().toULong().toString(16)}-${Random.nextLong().toULong().toString(16)}"
 
 fun resolveDraftHandoffDevice(devices: List<DesktopDevice>, preferredDeviceId: String?): DesktopDevice? {
-    val online = devices.filter { it.status == DeviceStatus.Online }
-    if (preferredDeviceId != null) {
-        online.firstOrNull { it.id == preferredDeviceId }?.let { return it }
-    }
-    return online.firstOrNull()
-        ?: preferredDeviceId?.let { id -> devices.firstOrNull { it.id == id } }
-        ?: devices.firstOrNull()
+    if (preferredDeviceId != null) return devices.firstOrNull { it.id == preferredDeviceId }
+    return devices.firstOrNull { it.status == DeviceStatus.Online } ?: devices.firstOrNull()
 }
 
 @Composable
@@ -202,7 +198,7 @@ fun DraftHandoffSelectionBar(
                 ) {
                     Text(Str.cancel)
                 }
-                Button(
+                FilledTonalButton(
                     onClick = onPreviewSend,
                     enabled = selectedCount in DRAFT_HANDOFF_MIN_MESSAGES..DRAFT_HANDOFF_MAX_MESSAGES && validationError == null,
                     modifier = Modifier.weight(1.4f),
@@ -223,6 +219,7 @@ fun DraftHandoffSheet(
     hasSavedPairing: Boolean,
     currentRemoteSessionId: String?,
     onDismiss: () -> Unit,
+    onSelectDevice: (String) -> Unit,
     onSelectTargetType: (RemoteDraftTargetType) -> Unit,
     onSelectTargetSession: (String) -> Unit,
     onRefreshTarget: () -> Unit,
@@ -243,7 +240,7 @@ fun DraftHandoffSheet(
     }
     val deviceOnline = device?.status == DeviceStatus.Online
     val canConfirm = !state.sending &&
-        deviceOnline &&
+        deviceOnline && !state.sessionsLoading && device?.id == state.targetDeviceId &&
         state.desktopSupported == true &&
         textValidationError == null &&
         selectedMessages.size in DRAFT_HANDOFF_MIN_MESSAGES..DRAFT_HANDOFF_MAX_MESSAGES &&
@@ -289,20 +286,14 @@ fun DraftHandoffSheet(
 
             ContextGroup {
                 Text(Str.draftHandoffDeviceLabel, style = MaterialTheme.typography.titleSmall)
+                DesktopTargetPicker(devices, device?.id, enabled = !state.sending, onSelectDevice = onSelectDevice)
                 when {
-                    deviceOnline -> {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(device.name, style = MaterialTheme.typography.bodyMedium)
-                            Text(
-                                text = Str.draftHandoffDeviceOnline,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                        }
+                    deviceOnline -> Unit
+                    device == null && state.targetDeviceId != null -> {
+                        Text(Str.selectedDesktopUnavailable, style = MaterialTheme.typography.bodySmall)
+                    }
+                    device?.temporary == true && device.status == DeviceStatus.Offline -> {
+                        Text(Str.temporaryDesktopHint, style = MaterialTheme.typography.bodySmall)
                     }
                     device != null || hasSavedPairing -> {
                         Text(
@@ -507,7 +498,7 @@ fun DraftHandoffSheet(
                 ) {
                     Text(Str.cancel)
                 }
-                Button(
+                FilledTonalButton(
                     onClick = onConfirmSend,
                     enabled = canConfirm,
                     modifier = Modifier.weight(1.6f),

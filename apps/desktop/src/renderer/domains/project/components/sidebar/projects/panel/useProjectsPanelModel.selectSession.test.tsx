@@ -1,8 +1,16 @@
 // @vitest-environment jsdom
-import { activeSessionAtom, pendingSessionOpenAtom, type SessionInfo } from "@shared/store/atoms";
+import {
+	activeSessionAtom,
+	confirmDialogAtom,
+	defaultImConversationCwdAtom,
+	pendingSessionOpenAtom,
+	runningSessionPathsAtom,
+	type SessionInfo,
+} from "@shared/store/atoms";
+import { showToast } from "@shared/store/toast-atoms";
 import { act, renderHook } from "@testing-library/react";
 import { getDefaultStore } from "jotai";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 /**
  * 性能合同：selectSession（openSessionByTarget）的身份必须在 sessionsMap 换引用后
@@ -32,8 +40,10 @@ vi.mock("react-i18next", () => ({
 }));
 
 const useProjectsMock = vi.fn();
+vi.mock("@shared/store/toast-atoms", () => ({ showToast: vi.fn() }));
 vi.mock("../../../../hooks/useProjects", () => ({
 	useProjects: () => useProjectsMock(),
+	forgetPendingSessions: vi.fn(),
 }));
 vi.mock("../../../../hooks/useTeamSidebarConversations", () => ({
 	useTeamSidebarConversations: () => ({ conversations: [], loading: false }),
@@ -67,6 +77,7 @@ function projectsState(sessionsMap: Map<string, SessionInfo[]>) {
 		removeProject: vi.fn(),
 		deleteProjectFromDisk: vi.fn(),
 		loadSessions: vi.fn(),
+		removePinnedSessions: vi.fn(),
 	};
 }
 
@@ -79,6 +90,13 @@ function deferred<T>() {
 }
 
 describe("useProjectsPanelModel.selectSession", () => {
+	afterEach(() => {
+		vi.unstubAllGlobals();
+		getDefaultStore().set(runningSessionPathsAtom, new Set<string>());
+		getDefaultStore().set(confirmDialogAtom, null);
+		getDefaultStore().set(defaultImConversationCwdAtom, "");
+	});
+
 	beforeEach(() => {
 		navigateSpy.mockClear();
 		navigateSpy.mockResolvedValue(undefined);
@@ -422,6 +440,68 @@ describe("useProjectsPanelModel.selectSession", () => {
 
 		expect(onOpenSession).toHaveBeenCalledTimes(1);
 		expect(onOpenSession).toHaveBeenCalledWith(cwd, "s2");
+	});
+
+	it.each(["conversation", "claw"] as const)(
+		"清空 %s 时复核列表和运行状态，完成后保留后来打开的会话",
+		async (scope) => {
+			const store = getDefaultStore();
+			const cwd = "/chat";
+			const bucket = scope === "claw" ? "/im" : cwd;
+			store.set(defaultImConversationCwdAtom, "/im");
+			const sessions = new Map([[bucket, [makeSession("first", bucket)]]]);
+			const state = projectsState(sessions);
+			useProjectsMock.mockReturnValue(state);
+			const deletion = deferred<void>();
+			const clear = vi.fn(() => deletion.promise);
+			vi.stubGlobal("vetta", { session: { clearDefaultConversation: clear } });
+			const { result, rerender } = renderHook(() =>
+				useProjectsPanelModel({ filter: "all", onOpenSession: vi.fn() }),
+			);
+			const request = () => {
+				const actions = result.current.actions;
+				act(() => (scope === "claw" ? actions.clearClaw(cwd) : actions.clearConversation(cwd)));
+				return store.get(confirmDialogAtom)!;
+			};
+			const first = request();
+			state.sessionsMap = new Map([[bucket, [makeSession("first", bucket), makeSession("new", bucket)]]]);
+			rerender();
+			await first.onConfirm(false);
+			expect(showToast).toHaveBeenCalledWith({ variant: "error", message: "manageSessions.listChanged" });
+			const second = request();
+			store.set(runningSessionPathsAtom, new Set(["new"]));
+			await second.onConfirm(false);
+			expect(clear).not.toHaveBeenCalled();
+			store.set(runningSessionPathsAtom, new Set<string>());
+			act(() => store.set(activeSessionAtom, { cwd: bucket, sessionPath: "first", runtimeId: "old" }));
+			const clearing = request().onConfirm(false);
+			expect(clear).toHaveBeenCalledWith(scope);
+			act(() => store.set(activeSessionAtom, { cwd: "/another", sessionPath: "other", runtimeId: "current" }));
+			deletion.resolve();
+			await clearing;
+			expect(state.removePinnedSessions).toHaveBeenCalledWith(new Set(["first", "new"]));
+			expect(state.loadSessions).toHaveBeenCalledWith(bucket);
+			expect(store.get(activeSessionAtom)?.sessionPath).toBe("other");
+			expect(navigateSpy).not.toHaveBeenCalled();
+		},
+	);
+
+	it("运行中及只读会话在多选删除时仍会受保护", async () => {
+		const state = projectsState(new Map());
+		useProjectsMock.mockReturnValue(state);
+		const { result } = renderHook(() => useProjectsPanelModel({ filter: "all", onOpenSession: vi.fn() }));
+		const session = makeSession("s1", "/project");
+		getDefaultStore().set(runningSessionPathsAtom, new Set(["s1"]));
+		await expect(result.current.actions.deleteConversation({ ...session, kind: "conversation" })).rejects.toThrow();
+		getDefaultStore().set(runningSessionPathsAtom, new Set<string>());
+		await expect(
+			result.current.actions.deleteConversation({
+				...session,
+				kind: "conversation",
+				access: { readHistory: true, resume: false, rename: false, delete: false },
+			}),
+		).rejects.toThrow();
+		expect(state.deleteSession).not.toHaveBeenCalled();
 	});
 
 	it("批量删除完成时不会清空用户已经切换到的会话", async () => {

@@ -25,7 +25,7 @@ const LOCKED_NAV_KEYS: readonly string[] = [NEW_SESSION_NAV_KEY, EXTENSIONS_NAV_
 /** 置顶区容量上限（包含「新会话」）。 */
 export const MAX_PINNED_NAV_ITEMS = 5;
 
-export const SIDEBAR_NAV_LAYOUT_STORAGE_KEY = "vetta-sidebar-nav-layout";
+export const SIDEBAR_NAV_LAYOUT_STORAGE_KEY = "agent567-sidebar-nav-layout";
 
 /**
  * 布局存储版本。默认置顶集合只对「从没记过这个 key」的入口生效，所以给老用户
@@ -41,8 +41,8 @@ const NAV_LAYOUT_MIGRATIONS: readonly {
 	readonly moveAfter?: readonly [string, string];
 }[] = [
 	{ version: 1, pin: ["/agents"] },
-	{ version: 2, moveAfter: ["workspace:vetta-ui-design/gallery", "workspace:cowart-vetta/canvas"] },
-	{ version: 3, unpin: ["workspace:cowart-vetta/canvas"] },
+	{ version: 2, moveAfter: ["workspace:agent567-ui-design/gallery", "workspace:cowart-agent567/canvas"] },
+	{ version: 3, unpin: ["workspace:cowart-agent567/canvas"] },
 ];
 
 export interface SidebarNavLayout {
@@ -276,8 +276,13 @@ export function migrateSidebarNavLayout(layout: SidebarNavLayout, fromVersion: n
 export function parseSidebarNavLayout(raw: unknown): SidebarNavLayout {
 	if (raw == null || typeof raw !== "object") return EMPTY_SIDEBAR_NAV_LAYOUT;
 	const record = raw as Record<string, unknown>;
-	const pinned = Array.isArray(record.pinned) ? dedupe(record.pinned as string[]) : [];
-	const more = Array.isArray(record.more) ? dedupe(record.more as string[]) : [];
+	const restore = (key: string) => {
+		if (key === "workspace:vetta-ui-design/gallery") return "workspace:agent567-ui-design/gallery";
+		if (key === "workspace:cowart-vetta/canvas") return "workspace:cowart-agent567/canvas";
+		return key;
+	};
+	const pinned = Array.isArray(record.pinned) ? dedupe(record.pinned.map(restore)) : [];
+	const more = Array.isArray(record.more) ? dedupe(record.more.map(restore)) : [];
 	// 同一 key 不能同时出现在两区：以置顶区为准。
 	const pinnedSet = new Set(pinned);
 	return { pinned, more: more.filter((key) => !pinnedSet.has(key)) };

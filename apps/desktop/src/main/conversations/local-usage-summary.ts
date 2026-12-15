@@ -36,6 +36,8 @@ export function appendUsageRow(
 		const total = count(usage?.totalTokens);
 		const parts = [usage?.input, usage?.output, usage?.cacheRead, usage?.cacheWrite];
 		const observed = (total ?? 0) > 0 || parts.some((value) => (count(value) ?? 0) > 0);
+		// Models without a price and imported histories also store a zero cost.
+		const estimate = count(usage?.cost?.total);
 		summary.rows.push({
 			id: localUsageCallId(path, entry, index),
 			sessionId: path,
@@ -58,6 +60,7 @@ export function appendUsageRow(
 						? parts.reduce((sum, value) => sum + value, 0)
 						: undefined)
 				: undefined,
+			estimatedCostUsd: observed && estimate !== undefined && estimate > 0 ? estimate : undefined,
 			durationMs: count(usage?.performance?.durationMs),
 			firstTextMs: count(usage?.performance?.firstTextMs),
 			status: message.stopReason === "error" ? "error" : message.stopReason === "aborted" ? "aborted" : "success",

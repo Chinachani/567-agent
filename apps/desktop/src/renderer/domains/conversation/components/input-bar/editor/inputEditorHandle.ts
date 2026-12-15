@@ -187,6 +187,16 @@ export function removeInputTrigger(): void {
 	current?.update(() => $removeTriggerBeforeCaret());
 }
 
+/** Replace the active slash query with a plain-text command prefix. */
+export function replaceInputTriggerWithText(text: string): void {
+	current?.update(() => {
+		$removeTriggerBeforeCaret();
+		const selection = $getSelection();
+		if ($isRangeSelection(selection)) selection.insertText(text);
+	});
+	focusInputEditor();
+}
+
 /** 当前选区文本；无选区返回空串。右键菜单的复制/剪切依赖它。 */
 export function readSelectionText(): string {
 	if (!current) return "";

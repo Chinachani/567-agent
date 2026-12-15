@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { recordLinuxGpuCrash, shouldUseLinuxSoftwareRendering } from "./linux-gpu-recovery.js";
+import { recordLinuxGpuCrash, shouldDisableLinuxGpu, shouldUseLinuxSoftwareRendering } from "./linux-gpu-recovery.js";
 
 const directories: string[] = [];
 const NOW = 1_800_000_000_000;
@@ -12,6 +12,12 @@ afterEach(() => {
 });
 
 describe("Linux GPU recovery policy", () => {
+	it("uses software rendering by default and allows an explicit GPU opt-in", () => {
+		const directory = createDirectory();
+		expect(shouldDisableLinuxGpu(directory, {} as NodeJS.ProcessEnv, NOW)).toBe(true);
+		expect(shouldDisableLinuxGpu(directory, { AGENT567_ENABLE_GPU: "1" } as NodeJS.ProcessEnv, NOW)).toBe(false);
+	});
+
 	it("waits for repeated recent GPU crashes before enabling software rendering", () => {
 		const directory = createDirectory();
 		expect(shouldUseLinuxSoftwareRendering(directory, NOW)).toBe(false);

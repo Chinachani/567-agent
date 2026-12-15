@@ -131,7 +131,7 @@ export class BrowserAutomationService {
 			}
 			await this.reclaimPersistedProfileSessions(input.namespace, profile, source, input.headed ?? true);
 		}
-		const sessionId = `vetta-${randomUUID()}`;
+		const sessionId = `agent567-${randomUUID()}`;
 		const resources = await this.profiles.prepareSession({
 			namespace: input.namespace,
 			sessionId,

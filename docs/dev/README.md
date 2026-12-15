@@ -114,7 +114,7 @@ bun run verify:ui:status
 bun run verify:ui:debug -- runtime-canary
 ```
 
-`runtime-canary` 会等待 Desktop 把单文件 Vetta CLI 安装到仓库外，再由该产物完成交互会话创建、
+`runtime-canary` 会等待 Desktop 把单文件 567 Agent CLI 安装到仓库外，再由该产物完成交互会话创建、
 继续和列举。它还会通过真实 Scheduler/Batch Service 启动一个自动化会话、一个活动 Batch 会话
 和一个受并发限制的排队任务。保持三个消费者活动后，Canary 请求第一代 Desktop 优雅退出，
 再启动第二代 Desktop 恢复同一会话、处理遗留的待回答交互并完成一次宿主 MCP Tool Loop。

@@ -1,21 +1,16 @@
+import { dmgContents, generateDmgBackground } from "./generate-dmg-background.js";
 import { stageReleaseNote } from "./stage-release-note.mjs";
 import { execFileSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { resolveBuildResourceFilters } from "./build-resource-filters.mjs";
 import { bundleDesktopAgentRpc } from "./bundle-agent-rpc.mjs";
 import { validateDesktopBuildEnvironment } from "./desktop-build-environment.mjs";
-import {
-	DESKTOP_BUILD_OUTPUTS,
-	VETTA_DESIGN_SHARE_FILE_ASSOCIATION,
-	VETTA_PLUGIN_FILE_ASSOCIATION,
-	LEGACY_PLUGIN_FILE_ASSOCIATION,
-} from "./desktop-packaging-layout.mjs";
+import { buildStageDir, DESKTOP_BUILD_OUTPUTS, desktopInstallerOptions } from "./desktop-packaging-layout.mjs";
 import { resolveInstalledPackageRoot } from "./installed-package-root.mjs";
 import { stageLinuxCrashPolicy } from "./linux-crash-policy.mjs";
-import { LINUX_PACKAGE_METADATA, LINUX_RELEASE_TARGETS } from "./linux-packaging-contract.mjs";
+import { LINUX_PACKAGE_METADATA } from "./linux-packaging-contract.mjs";
 import { loadBuildEnv } from "./load-build-env.mjs";
 import { resolvePackagedNativeDependencies } from "./packaged-native-dependencies.mjs";
 import { resolveReleaseInfo } from "./resolve-release-info.mjs";
@@ -26,6 +21,7 @@ import { stageSystemPluginsFromArchives } from "./stage-system-plugins.mjs";
 import { stageSystemSkills } from "./stage-system-skills.mjs";
 import { stageSystemThemesFromArchives } from "./stage-system-themes.mjs";
 import { BROWSER_EXTENSION_RESOURCE, stageBrowserExtension } from "./stage-browser-extension.mjs";
+import { stageSshHelpers } from "./stage-ssh-helper.mjs";
 
 // 从 .env.<mode>/.env 注入构建期变量（如 AGENT567_TENANT），命令行内联优先。
 const buildEnvMode = loadBuildEnv();
@@ -35,7 +31,6 @@ const pluginSelection = buildEnvironment.pluginSelection;
 const macSigning = buildEnvironment.macSigning;
 
 const projectRoot = join(import.meta.dirname, "..");
-const buildStageDir = join(tmpdir(), "vetta-desktop-build");
 const imGatewayDir = join(projectRoot, "..", "im-gateway");
 const imGatewayDistDir = join(imGatewayDir, "dist");
 const codingAgentDir = join(projectRoot, "..", "..", "packages", "coding-agent");
@@ -243,7 +238,7 @@ function assertPackagedMainHasNoWorkspaceImports(mainOutputDir) {
 	}
 	if (invalidImports.length > 0) {
 		throw new Error(
-			"[prepare-pack] desktop main output contains external @vetta workspace imports. " +
+			"[prepare-pack] desktop main output contains external @567agent workspace imports. " +
 				"Rebuild main with AGENT567_BUILD_ENV=production before packaging:\n" +
 				invalidImports.join("\n"),
 		);
@@ -293,19 +288,13 @@ for (const { source, target } of DESKTOP_BUILD_OUTPUTS) {
 	cpSync(join(projectRoot, source), join(buildStageDir, target), { recursive: true });
 }
 
-// macOS DMG: 生成背景图（写入 repo build/，下面 cpSync 会一并带到 staging）。
-// 仅 darwin host 跑；非 darwin 上即使存在 mac target，也不会真正出 dmg。
-// 签名构建没有「已损坏」问题，不带修复助手，背景图退回两图标版式。
-if (process.platform === "darwin") {
-	execFileSync(
-		"node",
-		[join(import.meta.dirname, "generate-dmg-background.js"), ...(macSigning.enabled ? ["--two-icons"] : [])],
-		{ stdio: "inherit" },
-	);
-}
-
 // Copy icons
 cpSync(join(projectRoot, "build"), join(buildStageDir, "build"), { recursive: true });
+
+// Render into the same build resources directory consumed by electron-builder.
+if (process.platform === "darwin") {
+	generateDmgBackground(join(buildStageDir, "build"), macSigning.enabled);
+}
 
 const linuxCrashPolicyFpm = await stageLinuxCrashPolicy(buildStageDir);
 
@@ -427,7 +416,7 @@ if (!existsSync(bundledAgentRpcCli)) {
 }
 
 // =============================================================================
-// vetta CLI app (extraResources)
+// 567-agent CLI app (extraResources)
 // =============================================================================
 //
 // The agent-facing `567-agent` command is @567agent/cli-host, not the desktop
@@ -580,12 +569,14 @@ stageSystemPluginsFromArchives(join(buildStageDir, "system-plugins"), "prepare-p
 stageSystemThemesFromArchives(join(buildStageDir, "system-themes"), "prepare-pack");
 stageSystemSkills(join(buildStageDir, "system-skills"), "prepare-pack");
 await stageBrowserExtension(join(projectRoot, "resources", "browser-extension"), buildStageDir);
+const sshHelperResource = stageSshHelpers(buildStageDir);
 
 stageReleaseNote({ projectRoot, stageDir: buildStageDir, version: appVersion });
 
 function resolveExtraResources() {
 	const extraResources = [
 		BROWSER_EXTENSION_RESOURCE,
+		sshHelperResource,
 		{ from: "release-notes", to: "release-notes", filter: ["*.md"] },
 		{
 			from: "im-gateway",
@@ -659,11 +650,7 @@ const extraResources = resolveExtraResources();
 // Write electron-builder config
 const builderConfig = {
 	appId: JSON.parse(readFileSync(join(projectRoot, "package.json"), "utf8")).desktopAppId,
-	// Linux package paths are machine-facing identifiers, so keep them kebab-case.
-	// Other platforms retain the branded display/product name.
-	productName:
-		resolvePlatformFamilies().size === 1 && resolvePlatformFamilies().has("linux") ? "567-agent" : "567 Agent",
-	executableName: "567-Agent",
+	...desktopInstallerOptions(resolvePlatformFamilies()),
 	afterPack: join(projectRoot, "scripts", "desktop-after-pack.mjs"),
 	electronVersion,
 	electronLanguages: ["zh-CN", "en-US"],
@@ -671,15 +658,6 @@ const builderConfig = {
 	...(updatePublishConfig ? { publish: [updatePublishConfig] } : {}),
 	...(releaseInfo ? { releaseInfo } : {}),
 	files: ["**/*", ...extraResources.map(({ from }) => `!${from}/**/*`)],
-	protocols: {
-		name: "567 Agent",
-		schemes: ["agent567", "api567", "vetta"],
-	},
-	fileAssociations: [
-		VETTA_PLUGIN_FILE_ASSOCIATION,
-		LEGACY_PLUGIN_FILE_ASSOCIATION,
-		VETTA_DESIGN_SHARE_FILE_ASSOCIATION,
-	],
 	mac: {
 		target: ["dmg", "zip"],
 		artifactName: "567-Agent-${version}-${arch}-mac.${ext}",
@@ -722,56 +700,13 @@ const builderConfig = {
 			NSBonjourServices: ["_http._tcp", "_https._tcp"],
 		},
 	},
-	// DMG 视觉与图标布局。详见 docs/adr/0003-dmg-repair-helper.md。
-	// 坐标以 @1x 660×440 为准；背景图 build/background.png 与 build/background@2x.png
-	// 由 scripts/generate-dmg-background.js 在 prebuild 阶段生成（两种版式的图标
-	// 位置必须与那里的 ICON_CENTERS_X_2X 对齐）。
-	// 未签名构建为三图标：多出的「修复已损坏.app」由 scripts/build-mac-repair-helper.js
-	// osacompile 生成，用户首次需 control-click → 「打开」绕过 Gatekeeper，
-	// 之后弹原生密码框对 /Applications/567 Agent.app 执行 xattr -dr com.apple.quarantine。
-	// 签名+公证构建不存在「已损坏」问题，退回两图标常规版式。
+	// Unsigned images also include the repair helper staged above.
 	dmg: {
 		background: "build/background.png",
 		window: { width: 660, height: 440 },
 		iconSize: 100,
 		iconTextSize: 12,
-		contents: macSigning.enabled
-			? [
-					{ x: 180, y: 200, type: "file" }, // 567 Agent.app（electron-builder 自动填入产物路径）
-					{ x: 480, y: 200, type: "link", path: "/Applications" },
-				]
-			: [
-					{ x: 100, y: 200, type: "file" },
-					{ x: 330, y: 200, type: "link", path: "/Applications" },
-					{ x: 560, y: 200, type: "file", path: join(buildStageDir, "build", "修复已损坏.app") },
-				],
-	},
-	win: {
-		target: ["dir"],
-		artifactName: "567-Agent-${version}-win-${arch}.${ext}",
-		icon: "build/icon.ico",
-	},
-	msi: {
-		perMachine: true,
-	},
-	linux: {
-		target: LINUX_RELEASE_TARGETS,
-		executableName: "567-agent",
-		syncDesktopName: true,
-		artifactName: "567-agent-${version}.${ext}",
-		desktop: {
-			entry: {
-				Name: "567 Agent",
-				StartupWMClass: "567-agent",
-			},
-		},
-		category: "Utility;Development",
-		description: "567 Agent is an all-in-one AI coding and desktop assistant deeply integrated with 567 API.",
-		icon: "build/icons",
-		maintainer: LINUX_PACKAGE_METADATA.maintainer,
-		synopsis: "567 Agent - AI Desktop & Coding Assistant",
-		vendor: LINUX_PACKAGE_METADATA.vendor,
-		executableArgs: ["--ozone-platform=x11"],
+		contents: dmgContents(macSigning.enabled, join(buildStageDir, "build")),
 	},
 	rpm: { fpm: linuxCrashPolicyFpm },
 	deb: {

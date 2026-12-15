@@ -122,6 +122,7 @@ export class StatelessAgentCoreTurnEngine implements TurnEnginePort {
 		let initialFrame = request.initialModelCallFrame;
 		let currentFrame = initialFrame;
 		const inputQueue = request.inputQueue;
+		const internalInputs = new WeakSet<Message>();
 		const frames = new Map<number, ModelCallFrame>();
 		const lifecycle = request.snapshot.contextCompositionPublisher
 			? createContextCompositionLifecycle({
@@ -159,6 +160,8 @@ export class StatelessAgentCoreTurnEngine implements TurnEnginePort {
 		return {
 			messages,
 			limits: resolveLimits({ ...this.options.limits, ...this.options.resolveTurnLimits?.() }),
+			isUserInput: (message) =>
+				message.role === "user" && !internalInputs.has(message) && identities.get(message)?.kind !== "context",
 			signal: request.signal,
 			observer: () => eventDelivery.recordEmission(),
 			resolveTools: async ({ modelCallIndex, messages: frameMessages, signal }) => {
@@ -328,6 +331,7 @@ export class StatelessAgentCoreTurnEngine implements TurnEnginePort {
 									modelBinding: request.modelBinding,
 								})) ?? [];
 							const policyMessages = policyEntries.map((entry) => {
+								internalInputs.add(isContinuationMessage(entry) ? entry.message : entry);
 								if (!isContinuationMessage(entry)) return entry;
 								identities.set(entry.message, {
 									kind: "message",
@@ -737,7 +741,8 @@ function resolveLimits(limits: AgentCoreTurnEngineOptions["limits"]): AgentTurnR
 	const maxModelCalls = limits?.maxModelCalls === undefined ? DEFAULT_MAX_MODEL_CALLS : limits.maxModelCalls;
 	return {
 		maxModelCalls,
-		maxToolCalls: limits?.maxToolCalls ?? DEFAULT_MAX_TOOL_CALLS,
+		maxToolCalls: limits?.maxToolCalls === undefined ? DEFAULT_MAX_TOOL_CALLS : limits.maxToolCalls,
+		maxToolRounds: limits?.maxToolRounds,
 		maxRecoveryAttempts: maxModelCalls ?? DEFAULT_MAX_MODEL_CALLS,
 		checkpointTimeoutMs: limits?.contextCheckpointTimeoutMs ?? DEFAULT_CHECKPOINT_TIMEOUT_MS,
 	};

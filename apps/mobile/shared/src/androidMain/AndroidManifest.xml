@@ -1,12 +1,28 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <queries>
         <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>
         <intent><action android:name="android.speech.RecognitionService" /></intent>
     </queries>
     <application>
+        <service
+            android:name="org.agent567.android.ui.notifications.ChatTransferService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+        <receiver
+            android:name="org.agent567.android.domain.workspace.TermuxResultReceiver"
+            android:exported="false" />
+        <provider
+            android:name="org.agent567.android.ui.workspace.WorkspaceApkProvider"
+            android:authorities="${applicationId}.workspace-apk"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/workspace_apk_paths" />
+        </provider>
         <provider
             android:name="org.agent567.android.ui.media.AttachmentPreviewProvider"
             android:authorities="${applicationId}.attachments"

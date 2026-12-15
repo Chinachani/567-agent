@@ -1,4 +1,4 @@
-import { cpSync, existsSync, renameSync, rmSync } from "node:fs";
+import { lstatSync, renameSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -15,19 +15,27 @@ export const AGENT567_CONFIG_DIR_ENV = "AGENT567_CONFIG_DIR";
  */
 export const DEFAULT_CONFIG_DIR_NAME = ".567agent";
 
-function migrateLegacyHomeIfNeeded(newHome: string): void {
-	if (existsSync(newHome)) return;
+// Keep every lookup in this process on the same profile if a lock delays the move.
+let deferredHome: string | undefined;
+
+function resolveDefaultHome(newHome: string): string {
+	if (lstatSync(newHome, { throwIfNoEntry: false })) return newHome;
 	const oldHome = join(homedir(), ".vetta");
-	if (!existsSync(oldHome)) return;
+	if (!lstatSync(oldHome, { throwIfNoEntry: false })) return newHome;
+	if (deferredHome === oldHome) return oldHome;
 	try {
 		renameSync(oldHome, newHome);
-	} catch {
-		try {
-			cpSync(oldHome, newHome, { recursive: true });
-			rmSync(oldHome, { recursive: true, force: true });
-		} catch (err) {
-			console.warn(`[migration] failed to migrate legacy ~/.vetta to ${newHome}`, err);
-		}
+		return newHome;
+	} catch (error) {
+		// Another launcher may have won the race. Never merge live databases or delete either profile.
+		if (lstatSync(newHome, { throwIfNoEntry: false })) return newHome;
+		if (!lstatSync(oldHome, { throwIfNoEntry: false })) throw error;
+		deferredHome = oldHome;
+		console.warn(
+			"[migration] 567 Agent will retry the profile move on next launch",
+			(error as NodeJS.ErrnoException).code,
+		);
+		return oldHome;
 	}
 }
 
@@ -54,10 +62,7 @@ export function getAgent567HomePath(): string {
 	if (explicit) return expandTilde(explicit);
 	const configDirName = getAgent567ConfigDirName();
 	const newHome = join(homedir(), configDirName);
-	if (configDirName === DEFAULT_CONFIG_DIR_NAME) {
-		migrateLegacyHomeIfNeeded(newHome);
-	}
-	return newHome;
+	return configDirName === DEFAULT_CONFIG_DIR_NAME ? resolveDefaultHome(newHome) : newHome;
 }
 
 export function getActionRpcEndpointFilePath(): string {

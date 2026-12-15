@@ -1,6 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import type { FetchFunction, Model } from "../../types.js";
 import { resolveProviderMaxRetries } from "../retry-policy.js";
+import { sseHeaders } from "../sse.js";
 
 const claudeCodeVersion = "2.1.2";
 
@@ -24,7 +25,6 @@ export function createAnthropicClient(
 				dangerouslyAllowBrowser: true,
 				defaultHeaders: mergeHeaders(
 					{
-						accept: "application/json",
 						"anthropic-dangerous-direct-browser-access": "true",
 						...(betaFeatures.length > 0 ? { "anthropic-beta": betaFeatures.join(",") } : {}),
 					},
@@ -51,7 +51,6 @@ export function createAnthropicClient(
 				dangerouslyAllowBrowser: true,
 				defaultHeaders: mergeHeaders(
 					{
-						accept: "application/json",
 						"anthropic-dangerous-direct-browser-access": "true",
 						"anthropic-beta": `claude-code-20250219,oauth-2025-04-20,${betaFeatures.join(",")}`,
 						"user-agent": `claude-cli/${claudeCodeVersion} (external, cli)`,
@@ -74,7 +73,6 @@ export function createAnthropicClient(
 			dangerouslyAllowBrowser: true,
 			defaultHeaders: mergeHeaders(
 				{
-					accept: "application/json",
 					"anthropic-dangerous-direct-browser-access": "true",
 					"anthropic-beta": betaFeatures.join(","),
 				},
@@ -97,5 +95,5 @@ function mergeHeaders(...headerSources: (Record<string, string> | undefined)[]):
 	for (const headers of headerSources) {
 		if (headers) Object.assign(merged, headers);
 	}
-	return merged;
+	return sseHeaders(merged);
 }

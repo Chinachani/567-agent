@@ -1,7 +1,11 @@
 import { stat } from "node:fs/promises";
 import { parseProjectLocation } from "@567agent/ssh-transport";
 import { readDesktopConfig, updateDesktopConfig } from "../config/desktop-config-store.js";
-import { allowProjectRoot, createFilesystemDirectory } from "../filesystem/filesystem-service.js";
+import {
+	allowProjectRoot,
+	createEmptyLocalDirectory,
+	createFilesystemDirectory,
+} from "../filesystem/filesystem-service.js";
 import { getSshConnection } from "../ssh/ssh-runtime.js";
 import { broadcastProjectsChanged } from "./project-events.js";
 import { ProjectService } from "./project-service.js";
@@ -22,6 +26,7 @@ export function getDesktopProjectService(): ProjectService {
 	desktopProjectService ??= new ProjectService({
 		allowProjectRoot,
 		createDirectory: createFilesystemDirectory,
+		createEmptyLocalDirectory,
 		readConfig: readDesktopConfig,
 		updateConfig: updateDesktopConfig,
 		broadcastChanged: broadcastProjectsChanged,

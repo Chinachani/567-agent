@@ -87,9 +87,9 @@ describe("startVettaPluginDevServer", () => {
 
 		const [manifest, preamble, virtualEntry, virtualLogger, pluginEntry, cssModule, rawCssModule] = await Promise.all([
 			fetch(server.entryUrl),
-			fetch(`${server.origin}/@vetta-plugin-dev-preamble`),
-			fetch(`${server.origin}/@id/__x00__virtual:vetta-plugin-dev-entry`),
-			fetch(`${server.origin}/@id/__x00__virtual:vetta-plugin-logger`),
+			fetch(`${server.origin}/@agent567-plugin-dev-preamble`),
+			fetch(`${server.origin}/@id/__x00__virtual:agent567-plugin-dev-entry`),
+			fetch(`${server.origin}/@id/__x00__virtual:agent567-plugin-logger`),
 			fetch(`${server.origin}/src/index.tsx`),
 			fetch(`${server.origin}/src/style.css`),
 			fetch(`${server.origin}/src/theme.css?raw`),
@@ -108,7 +108,7 @@ describe("startVettaPluginDevServer", () => {
 		expect(virtualLoggerText).toContain('__createPluginLogger({"id":"dev-server-test","version":"0.1.0"})');
 		expect(await pluginEntry.text()).toContain("/@vite/client");
 		const cssText = await cssModule.text();
-		expect(cssText).toContain("@scope ([data-vetta-plugin-root=dev-server-test])");
+		expect(cssText).toContain("@scope ([data-agent567-plugin-root=dev-server-test], [data-vetta-plugin-root=dev-server-test])");
 		expect(cssText).toContain("__vite__updateStyle");
 		expect(rawCssModule.status).toBe(200);
 		const rawCssText = await rawCssModule.text();

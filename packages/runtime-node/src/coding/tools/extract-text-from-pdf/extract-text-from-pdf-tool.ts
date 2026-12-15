@@ -192,9 +192,9 @@ export function createExtractTextFromPdfTool(
 			const response = parseOcrDesktopResponse(result.stdout);
 			if (!response.ok) {
 				const message = response.error?.message ?? (result.stderr.trim() || "Unknown OCR error");
-				throw new Error(`Vetta Desktop OCR failed: ${message}`);
+				throw new Error(`567 Agent Desktop OCR failed: ${message}`);
 			}
-			if (!response.output) throw new Error("Vetta Desktop did not return an output path");
+			if (!response.output) throw new Error("567 Agent Desktop did not return an output path");
 			reportPhase?.("read");
 			const document = parseOcrJsonDocument(await readFile(response.output, "utf8"));
 			const staleNote = desktop.staleConfiguredPath

@@ -62,9 +62,9 @@ export function resolveAskpassEnvironment(
 		const { scriptPath } = ensureAskpassAssets(app.getPath("exe"));
 		return {
 			...buildAskpassEnvironment(scriptPath, process.env.DISPLAY),
-			VETTA_ASKPASS_SOCKET: channel.socketPath,
-			VETTA_ASKPASS_TOKEN: channel.token,
-			VETTA_ASKPASS_HOST: hostId,
+			AGENT567_ASKPASS_SOCKET: channel.socketPath,
+			AGENT567_ASKPASS_TOKEN: channel.token,
+			AGENT567_ASKPASS_HOST: hostId,
 		};
 	} catch (error) {
 		// 准备失败就退回「没有 askpass」的状态：免密主机照常能连，需要交互的会失败并

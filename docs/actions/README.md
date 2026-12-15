@@ -73,7 +73,7 @@ Windows PowerShell 中，程序名包含连字符时使用 `&` 调用运算符�
 ## 前置
 
 1. 验证实例已启动：`bun run verify:ui:start`
-2. 系统插件 `vetta-actions` 已启用并能激活（否则 Catalog 为空）
+2. 系统插件 `agent567-actions` 已启用并能激活（否则 Catalog 为空）
 3. CLI 可连本地 RPC（`~/.567agent/action-server.json`）
 4. `bun run verify:ui:status` 显示 `running` 和 `ui.targetFound` 均为 `true`
 

@@ -191,6 +191,7 @@ async function assembleCodingAgentRuntimeComposition(
 	const createChildComposition = createCodingAgentChildCompositionFactory({
 		parentOptions: {
 			...optionsWithoutPublisher,
+			resolveTurnLimits: () => options.resolveTurnLimits?.("subagent"),
 			agentRuntime: agentRuntimeScope.childConfiguration(),
 			observationHub: createChildCodingAgentObservationOptions(options.observationHub, observationRuntime.hub),
 		},
@@ -250,7 +251,7 @@ async function assembleCodingAgentRuntimeComposition(
 		},
 		engine: {
 			streamFn: withConfiguredTransport(options.streamFn, options.runtimeHostModelSettings),
-			resolveTurnLimits: options.resolveTurnLimits,
+			resolveTurnLimits: () => options.resolveTurnLimits?.(scenario),
 			tracer: options.tracer,
 			tracing: options.tracing,
 		},

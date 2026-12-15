@@ -1,6 +1,21 @@
+import { resolve } from "node:path";
+import { KeyedOperationQueue } from "../keyed-operation-queue.js";
 import { getAppLogger } from "../logger.js";
 
 const log = getAppLogger("batch-queue");
+const projectOperations = new KeyedOperationQueue();
+
+// Metadata, task state and reset share one filesystem transaction queue per project.
+// Only wrap the outer operation: waiting for the same queue inside it would deadlock.
+export function serializeProjectOperation<Args extends unknown[], Result>(
+	operation: (projectDir: string, ...args: Args) => Promise<Result>,
+) {
+	return (projectDir: string, ...args: Args): Promise<Result> => {
+		if (!projectDir) return Promise.reject(new Error("批量项目路径不能为空"));
+		const directory = resolve(projectDir);
+		return projectOperations.run(directory, () => operation(directory, ...args));
+	};
+}
 
 export async function pLimit<T>(concurrency: number, tasks: Array<() => Promise<T>>): Promise<T[]> {
 	if (concurrency <= 0) {

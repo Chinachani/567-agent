@@ -1,5 +1,6 @@
 import type { Project } from "@shared/store/atoms";
 import { Button } from "@shared/components/ui/button";
+import { ipcErrorMessage } from "@shared/lib/ipc-error";
 import { confirmDialogAtom } from "@shared/store/atoms";
 import { ProjectGroupView, SessionRowView } from "@vetta-org/theme-ui/project";
 import { useSetAtom } from "jotai";
@@ -159,7 +160,7 @@ export const ProjectGroup = memo(function ProjectGroup(props: ProjectGroupProps)
 				closeSelection();
 			}
 		} catch (error) {
-			setBatchMessage(error instanceof Error ? error.message : String(error));
+			setBatchMessage(ipcErrorMessage(error));
 		} finally {
 			setBusy(false);
 		}
@@ -226,15 +227,17 @@ export const ProjectGroup = memo(function ProjectGroup(props: ProjectGroupProps)
 							<Download aria-hidden="true" />
 							{t("sidebar.defaultConversation.batchExport")}
 						</Button>
-						<Button
-							size="xs"
-							variant="destructive"
-							disabled={busy || selectedSessions.length === 0}
-							onClick={requestDeleteSelected}
-						>
-							<Trash2 aria-hidden="true" />
-							{t("sidebar.defaultConversation.batchDelete")}
-						</Button>
+						{model.projectType !== "batch" && (
+							<Button
+								size="xs"
+								variant="destructive"
+								disabled={busy || selectedSessions.length === 0}
+								onClick={requestDeleteSelected}
+							>
+								<Trash2 aria-hidden="true" />
+								{t("sidebar.defaultConversation.batchDelete")}
+							</Button>
+						)}
 						<Button size="xs" variant="ghost" disabled={busy} onClick={closeSelection}>
 							<X aria-hidden="true" />
 							{t("sidebar.defaultConversation.batchCancel")}

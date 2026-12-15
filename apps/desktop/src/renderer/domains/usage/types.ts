@@ -45,6 +45,8 @@ export interface TokenCompositionSummary {
 }
 
 export interface UsageMetricsSummary {
+	estimatedCostUsd?: number;
+	estimatedCalls: number;
 	totalTokens: number;
 	totalCalls: number;
 	successCalls: number;

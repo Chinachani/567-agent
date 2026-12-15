@@ -14,6 +14,7 @@
 		}
 	},
 	"bin": {
+		"567-plugin-cli": "./dist/cli.js",
 		"vetta-plugin-cli": "./dist/cli.js"
 	},
 	"files": [

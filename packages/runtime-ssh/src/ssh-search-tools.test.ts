@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { createSshCodingToolEnvironment } from "./ssh-tool-environment.js";
 
 function createProject(): string {
-	const root = realpathSync(mkdtempSync(join(tmpdir(), "vetta-remote-project-")));
+	const root = realpathSync(mkdtempSync(join(tmpdir(), "567-remote-project-")));
 	mkdirSync(join(root, "src/it's here"), { recursive: true });
 	writeFileSync(join(root, "src/server.ts"), "const port = 3000;\nexport const cost = '$HOME';\n");
 	writeFileSync(join(root, "src/it's here/notes.md"), "port forwarding\n");

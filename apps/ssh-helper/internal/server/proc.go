@@ -17,7 +17,7 @@ import (
 	"syscall"
 	"time"
 
-	"vetta-ssh-helper/internal/protocol"
+	"567-agent-ssh-helper/internal/protocol"
 )
 
 // Tasks are long-running commands (dev servers, watchers, builds) that must
@@ -61,14 +61,33 @@ type taskStatus struct {
 
 var taskIDPattern = regexp.MustCompile(`^[a-z0-9]{8,32}$`)
 
-func (s *Server) tasksDir() string { return filepath.Join(s.stateDir, "tasks") }
-
-func (s *Server) taskDir(id string) (string, *protocol.Error) {
-	// The id becomes a path segment, so it must not be able to climb out.
+// Keep every operation on the same record, including its log and late exit file.
+func (s *Server) loadTask(id string) (string, taskMeta, *protocol.Error) {
 	if !taskIDPattern.MatchString(id) {
-		return "", protocol.Errorf(protocol.CodeInvalid, "invalid task id")
+		return "", taskMeta{}, protocol.Errorf(protocol.CodeInvalid, "invalid task id")
 	}
-	return filepath.Join(s.tasksDir(), id), nil
+	for _, root := range s.taskRoots {
+		dir := filepath.Join(root, id)
+		info, err := os.Lstat(dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return "", taskMeta{}, mapFsError(err)
+		}
+		if !info.IsDir() {
+			return "", taskMeta{}, protocol.Errorf(protocol.CodeInvalid, "invalid task directory")
+		}
+		meta, err := readMeta(dir)
+		if err != nil {
+			return "", taskMeta{}, mapFsError(err)
+		}
+		if meta.ID != id {
+			return "", taskMeta{}, protocol.Errorf(protocol.CodeInvalid, "mismatched task id")
+		}
+		return dir, meta, nil
+	}
+	return "", taskMeta{}, protocol.Errorf(protocol.CodeNotFound, "task not found")
 }
 
 type spawnParams struct {
@@ -102,7 +121,7 @@ func (s *Server) procSpawn(p spawnParams) (any, *protocol.Error) {
 	if err != nil {
 		return nil, protocol.Errorf(protocol.CodeInternal, err.Error())
 	}
-	dir := filepath.Join(s.tasksDir(), id)
+	dir := filepath.Join(s.taskRoots[0], id)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, mapFsError(err)
 	}
@@ -112,7 +131,7 @@ func (s *Server) procSpawn(p spawnParams) (any, *protocol.Error) {
 	}
 	defer output.Close()
 
-	cmd := exec.Command("/bin/sh", "-c", wrapperScript, "vetta-task", p.Command, filepath.Join(dir, "exit"))
+	cmd := exec.Command("/bin/sh", "-c", wrapperScript, "567-task", p.Command, filepath.Join(dir, "exit"))
 	cmd.Dir = p.Cwd
 	cmd.Env = os.Environ()
 	for key, value := range p.Env {
@@ -136,7 +155,7 @@ func (s *Server) procSpawn(p spawnParams) (any, *protocol.Error) {
 	}
 	// Reap it if it ends while we are still here; if we go first, init adopts it.
 	go func() { _ = cmd.Wait() }()
-	return s.statusOf(meta), nil
+	return statusOf(dir, meta), nil
 }
 
 func newTaskID() (string, error) {
@@ -168,8 +187,7 @@ func readMeta(dir string) (taskMeta, error) {
 	return meta, json.Unmarshal(data, &meta)
 }
 
-func (s *Server) statusOf(meta taskMeta) taskStatus {
-	dir := filepath.Join(s.tasksDir(), meta.ID)
+func statusOf(dir string, meta taskMeta) taskStatus {
 	status := taskStatus{taskMeta: meta, State: stateUnverifiable}
 	if info, err := os.Stat(filepath.Join(dir, "output.log")); err == nil {
 		status.OutputSize = info.Size()
@@ -202,35 +220,36 @@ type taskIDParams struct {
 }
 
 func (s *Server) procStatus(p taskIDParams) (any, *protocol.Error) {
-	dir, perr := s.taskDir(p.ID)
+	dir, meta, perr := s.loadTask(p.ID)
 	if perr != nil {
 		return nil, perr
 	}
-	meta, err := readMeta(dir)
-	if err != nil {
-		return nil, mapFsError(err)
-	}
-	return s.statusOf(meta), nil
+	return statusOf(dir, meta), nil
 }
 
 func (s *Server) procList(_ struct{}) (any, *protocol.Error) {
-	items, err := os.ReadDir(s.tasksDir())
-	if errors.Is(err, fs.ErrNotExist) {
-		return map[string]any{"tasks": []taskStatus{}}, nil
-	}
-	if err != nil {
-		return nil, mapFsError(err)
-	}
-	tasks := make([]taskStatus, 0, len(items))
-	for _, item := range items {
-		if !item.IsDir() {
+	ids := make(map[string]struct{})
+	for _, root := range s.taskRoots {
+		items, err := os.ReadDir(root)
+		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
-		meta, err := readMeta(filepath.Join(s.tasksDir(), item.Name()))
+		if err != nil {
+			return nil, mapFsError(err)
+		}
+		for _, item := range items {
+			if item.IsDir() {
+				ids[item.Name()] = struct{}{}
+			}
+		}
+	}
+	tasks := make([]taskStatus, 0, len(ids))
+	for id := range ids {
+		dir, meta, err := s.loadTask(id)
 		if err != nil {
 			continue // Spawn raced with us, or a stale half-written dir.
 		}
-		tasks = append(tasks, s.statusOf(meta))
+		tasks = append(tasks, statusOf(dir, meta))
 	}
 	sort.Slice(tasks, func(i, j int) bool { return tasks[i].StartedMs < tasks[j].StartedMs })
 	return map[string]any{"tasks": tasks}, nil
@@ -246,13 +265,9 @@ type procReadParams struct {
 }
 
 func (s *Server) procRead(p procReadParams) (any, *protocol.Error) {
-	dir, perr := s.taskDir(p.ID)
+	dir, meta, perr := s.loadTask(p.ID)
 	if perr != nil {
 		return nil, perr
-	}
-	meta, err := readMeta(dir)
-	if err != nil {
-		return nil, mapFsError(err)
 	}
 	maxBytes := p.MaxBytes
 	if maxBytes <= 0 || maxBytes > 1<<20 {
@@ -264,7 +279,7 @@ func (s *Server) procRead(p procReadParams) (any, *protocol.Error) {
 		if err != nil {
 			return nil, mapFsError(err)
 		}
-		status := s.statusOf(meta)
+		status := statusOf(dir, meta)
 		if len(chunk) > 0 || status.State != stateLive || !time.Now().Before(deadline) {
 			return map[string]any{
 				"data":       string(chunk),
@@ -294,13 +309,9 @@ func readLogChunk(path string, offset int64, maxBytes int) ([]byte, error) {
 // procKill stops the whole tree: TERM first so a dev server can release its
 // port, then KILL for whatever ignored it.
 func (s *Server) procKill(p taskIDParams) (any, *protocol.Error) {
-	dir, perr := s.taskDir(p.ID)
+	dir, meta, perr := s.loadTask(p.ID)
 	if perr != nil {
 		return nil, perr
-	}
-	meta, err := readMeta(dir)
-	if err != nil {
-		return nil, mapFsError(err)
 	}
 	if processGroupAlive(meta.Pid) {
 		_ = syscall.Kill(-meta.Pid, syscall.SIGTERM)
@@ -311,21 +322,17 @@ func (s *Server) procKill(p taskIDParams) (any, *protocol.Error) {
 			_ = syscall.Kill(-meta.Pid, syscall.SIGKILL)
 		}
 	}
-	return s.statusOf(meta), nil
+	return statusOf(dir, meta), nil
 }
 
 // procRemove forgets a finished task. A live one must be killed first, so a
 // client cannot orphan a process it can no longer name.
 func (s *Server) procRemove(p taskIDParams) (any, *protocol.Error) {
-	dir, perr := s.taskDir(p.ID)
+	dir, meta, perr := s.loadTask(p.ID)
 	if perr != nil {
 		return nil, perr
 	}
-	meta, err := readMeta(dir)
-	if err != nil {
-		return nil, mapFsError(err)
-	}
-	if s.statusOf(meta).State == stateLive {
+	if statusOf(dir, meta).State == stateLive {
 		return nil, protocol.Errorf(protocol.CodeConflict, "task is still running; kill it first")
 	}
 	if err := os.RemoveAll(dir); err != nil {

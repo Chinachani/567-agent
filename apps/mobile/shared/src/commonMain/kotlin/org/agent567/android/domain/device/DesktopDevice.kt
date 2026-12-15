@@ -26,6 +26,7 @@ data class DesktopDevice(
     val connectedDuration: String? = null,
     val cpu: String? = null,
     val ram: String? = null,
+    val temporary: Boolean = false,
 )
 
 data class SessionListItem(
@@ -39,4 +40,8 @@ data class SessionListItem(
     val remoteSessionId: String? = null,
     val remoteDeviceId: String? = null,
     val updatedAtEpochMs: Long = 0,
+    val workspaceProjectId: String? = null,
+    val workspaceProjectName: String? = null,
+    val draftPreview: String? = null,
+    val titleManuallyEdited: Boolean = false,
 )

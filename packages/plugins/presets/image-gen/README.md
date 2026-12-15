@@ -43,6 +43,6 @@ desktop 提供受 capability session 约束的 `ctx.media`、`ctx.storage`、
 也不进 LLM 上下文（工具结果只回 image id）。
 
 详见 `docs/adr/0156-custom-openai-compatible-image-providers.md`、
-`docs/adr/0057-host-media-protocol-and-desktop-vetta-provider.md`、
+`docs/adr/0057-host-media-protocol-and-desktop-agent567-provider.md`、
 `docs/adr/0056-image-generation-through-vetta-gateway-metered-by-credits.md`
 与被其部分取代的 `docs/adr/0048-image-generation-owned-by-plugin-generic-network-storage.md`。

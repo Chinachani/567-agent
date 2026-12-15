@@ -2,7 +2,7 @@
 // 编译到 Contents/MacOS/、写 Info.plist、拷贝主 app icns、ad-hoc 签名）。
 //
 // 独立 .app bundle（独立 CFBundleIdentifier）使其在 macOS TCC（辅助功能/屏幕
-// 录制）里是与主 Vetta app 分离的授权主体，系统设置权限列表显示为
+// 录制）里是与主 567 Agent app 分离的授权主体，系统设置权限列表显示为
 // "567 Agent Computer Use"。
 //
 // darwin-only：非 macOS host 直接跳过（appshot 功能本身仅 macOS 提供）。

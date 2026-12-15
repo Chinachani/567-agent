@@ -6,6 +6,7 @@ import android.net.Network
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.agent567.android.diagnostics.MobileDiagnostics
 
 object AndroidNetworkAvailability {
     private val state = MutableStateFlow(NetworkAvailability.Unknown)
@@ -19,8 +20,7 @@ object AndroidNetworkAvailability {
         val observer = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 synchronized(AndroidNetworkAvailability) {
-                    defaultNetwork = network
-                    state.value = NetworkAvailability.Available
+                    update(network)
                 }
             }
 
@@ -29,8 +29,15 @@ object AndroidNetworkAvailability {
                     // A replaced network can report onLost after its replacement
                     // reports onAvailable. Do not mark the new network offline.
                     if (defaultNetwork == network) {
-                        defaultNetwork = null
-                        state.value = NetworkAvailability.Unavailable
+                        update(null)
+                    }
+                }
+            }
+
+            override fun onBlockedStatusChanged(network: Network, blocked: Boolean) {
+                synchronized(AndroidNetworkAvailability) {
+                    if (network == defaultNetwork) {
+                        MobileDiagnostics.record("INFO", "default network blocked for app=$blocked")
                     }
                 }
             }
@@ -38,11 +45,31 @@ object AndroidNetworkAvailability {
         try {
             manager.registerDefaultNetworkCallback(observer)
             callback = observer
-            defaultNetwork = manager.activeNetwork
-            state.value = if (defaultNetwork == null) NetworkAvailability.Unavailable else NetworkAvailability.Available
+            update(manager.activeNetwork)
         } catch (_: SecurityException) {
             state.value = NetworkAvailability.Unknown
         }
+    }
+
+    // A cached process may have missed the callback for the replacement network.
+    @Synchronized
+    fun refresh(context: Context) {
+        if (callback == null) return initialize(context)
+        val manager = context.applicationContext.getSystemService(ConnectivityManager::class.java) ?: return
+        try {
+            update(manager.activeNetwork)
+        } catch (_: SecurityException) {
+            state.value = NetworkAvailability.Unknown
+        }
+    }
+
+    private fun update(network: Network?) {
+        val available = if (network == null) NetworkAvailability.Unavailable else NetworkAvailability.Available
+        if (defaultNetwork != network || state.value != available) {
+            MobileDiagnostics.record("INFO", "default network changed: $available")
+        }
+        defaultNetwork = network
+        state.value = available
     }
 
     fun observe(): StateFlow<NetworkAvailability> = state.asStateFlow()

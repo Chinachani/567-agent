@@ -3,8 +3,10 @@ package org.agent567.android.core.model
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.longOrNull
 
 const val MAX_MODEL_CONTEXT = 10_000_000L
@@ -36,37 +38,254 @@ internal data class BundledModelContext(val capacity: Long?, val maxOutputTokens
 internal fun modelContextReference(model: LlmModel): BundledModelContext? = bundledModelContexts[model.modelId] ?: bundledModelContexts[model.id]
 
 @Serializable
-data class ModelContextMetadata(val capacity: Long? = null, val maxOutputTokens: Long? = null)
+data class ModelContextMetadata(
+    val capacity: Long? = null,
+    val maxOutputTokens: Long? = null,
+    val reasoning: Boolean? = null,
+    val reasoningLevels: List<String> = emptyList(),
+    val defaultReasoningLevel: String? = null,
+    val input: List<String> = emptyList(),
+    val output: List<String> = emptyList(),
+    val tools: Boolean? = null,
+    val modelId: String? = null,
+    val maxInputTokens: Long? = null,
+    // An empty list alone cannot distinguish a budget/toggle/fixed model from an unspecified preset.
+    val nonEffortReasoning: Boolean = false,
+)
 
 @Serializable
 internal data class CachedModelContext(val metadata: ModelContextMetadata, val fetchedAt: Long) {
     fun isFresh(now: Long): Boolean = now >= fetchedAt && now - fetchedAt < MODEL_CONTEXT_CACHE_TTL_MS
 }
 
-fun parseModelContextMetadata(root: JsonElement): Map<String, ModelContextMetadata> {
-    val entries = root as? JsonArray ?: (root as? JsonObject)?.let { it["data"] as? JsonArray ?: it["models"] as? JsonArray } ?: return emptyMap()
-    return entries.take(10_000).mapNotNull { entry ->
-        val raw = entry as? JsonObject ?: return@mapNotNull null
-        val id = listOf("id", "name", "model").firstNotNullOfOrNull { (raw[it] as? JsonPrimitive)?.content?.takeIf { value -> value.isNotBlank() && value.length <= 1024 } } ?: return@mapNotNull null
-        val info = raw["model_info"] as? JsonObject
-        val top = raw["top_provider"] as? JsonObject
-        val limit = raw["limit"] as? JsonObject
-        val capacity = listOf(raw["context_window"], raw["contextWindow"], raw["context_length"], raw["max_context_length"],
-            raw["max_input_tokens"], raw["inputTokenLimit"], info?.get("max_input_tokens"), top?.get("context_length"), limit?.get("context"))
-            .firstNotNullOfOrNull { validModelContext((it as? JsonPrimitive)?.longOrNull) }
-        val output = listOf(raw["max_output_tokens"], raw["outputTokenLimit"], info?.get("max_output_tokens"), limit?.get("output"))
-            .firstNotNullOfOrNull { (it as? JsonPrimitive)?.longOrNull?.takeIf { value -> value in 1L..MAX_MODEL_CONTEXT } }
-        if (capacity == null && output == null) null else id to ModelContextMetadata(capacity, output)
-    }.toMap()
+private fun JsonElement?.text(limit: Int = 1024): String? =
+    (this as? JsonPrimitive)?.takeIf { it.isString && it.content.length <= limit }?.content?.trim()?.ifEmpty { null }
+
+private fun JsonObject.firstValue(vararg keys: String): JsonElement? =
+    keys.firstNotNullOfOrNull { get(it)?.takeUnless { value -> value is JsonNull } }
+
+private fun JsonObject.flag(vararg keys: String): Boolean? = keys.firstNotNullOfOrNull {
+    (get(it) as? JsonPrimitive)?.takeUnless { value -> value.isString }?.booleanOrNull
 }
 
-fun resolveModelContext(model: LlmModel, metadata: ModelContextMetadata?, manual: Long?): LlmModel {
+private fun Long?.validTokenLimit() = this?.takeIf { it in 1L..MAX_MODEL_CONTEXT }
+
+private fun JsonElement?.tokenLimit(): Long? {
+    val number = this as? JsonPrimitive ?: return null
+    if (number.isString && !number.content.all { it in '0'..'9' }) return null
+    return number.longOrNull.validTokenLimit()
+}
+
+private fun JsonElement?.modalities(): List<String> {
+    val values = this as? JsonArray ?: return emptyList()
+    if (values.size !in 1..16) return emptyList()
+    return values.map { it.text(32)?.lowercase() ?: return emptyList() }.distinct()
+}
+
+private fun JsonElement?.supports(vararg aliases: String): Boolean = when (this) {
+    is JsonArray -> any { it.text(32)?.lowercase() in aliases }
+    is JsonObject -> aliases.any { flag(it) == true }
+    else -> false
+}
+
+private val nonEffortTypes = setOf("fixed", "toggle", "budget", "budget_tokens")
+private val standardEfforts = listOf("minimal", "low", "medium", "high")
+private val visionAliases = setOf("vision", "image-input", "multimodal")
+
+private fun JsonArray?.hasNonEffortOption(): Boolean =
+    this != null && take(64).any { (it as? JsonObject)?.get("type").text() in nonEffortTypes }
+
+private fun JsonArray.efforts(): List<String> {
+    val levels = linkedSetOf<String>()
+    fun addLevel(value: JsonElement?) {
+        val name = value.text()?.takeIf { it.length <= 64 } ?: return
+        if (levels.size < 32) levels.add(name)
+    }
+    for (item in take(64)) {
+        if (levels.size == 32) break
+        if (item is JsonObject) {
+            if ("type" in item && item["type"].text() != "effort") continue
+            addLevel(item.firstValue("effort", "level", "name", "value"))
+            (item["values"] as? JsonArray)?.take(32)?.forEach(::addLevel)
+        } else {
+            addLevel(item)
+        }
+    }
+    return levels.toList()
+}
+
+private fun JsonObject.modelMetadata(): ModelContextMetadata {
+    val info = get("model_info") as? JsonObject
+    val top = get("top_provider") as? JsonObject
+    val limit = get("limit") as? JsonObject
+    val capacity = listOf(
+        get("context_window"), get("contextWindow"), get("context_length"), get("max_context_length"),
+        get("max_model_len"), get("context_size"), get("n_ctx"), get("max_input_tokens"), get("inputTokenLimit"),
+        top?.get("context_length"), info?.get("max_input_tokens"), limit?.get("context"),
+    ).firstNotNullOfOrNull { validModelContext(it.tokenLimit()) }
+    val maxInput = listOf(
+        get("max_input_tokens"), get("maxInputTokens"), get("inputTokenLimit"), info?.get("max_input_tokens"), limit?.get("input"),
+    ).firstNotNullOfOrNull { it.tokenLimit() }
+    val maxOutput = listOf(
+        get("max_output_tokens"), get("outputTokenLimit"), info?.get("max_output_tokens"), limit?.get("output"),
+        firstValue("max_tokens", "max_completion_tokens", "n_predict"),
+    ).firstNotNullOfOrNull { it.tokenLimit() }
+
+    val capabilities = get("capabilities")
+    val flags = capabilities as? JsonObject
+    val modalities = get("modalities") as? JsonObject
+    val architecture = get("architecture") as? JsonObject
+    fun formats(direction: String) = (firstValue("${direction}_modalities", direction)
+        ?: modalities?.get(direction) ?: architecture?.get("${direction}_modalities") ?: flags?.get(direction)).modalities()
+    val inputs = formats("input")
+    val hints = listOf(capabilities, get("input_modalities"), architecture?.get("input_modalities"), modalities?.get("input"))
+    val vision = flag("vision") == true || flag("supports_vision") == true ||
+        hints.any { it.supports("vision", "image", "image-input", "multimodal") }
+    val input = when {
+        !vision || ("image" in inputs && "text" in inputs) -> inputs
+        else -> (listOf("text", "image") + inputs.filterNot { it in visionAliases }).distinct()
+    }
+    val tools = flag("tools", "supports_tools", "tool_call", "tool_calling", "supports_tool_calling", "supports_function_calling")
+        ?: flags?.flag("tools", "tool_call", "tool_calling", "function_calling")
+        ?: true.takeIf { capabilities.supports("tools", "tool_call", "tool_calling", "function_calling") }
+
+    val declared = flag("reasoning", "supports_reasoning", "thinking") ?: flags?.flag("reasoning", "thinking")
+    val options = firstValue("reasoning_options", "reasoningOptions") as? JsonArray
+    val entries = firstValue("supported_reasoning_levels", "reasoning_levels", "reasoningLevels") as? JsonArray
+    val levels = if (declared == false) emptyList() else (entries ?: options)?.efforts().orEmpty()
+    val nonEffort = declared != false && levels.isEmpty() &&
+        (options.hasNonEffortOption() || entries.hasNonEffortOption())
+    val reasoning = declared ?: true.takeIf {
+        levels.isNotEmpty() || nonEffort || hints.any { it.supports("reasoning", "thinking") }
+    }
+    return ModelContextMetadata(
+        capacity = capacity,
+        maxOutputTokens = maxOutput,
+        reasoning = reasoning,
+        reasoningLevels = levels,
+        defaultReasoningLevel = firstValue("default_reasoning_level", "defaultReasoningLevel").text()?.takeIf { it in levels },
+        input = input,
+        output = formats("output"),
+        tools = tools,
+        modelId = firstValue("modelId", "model_id").text(),
+        nonEffortReasoning = nonEffort,
+        maxInputTokens = maxInput,
+    )
+}
+
+fun parseModelContextMetadata(root: JsonElement): Map<String, ModelContextMetadata> {
+    val entries = when (root) {
+        is JsonArray -> root
+        is JsonObject -> root["data"] as? JsonArray ?: root["models"] as? JsonArray
+        else -> null
+    } ?: return emptyMap()
+    val empty = ModelContextMetadata()
+    return buildMap {
+        for (entry in entries.take(10_000)) {
+            val raw = entry as? JsonObject ?: continue
+            val id = listOf("id", "model", "model_name", "name").firstNotNullOfOrNull { raw[it].text() } ?: continue
+            if (id in this) continue
+            val metadata = raw.modelMetadata()
+            // ID-only listings must not erase metadata already fetched from /v1/models.
+            if (metadata != empty) put(id, metadata)
+        }
+    }
+}
+
+private val ModelContextMetadata.reasoningSupport: Boolean?
+    get() = reasoning ?: true.takeIf { reasoningLevels.isNotEmpty() || nonEffortReasoning }
+
+internal fun ModelContextMetadata.withFallback(fallback: ModelContextMetadata?): ModelContextMetadata {
+    val enabled = reasoningSupport ?: fallback?.reasoningSupport
+    val nonEffort = enabled == true && reasoningLevels.isEmpty() && (nonEffortReasoning || fallback?.nonEffortReasoning == true)
+    val levels = when {
+        enabled == false || nonEffort -> emptyList()
+        reasoningLevels.isNotEmpty() -> reasoningLevels
+        fallback?.reasoning == false -> emptyList()
+        else -> fallback?.reasoningLevels.orEmpty()
+    }
+    return ModelContextMetadata(
+        capacity = validModelContext(capacity) ?: validModelContext(fallback?.capacity),
+        maxOutputTokens = maxOutputTokens.validTokenLimit() ?: fallback?.maxOutputTokens.validTokenLimit(),
+        maxInputTokens = maxInputTokens.validTokenLimit() ?: fallback?.maxInputTokens.validTokenLimit(),
+        reasoning = enabled,
+        reasoningLevels = levels,
+        defaultReasoningLevel = (defaultReasoningLevel ?: fallback?.defaultReasoningLevel)?.takeIf { it in levels },
+        input = input.ifEmpty { fallback?.input.orEmpty() },
+        output = output.ifEmpty { fallback?.output.orEmpty() },
+        tools = tools ?: fallback?.tools,
+        modelId = modelId ?: fallback?.modelId,
+        nonEffortReasoning = nonEffort,
+    )
+}
+
+private fun BundledModelContext.metadata(): ModelContextMetadata {
+    val options = capabilities?.reasoningOptions.orEmpty()
+    val levels = options.firstOrNull { it.type == "effort" }?.values.orEmpty()
+    return ModelContextMetadata(
+        capacity = capacity,
+        maxOutputTokens = maxOutputTokens,
+        maxInputTokens = maxInputTokens,
+        reasoning = capabilities?.reasoning,
+        reasoningLevels = levels,
+        input = capabilities?.input.orEmpty(),
+        output = capabilities?.output.orEmpty(),
+        tools = capabilities?.tools,
+        nonEffortReasoning = levels.isEmpty() && options.any { it.type in nonEffortTypes },
+    )
+}
+
+fun resolveModelContext(
+    model: LlmModel,
+    metadata: ModelContextMetadata?,
+    manual: Long?,
+    publicCatalog: ModelContextMetadata? = null,
+): LlmModel {
     val override = validModelContext(manual)
-    val api = validModelContext(metadata?.capacity)
-    val catalog = modelContextReference(model)
+    val upstream = metadata?.modelId ?: model.modelId.takeIf { it != model.id } ?: publicCatalog?.modelId ?: model.modelId
+    val bundled = modelContextReference(model.copy(modelId = upstream))?.metadata()
+    // Refreshes may pass a previously resolved model. Its old preset must not outrank new declarations.
+    val fallback = if (upstream == model.modelId) {
+        ModelContextMetadata(
+            maxOutputTokens = model.maxTokens,
+            maxInputTokens = model.maxInputTokens,
+            reasoning = model.reasoning.takeIf { it },
+            reasoningLevels = model.reasoningLevels,
+            defaultReasoningLevel = model.defaultReasoningLevel,
+            input = model.input,
+            output = model.output,
+            tools = model.tools,
+        ).withFallback(bundled)
+    } else {
+        ModelContextMetadata().withFallback(bundled)
+    }
+    val catalog = publicCatalog?.withFallback(fallback) ?: fallback
+    val resolved = (metadata ?: ModelContextMetadata()).withFallback(catalog)
+    val usePreset = resolved.reasoning == true && resolved.reasoningLevels.isEmpty() && !resolved.nonEffortReasoning
+    val levels = if (usePreset) standardEfforts else resolved.reasoningLevels
+    // A gateway can report text captions even when the original route is restricted to drawing.
+    val output = when {
+        model.output.any { it.equals("image", true) } && model.output.none { it.equals("text", true) } -> model.output
+        resolved.output.any { it.equals("text", true) } && model.outputKind() == GroupModelKind.ImageOnly -> listOf("image")
+        else -> resolved.output
+    }
     return model.copy(
-        contextWindow = override ?: api ?: catalog?.capacity,
-        contextWindowSource = when { override != null -> "manual"; api != null -> "api"; catalog?.capacity != null -> "catalog"; else -> "unknown" },
-        maxTokens = metadata?.maxOutputTokens ?: model.maxTokens,
+        modelId = upstream,
+        contextWindow = override ?: resolved.capacity,
+        contextWindowSource = when {
+            override != null -> "manual"
+            validModelContext(metadata?.capacity) != null -> "api"
+            resolved.capacity != null -> "catalog"
+            else -> "unknown"
+        },
+        maxTokens = resolved.maxOutputTokens,
+        maxInputTokens = resolved.maxInputTokens,
+        reasoning = resolved.reasoning == true,
+        reasoningLevels = levels,
+        defaultReasoningLevel = if (usePreset) "medium" else resolved.defaultReasoningLevel,
+        selectedReasoningLevel = model.selectedReasoningLevel?.takeIf { it in levels },
+        input = resolved.input,
+        output = output,
+        tools = resolved.tools,
     )
 }

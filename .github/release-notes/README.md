@@ -26,7 +26,7 @@
 
 `node scripts/release/release-version.mjs --start-next [patch|minor|major|x.y.z]` 同步 Desktop、Android、锁文件和新说明；`--retarget x.y.z` 改开发中版本。已发布正文不回写，已核实当前 tag 发布后可以直接开启下一版本。
 
-标签前运行 `node scripts/release/release-preflight.mjs`，它校验本地与远端 main、双端版本和说明，并复用同 SHA CI 准入。完整流程见 `.agents/skills/vetta-release/SKILL.md`；本机检查不替代候选流水线。
+标签前运行 `node scripts/release/release-preflight.mjs`，它校验本地与远端 main、双端版本和说明，并复用同 SHA CI 准入。完整流程见 `.agents/skills/agent567-release/SKILL.md`；本机检查不替代候选流水线。
 
 候选提交现在也会通过 `node scripts/release/candidate-metadata.mjs` 校验双端版本、锁文件和说明内容；这是离线元数据校验，不能替代同 SHA CI 准入。改号脚本先准备所有文件，发生可捕获的写入错误时恢复已写文件；多文件写入不承诺在断电或进程强杀时原子完成。
 

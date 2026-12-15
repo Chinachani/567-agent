@@ -1,8 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { mkdir, readdir, rename, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { basename, join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 
+const LAUNCHER_FILENAME = "567-Agent-Launcher.exe";
 const VERSION_PATTERN = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,63}$/;
 // builder-util Arch enum: ia32=0, x64=1, arm64=3.
 const ELECTRON_ARCH_BY_BUILDER_ARCH = {
@@ -43,7 +44,12 @@ export async function createWindowsVersionLayout(appOutDir, version, launcherPat
 	await mkdir(versionDir, { recursive: true });
 
 	for (const entry of entries) {
-		if (entry === "versions" || entry === "VettaLauncher.exe") continue;
+		if (entry === "versions" || entry === basename(launcherPath)) continue;
+		// An interrupted older build may have left a bootstrapper in win-unpacked.
+		if (entry === "VettaLauncher.exe") {
+			await rm(join(appOutDir, entry));
+			continue;
+		}
 		await renameWithRetry(join(appOutDir, entry), join(versionDir, entry));
 	}
 	await renameWithRetry(launcherPath, join(appOutDir, "567-Agent.exe"));
@@ -95,7 +101,7 @@ export default async function windowsVersionLayout(context) {
 	const version = validateLayoutVersion(context.packager.appInfo.version);
 	const arch = ELECTRON_ARCH_BY_BUILDER_ARCH[context.arch];
 	if (!arch) throw new Error(`[windows-version-layout] unsupported builder architecture: ${context.arch}`);
-	const launcherPath = join(context.appOutDir, "VettaLauncher.exe");
+	const launcherPath = join(context.appOutDir, LAUNCHER_FILENAME);
 	const sourceDir = join(import.meta.dirname, "..", "native", "windows-launcher");
 	buildWindowsLauncher({ arch, outputPath: launcherPath, sourceDir });
 	// Shortcuts launch this Go bootstrapper, not the branded Electron binary.

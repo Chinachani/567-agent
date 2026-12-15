@@ -82,7 +82,7 @@ export interface PluginHostBridgeRuntimeState {
 	};
 }
 
-const RUNTIME_STATE_KEY = "__vettaPluginHostBridgeRuntimeState_v2";
+const RUNTIME_STATE_KEY = "__agent567PluginHostBridgeRuntimeState_v2";
 
 /**
  * Renderer-global ownership keeps IPC listeners and handler closures single-instance when

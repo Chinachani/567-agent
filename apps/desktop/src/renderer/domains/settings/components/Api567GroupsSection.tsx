@@ -1,4 +1,6 @@
+import { accountBalance } from "../../api567/format-balance";
 import { getProviderIconForGroup, groupEntriesForSelection } from "@/shared/api567/group-display";
+import { isImageOnlyGroup, modelOutputKind } from "@/shared/model-output-kind";
 import { Api567GroupModels } from "./Api567GroupModels";
 import { SettingsListSearch, matchesSettingsSearch } from "./SettingsListSearch";
 import {
@@ -60,7 +62,6 @@ export function Api567GroupsSection({ config }: { config: ModelsConfigData }): J
 		setRefreshing(true);
 		try {
 			await refreshQuota(true);
-			await loadAvailableGroups(true);
 			await refreshGroups();
 		} finally {
 			setRefreshing(false);
@@ -95,19 +96,26 @@ export function Api567GroupsSection({ config }: { config: ModelsConfigData }): J
 	};
 
 	// 判定分组是否真正已在本地 models.json 中生效
-	const syncedGroupMap = new Map<string, { modelsCount: number; models?: string[]; imageModels?: string[] }>();
+	const syncedGroupMap = new Map<string, { modelsCount: number; models: string[]; imageModels: string[] }>();
 	for (const g of status.groups ?? []) {
+		const dedicated = isImageOnlyGroup(g.name);
+		const images = new Set(g.imageModels);
+		const models = (g.models ?? []).filter((id) => {
+			if (dedicated || modelOutputKind(id) === "image-only") images.add(id);
+			return !images.has(id);
+		});
 		syncedGroupMap.set(g.name, {
-			modelsCount: g.modelsCount ?? 0,
-			models: g.models,
-			imageModels: g.imageModels,
+			modelsCount: g.models ? models.length : (g.modelsCount ?? 0),
+			models,
+			imageModels: [...images],
 		});
 	}
 
 	const availableEntries = groupEntriesForSelection(availableGroups, status.activeGroup);
-	const visibleEntries = availableEntries.filter(([name, info]) =>
-		matchesSettingsSearch(query, [name, info.desc ?? "", ...(syncedGroupMap.get(name)?.models ?? [])]),
-	);
+	const visibleEntries = availableEntries.filter(([name, info]) => {
+		const group = syncedGroupMap.get(name);
+		return matchesSettingsSearch(query, [name, info.desc ?? "", ...(group?.models ?? []), ...(group?.imageModels ?? [])]);
+	});
 
 	return (
 		<>
@@ -129,7 +137,7 @@ export function Api567GroupsSection({ config }: { config: ModelsConfigData }): J
 										<span>·</span>
 										<span>可用额度:</span>
 										<span className="font-semibold text-foreground">
-											${status.quotaUsd !== undefined ? status.quotaUsd.toFixed(2) : "0.00"}
+											{accountBalance(status)}
 										</span>
 									</div>
 									<Button
@@ -238,7 +246,8 @@ export function Api567GroupsSection({ config }: { config: ModelsConfigData }): J
 						{visibleEntries.map(([groupName, info]) => {
 							const syncedData = syncedGroupMap.get(groupName);
 							const isSynced = Boolean(syncedData);
-							const isActive = status.activeGroup === groupName;
+							const canChat = !isImageOnlyGroup(groupName) && (syncedData?.modelsCount ?? 0) > 0;
+							const isActive = canChat && status.activeGroup === groupName;
 							const isImageGroup = status.imageGroup === groupName;
 							const isCurrentGroup = pendingGroupAction?.groupName === groupName;
 							const isSyncing = isCurrentGroup && pendingGroupAction?.kind === "sync";
@@ -276,7 +285,7 @@ export function Api567GroupsSection({ config }: { config: ModelsConfigData }): J
 													)}
 													{isSynced && (
 														<span className="text-[11px] text-muted-foreground">
-															· 已接入 {syncedData?.modelsCount ?? 0} 个模型
+															· 已接入 {(syncedData?.modelsCount ?? 0) + (syncedData?.imageModels.length ?? 0)} 个模型
 														</span>
 													)}
 												</div>
@@ -297,7 +306,7 @@ export function Api567GroupsSection({ config }: { config: ModelsConfigData }): J
 											)}
 											{isSynced ? (
 												<>
-													{!isActive && (
+													{canChat && !isActive && (
 														<Button
 															variant="outline"
 															size="sm"

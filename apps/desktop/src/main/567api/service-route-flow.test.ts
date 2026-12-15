@@ -111,6 +111,8 @@ describe("user switches desktop service route", () => {
 			state.response.data = {};
 		};
 		expect(await service.loginWithAccessToken("new-account-token")).toEqual({ success: true });
+		// Login now returns before discovery. Finish its requests before the fixture changes homes.
+		await service.refreshGroupsAndModelsInBackground({ startup: true });
 		expect(await service.getStatus()).toMatchObject({
 			isLoggedIn: true,
 			serviceRoute: "germany",

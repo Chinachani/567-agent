@@ -33,7 +33,7 @@ export function AddProjectRootStep({ items, onClose }: AddProjectRootStepProps):
 			<SplashTitleHeader title={t("addProjectSplash.title")} />
 			<div
 				ref={listRef}
-				className="flex flex-col gap-0.5 px-1.5 py-1.5"
+				className="flex min-h-0 flex-col gap-0.5 overflow-y-auto overscroll-contain px-1.5 py-1.5"
 				onKeyDown={(event) => {
 					if (event.key === "ArrowDown" || event.key === "ArrowUp") {
 						event.preventDefault();

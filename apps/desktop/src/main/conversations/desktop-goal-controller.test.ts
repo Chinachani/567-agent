@@ -1,7 +1,23 @@
 import { describe, expect, it, vi } from "vitest";
 import { DesktopGoalController } from "./desktop-goal-controller.js";
 
+vi.mock("../models/model-settings-service.js", () => ({ readModelsConfigSync: () => ({ providers: {} }) }));
+
 describe("DesktopGoalController", () => {
+	it("rejects a drawing model before creating or reactivating a goal", async () => {
+		const runtime = {
+			readSessionCurrentModel: () => ({ provider: "custom", id: "gpt-image-1" }),
+			readSessionAvailableModels: () => [],
+			invokeSessionExtension: vi.fn(),
+			continue: vi.fn(),
+		};
+		const controller = new DesktopGoalController(runtime as never);
+		await expect(controller.start("session-1", "Ship")).rejects.toMatchObject({ code: "MODEL_UNAVAILABLE" });
+		await expect(controller.resume("session-1", "goal-1")).rejects.toMatchObject({ code: "MODEL_UNAVAILABLE" });
+		expect(runtime.invokeSessionExtension).not.toHaveBeenCalled();
+		expect(runtime.continue).not.toHaveBeenCalled();
+	});
+
 	it("creates the goal before continuing the idle session", async () => {
 		const order: string[] = [];
 		const invokeSessionExtension = vi.fn(async (_sessionId, token) => {
@@ -9,6 +25,7 @@ describe("DesktopGoalController", () => {
 			return goal("active");
 		});
 		const runtime = {
+			readSessionCurrentModel: () => undefined,
 			invokeSessionExtension,
 			getState: () => ({ isStreaming: false }),
 			continue: vi.fn(async () => {
@@ -51,6 +68,7 @@ describe("DesktopGoalController", () => {
 	it("rolls a failed resume back to paused", async () => {
 		const statuses: string[] = [];
 		const runtime = {
+			readSessionCurrentModel: () => undefined,
 			invokeSessionExtension: vi.fn(async (_sessionId, _token, input: { status?: string }) => {
 				if (input.status) statuses.push(input.status);
 				return goal(input.status ?? "active");

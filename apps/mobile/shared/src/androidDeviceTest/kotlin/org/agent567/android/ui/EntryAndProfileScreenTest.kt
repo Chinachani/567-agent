@@ -1,6 +1,10 @@
 package org.agent567.android.ui
 
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -13,7 +17,6 @@ import org.junit.Rule
 import org.junit.runner.RunWith
 import org.agent567.android.app.ThemeMode
 import org.agent567.android.core.model.User
-import org.agent567.android.ui.auth.WelcomeScreen
 import org.agent567.android.ui.auth.LoginScreen
 import org.agent567.android.ui.i18n.Str
 import org.agent567.android.ui.me.AccountScreen
@@ -30,16 +33,46 @@ class EntryAndProfileScreenTest {
     val composeRule = createAndroidComposeRule<ComponentActivity>()
 
     @Test
-    fun opensFeatureGuideFromMeAndShowsFirstTaskSteps() {
+    fun accountSettingsReplaysInteractiveGuide() {
+        var replayed = false
         composeRule.setContent {
             Agent567Theme(ThemeMode.Light) {
-                MeScreen(user = null, subscription = null, themeMode = ThemeMode.Light, onlineDeviceCount = 0)
+                MeScreen(user = null, subscription = null, themeMode = ThemeMode.Light, onlineDeviceCount = 0,
+                    onReplayGuide = { replayed = true })
             }
         }
-        composeRule.onNodeWithText("功能指南").performScrollTo().performClick()
-        composeRule.onNodeWithText("直接在手机对话").assertIsDisplayed()
-        composeRule.onNodeWithText("关闭").performClick()
-        composeRule.onNodeWithText("功能指南").assertIsDisplayed()
+        composeRule.onNodeWithText(Str.welcomeReplayTitle).performScrollTo().performClick()
+        assertTrue(replayed)
+    }
+
+    @Test
+    fun unverifiedAdminRoleNeverExposesManagementAndAccountChangeClosesBilling() {
+        val current = mutableStateOf(User(7, "sample", "Sample", role = 10))
+        val client = org.agent567.android.core.Agent567Client.create(
+            org.agent567.android.core.Agent567Config("http://127.0.0.1:1"),
+            org.agent567.android.core.auth.InMemoryTokenStore(),
+        )
+        try {
+            composeRule.setContent {
+                Agent567Theme(ThemeMode.Light) {
+                    AccountScreen(user = current.value, repository = client.subscription,
+                        onBack = {}, onLogin = {}, onLogout = {}, onRefresh = {}, onSaveName = { _, done -> done(null) })
+                }
+            }
+            composeRule.onNodeWithText(Str.siteUsage).performScrollTo().performClick()
+            composeRule.onNodeWithText("全站").assertDoesNotExist()
+            composeRule.onNodeWithContentDescription(Str.back).performClick()
+            composeRule.onNodeWithText(Str.siteSubscriptions).performScrollTo().performClick()
+            composeRule.onNodeWithText("用户查询").assertDoesNotExist()
+            composeRule.runOnIdle { current.value = User(8, "other", "Other") }
+            composeRule.onNodeWithText(Str.accountProfile).assertIsDisplayed()
+            composeRule.onNodeWithText(Str.siteOrders).performScrollTo().performClick()
+            composeRule.onNodeWithText("全站").assertDoesNotExist()
+            composeRule.onNodeWithText("订单号").assertIsDisplayed()
+            composeRule.onNodeWithText(Str.actionRetry).assertIsDisplayed()
+        } finally {
+            client.close()
+        }
     }
 
     @Test
@@ -76,26 +109,30 @@ class EntryAndProfileScreenTest {
     }
 
     @Test
-    fun welcomePresentsLoginScanAndSkipAsRealActions() {
-        var skipped = false
+    fun tokenLoginHidesTheTokenAndKeepsItOutOfTheAccountField() {
+        val tokenMode = mutableStateOf(false)
+        var submitted: Pair<String, String>? = null
         composeRule.setContent {
             Agent567Theme(ThemeMode.Light) {
-                WelcomeScreen(
-                    connecting = false,
-                    error = null,
-                    onLogin = {},
-                    onScanPairing = {},
-                    onSkip = { skipped = true },
-                    onClearError = {},
+                LoginScreen(
+                    loading = false, error = null, loginModeEmail = tokenMode.value, passwordVisible = false,
+                    onToggleMode = { tokenMode.value = it }, onTogglePassword = {},
+                    onLogin = { account, password -> submitted = account to password },
+                    onClearError = {}, onBack = {},
                 )
             }
         }
-
-        composeRule.onNodeWithText(Str.getStarted).performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithText(Str.scanPairing).performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithText(Str.skipForNow).performScrollTo().performClick()
-
-        assertTrue(skipped)
+        composeRule.onNodeWithText(Str.account).performTextInput("sample-account")
+        composeRule.onNodeWithText(Str.useEmailLogin).performScrollTo().performClick()
+        composeRule.onNodeWithText(Str.loginAction).assertIsNotEnabled()
+        composeRule.onNodeWithText(Str.email).performTextInput("example-token")
+        val displayed = composeRule.onNodeWithText(Str.email).fetchSemanticsNode().config[SemanticsProperties.EditableText]
+        assertTrue(displayed.text == "•".repeat("example-token".length))
+        composeRule.onNodeWithText(Str.loginAction).performScrollTo().performClick()
+        composeRule.runOnIdle { assertTrue(submitted == "example-token" to "") }
+        composeRule.onNodeWithText(Str.useAccountLogin).performScrollTo().performClick()
+        composeRule.onNodeWithText("example-token").assertDoesNotExist()
+        composeRule.onNodeWithText(Str.password).assertIsDisplayed()
     }
 
     @Test
@@ -215,9 +252,8 @@ class EntryAndProfileScreenTest {
 
         composeRule.onNodeWithText(Str.account).performTextInput("user@example.test")
         composeRule.onNodeWithText(Str.password).performTextInput("password")
-        composeRule.onNodeWithText(Str.loginAction).performScrollTo().performClick()
-
-        assertTrue(credentials == "user@example.test" to "password")
+        composeRule.onNodeWithText(Str.loginAction).assertIsEnabled().performScrollTo().assertIsDisplayed().performClick()
+        composeRule.runOnIdle { assertTrue(credentials == "user@example.test" to "password") }
     }
 
     @Test

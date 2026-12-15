@@ -7,7 +7,7 @@ import {
 	createCodingAgentSessionCommandEnvironment,
 	createCodingAgentWritePathPolicy,
 } from "@567agent/coding-agent/composition";
-import { CONFIG_DIR_NAME, getKnowledgeDir, getUserSkillsDir } from "@567agent/coding-agent/config";
+import { getKnowledgeDir, getProtectedSkillDirectories } from "@567agent/coding-agent/config";
 import { CODING_AGENT_READ_TOOL_OPTIONS } from "@567agent/coding-agent/host";
 import type { SettingsRuntime } from "@567agent/coding-agent/settings";
 import {
@@ -98,11 +98,7 @@ function createCliNodeToolHost(
 	const agentDir = configuredAgentDir ?? options.agentDir;
 	const settingsPath = join(agentDir, "settings.json");
 	const toolsDirectory = join(agentDir, "bin");
-	const protectedCommandDirectories = [
-		resolve(agentDir, "skills"),
-		resolve(getUserSkillsDir()),
-		resolve(cwd, CONFIG_DIR_NAME, "skills"),
-	];
+	const protectedCommandDirectories = getProtectedSkillDirectories(cwd, agentDir);
 	const pathClassifier = createNodePathBoundaryClassifier({
 		readOnlyDirectories: [
 			...protectedCommandDirectories,

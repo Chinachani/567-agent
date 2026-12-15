@@ -25,7 +25,7 @@ internal fun ModelCapabilityReference(capabilities: ModelReferenceCapabilities?,
     }?.takeIf { it.isNotEmpty() } ?: Str.contextCapacityUnknown
     val thinking = capabilities?.reasoningOptions?.joinToString("; ") {
         when (it.type) {
-            "effort" -> it.values?.joinToString(" / ") ?: Str.contextCapacityUnknown
+            "effort" -> it.values?.joinToString(" / ", transform = ::reasoningLabel) ?: Str.contextCapacityUnknown
             "toggle" -> Str.modelCapabilityToggle
             "fixed" -> Str.modelCapabilityFixed
             "budget_tokens" -> "${Str.modelCapabilityBudget}: ${it.min ?: "?"} ～ ${it.max ?: "?"}"
@@ -37,7 +37,7 @@ internal fun ModelCapabilityReference(capabilities: ModelReferenceCapabilities?,
         Str.modelCapabilityInput to modalities(capabilities?.input),
         Str.modelCapabilityOutput to modalities(capabilities?.output),
         Str.modelCapabilityTools to supported(capabilities?.tools),
-        Str.modelCapabilityReasoning to "${supported(capabilities?.reasoning)} · $thinking",
+        Str.modelCapabilityReasoning to if (capabilities?.reasoning == true && thinking.isNotBlank() && thinking != Str.contextCapacityUnknown) thinking else supported(capabilities?.reasoning),
         Str.modelCapabilityTemperature to "${supported(capabilities?.temperature)} ${range(capabilities?.temperatureRange)}",
         Str.modelCapabilityTopP to "${supported(capabilities?.topP)} ${range(capabilities?.topPRange)}",
     )

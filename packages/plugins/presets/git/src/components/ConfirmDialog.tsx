@@ -6,7 +6,7 @@ import type { ReactNode } from "react";
  * Shared confirmation for git actions that are awkward or impossible to undo
  * (publishing a branch, discarding changes, resetting the index).
  *
- * `data-vetta-plugin-root` is required: the dialog is portalled to the host's
+ * `data-agent567-plugin-root` is required: the dialog is portalled to the host's
  * document body, outside this plugin's subtree, and without the marker it loses
  * the plugin stylesheet.
  */
@@ -40,7 +40,7 @@ export function ConfirmDialog({
 				if (!next && !busy) onCancel();
 			}}
 		>
-			<DialogContent data-vetta-plugin-root="git" className="max-w-sm">
+			<DialogContent data-agent567-plugin-root="git" className="max-w-sm">
 				<DialogHeader>
 					<DialogTitle>{title}</DialogTitle>
 					{description && <DialogDescription>{description}</DialogDescription>}

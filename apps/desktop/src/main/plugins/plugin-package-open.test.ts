@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { InstalledPlugin, PluginManifest } from "../../preload/api-types/plugins.js";
-import { findVettaPluginPackagePath, PluginPackageOpenService } from "./plugin-package-open-service.js";
+import { findPluginPackagePath, PluginPackageOpenService } from "./plugin-package-open-service.js";
 
 const manifest: PluginManifest = {
 	id: "demo",
@@ -93,11 +93,14 @@ describe("PluginPackageOpenService", () => {
 	});
 });
 
-describe("findVettaPluginPackagePath", () => {
+describe("findPluginPackagePath", () => {
 	it("recognizes only the dedicated package extension", () => {
-		expect(findVettaPluginPackagePath(["electron.exe", "app.js", "C:/Downloads/demo.vettapkg"])).toBe(
+		expect(findPluginPackagePath(["electron.exe", "C:/Downloads/demo.567PLUGIN"])).toBe(
+			"C:/Downloads/demo.567PLUGIN",
+		);
+		expect(findPluginPackagePath(["electron.exe", "app.js", "C:/Downloads/demo.vettapkg"])).toBe(
 			"C:/Downloads/demo.vettapkg",
 		);
-		expect(findVettaPluginPackagePath(["electron.exe", "C:/Downloads/demo.zip"])).toBeUndefined();
+		expect(findPluginPackagePath(["electron.exe", "C:/Downloads/demo.zip"])).toBeUndefined();
 	});
 });

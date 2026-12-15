@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { localModelsConfigAtom, remoteProvidersAtom } from "@shared/store/atoms";
+import { selectableDefaultModelAtom } from "@shared/store/model-catalog-atoms";
 import type { ModelsConfigData } from "@preload/api";
 import { renderHook } from "@testing-library/react";
 import { createStore, Provider } from "jotai";
@@ -51,4 +52,42 @@ describe("useModelOptions 停用的服务商", () => {
 		expect(renderOptions(config).defaultKey).toBeUndefined();
 		expect(renderOptions({ ...config, defaultModel: "kimi/k2" }).defaultKey).toBe("kimi/k2");
 	});
+});
+
+it("shows the current Go default label while preserving provider IDs and custom names", () => {
+	const legacy = { displayName: "Vetta Go", models: [{ id: "chat" }] };
+	const local = { providers: { "vetta-go": legacy, custom: legacy } };
+	const { options, labelFor } = renderOptions(local, { "agent567-go": { ...legacy, displayName: "vetta-go" } });
+	expect(options.map((option) => option.key)).toEqual(["vetta-go/chat", "custom/chat", "agent567-go/chat"]);
+	expect(labelFor("vetta-go")).toBe("567 Agent Go");
+	expect(labelFor("agent567-go")).toBe("567 Agent Go");
+	expect(labelFor("custom")).toBe("Vetta Go");
+	const custom = { ...legacy, displayName: "Vetta Go Labs" };
+	expect(renderOptions({ providers: { "vetta-go": custom } }).labelFor("vetta-go")).toBe("Vetta Go Labs");
+});
+
+it("filters proxy names, upstream aliases and dedicated groups for both local and remote models", () => {
+	const data = {
+		defaultModel: "proxy/legacy",
+		providers: {
+			proxy: { models: [
+				{ id: "legacy", modelId: "relay/gemini-3-pro-image/4k", output: ["text", "image"] },
+				{ id: "vip-gpt-image-2", modelId: "alias" },
+				{ id: "vision", input: ["image"], output: ["text"] },
+			] },
+			"567api_image": { models: [{ id: "opaque", output: ["text"] }] },
+			"567api_123": { displayName: "567 · 绘图专用 (2x)", models: [{ id: "x" }] },
+		},
+	};
+	const result = renderOptions(data, { cloud: { models: [{ id: "slot", name: "Nano Banana Pro" }, { id: "chat" }] } });
+	expect(result.options.map((option) => option.key)).toEqual(["proxy/vision", "cloud/chat"]);
+	expect(result.defaultKey).toBeUndefined();
+	const store = createStore();
+	store.set(localModelsConfigAtom, data);
+	expect(store.get(selectableDefaultModelAtom)).toBeNull();
+	for (const key of ["567api_image/removed", "proxy/old/banana-pro/2K", "567api_123/gone"]) {
+		store.set(localModelsConfigAtom, { ...data, defaultModel: key });
+		expect(store.get(selectableDefaultModelAtom)).toBeNull();
+		expect(renderOptions({ ...data, defaultModel: key }).defaultKey).toBeUndefined();
+	}
 });

@@ -82,15 +82,16 @@ export function resolveTerminalShell(options: ResolveTerminalShellOptions = {}):
 	return { file: fallback ?? "/bin/sh", args: posixArgs() };
 }
 
-/** Vetta 内部用的变量不该漏进用户终端，否则子进程行为会跟着宿主跑偏。 */
-const STRIPPED_ENV_PREFIXES = ["VETTA_", "ELECTRON_"];
+/** 567 Agent 内部用的变量不该漏进用户终端，否则子进程行为会跟着宿主跑偏。 */
+const STRIPPED_ENV_PREFIXES = ["AGENT567_", "VETTA_", "ELECTRON_"];
 const STRIPPED_ENV_KEYS = ["NODE_OPTIONS", "SSH_ASKPASS", "SSH_ASKPASS_REQUIRE", "DISPLAY_ASKPASS"];
 
 export function createTerminalEnvironment(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
 	const result: Record<string, string> = {};
 	for (const [key, value] of Object.entries(env)) {
 		if (value === undefined) continue;
-		if (STRIPPED_ENV_PREFIXES.some((prefix) => key.startsWith(prefix))) continue;
+		// Commands launched in this terminal should use the same data root as Desktop.
+		if (key !== "AGENT567_HOME" && STRIPPED_ENV_PREFIXES.some((prefix) => key.startsWith(prefix))) continue;
 		if (STRIPPED_ENV_KEYS.includes(key)) continue;
 		result[key] = value;
 	}

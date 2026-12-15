@@ -3,7 +3,8 @@ import type { DragEvent } from "react";
 import { useCallback, useMemo, useState } from "react";
 
 /** 拖拽载荷的自定义 MIME，避免与文件 / 会话拖拽串台。 */
-export const SIDEBAR_NAV_DRAG_MIME = "application/x-vetta-sidebar-nav";
+export const SIDEBAR_NAV_DRAG_MIME = "application/x-agent567-sidebar-nav";
+const LEGACY_NAV_DRAG_MIME = "application/x-vetta-sidebar-nav";
 
 export type SidebarNavRegion = "pinned" | "more";
 
@@ -66,7 +67,8 @@ export function useSidebarNavDrag(
 	const readDragKey = useCallback(
 		(event: DragEvent<HTMLElement>): string | null => {
 			// dragover 时多数浏览器不允许读取数据，退回内存中的 draggingKey。
-			const fromData = event.dataTransfer.getData(SIDEBAR_NAV_DRAG_MIME);
+			const fromData =
+				event.dataTransfer.getData(SIDEBAR_NAV_DRAG_MIME) || event.dataTransfer.getData(LEGACY_NAV_DRAG_MIME);
 			return fromData || draggingKey;
 		},
 		[draggingKey],
@@ -85,7 +87,8 @@ export function useSidebarNavDrag(
 	);
 
 	const hover = useCallback((event: DragEvent<HTMLElement>, target: SidebarNavDropTarget) => {
-		if (!event.dataTransfer.types.includes(SIDEBAR_NAV_DRAG_MIME)) return;
+		const { types } = event.dataTransfer;
+		if (!types.includes(SIDEBAR_NAV_DRAG_MIME) && !types.includes(LEGACY_NAV_DRAG_MIME)) return;
 		event.preventDefault();
 		event.stopPropagation();
 		event.dataTransfer.dropEffect = "move";

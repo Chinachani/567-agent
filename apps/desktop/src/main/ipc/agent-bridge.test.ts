@@ -15,6 +15,7 @@ const fake = vi.hoisted(() => ({
 		sources: vi.fn(),
 		catalog: vi.fn(),
 		recent: vi.fn(),
+		assertSendReady: vi.fn(),
 		send: vi.fn(),
 		status: vi.fn(),
 		checkAcpDelivery: vi.fn(),
@@ -70,6 +71,7 @@ it("connects preload to the trusted window and rejects foreign frames and caller
 		const request = { scope, selectionId: id, requestId: id, prompt: "check the build" };
 		await api.sources();
 		await api.catalog(scope);
+		await api.assertSendReady(scope, id);
 		await api.send(request);
 		await api.status(scope, id, id);
 		const acpScope = { ...scope, client: "opencode" as const };
@@ -83,6 +85,7 @@ it("connects preload to the trusted window and rejects foreign frames and caller
 		await api.setSaved(scope, id, true);
 		expect(fake.bridge.catalog).toHaveBeenCalledWith(scope, undefined);
 		expect(fake.bridge.send).toHaveBeenCalledWith(request);
+		expect(fake.bridge.assertSendReady).toHaveBeenCalledWith(scope, id);
 		expect(fake.bridge.status).toHaveBeenCalledWith(scope, id, id);
 		expect(fake.bridge.checkAcpDelivery).toHaveBeenCalledExactlyOnceWith(acpScope, id, id);
 		expect(fake.bridge.recent).toHaveBeenCalledWith(scope);

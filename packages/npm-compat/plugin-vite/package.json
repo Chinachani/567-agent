@@ -24,7 +24,8 @@
 		"directory": "packages/npm-compat/plugin-vite"
 	},
 	"bin": {
-		"vetta-plugin": "./dist/bin/vetta-plugin.js"
+		"567-plugin": "./dist/bin/567-plugin.js",
+		"vetta-plugin": "./dist/bin/567-plugin.js"
 	},
 	"files": [
 		"dist",

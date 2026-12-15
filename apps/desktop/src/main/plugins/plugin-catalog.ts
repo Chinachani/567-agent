@@ -24,6 +24,7 @@ import { DesktopPluginAgentHandlerRegistry } from "./coding-agent-handler-regist
 import { desktopPluginHookRegistry } from "./coding-agent-hook-registry.js";
 import { PluginAgentContributionService } from "./plugin-agent-contribution-service.js";
 import { PLUGIN_API_VERSION } from "./plugin-api-version.js";
+import { LEGACY_PLUGIN_PACKAGE_EXTENSION, PLUGIN_PACKAGE_EXTENSION } from "./plugin-archive-format.js";
 import { PluginDevLinkService } from "./plugin-dev-link-service.js";
 import { assertPluginInstallIdentity } from "./plugin-install-options.js";
 import {
@@ -32,10 +33,8 @@ import {
 	extractPluginArchive,
 	findPluginManifest,
 	installedPluginResourceUrl,
-	LEGACY_PLUGIN_PACKAGE_EXTENSION,
 	projectPluginVersion,
 	readPluginLocales,
-	VETTA_PLUGIN_PACKAGE_EXTENSION,
 	validatePluginPackageResources,
 } from "./plugin-package.js";
 import { effectivePluginPermissions, grantDeclaredPluginCommands } from "./plugin-permission-policy.js";
@@ -43,8 +42,10 @@ import { PluginRegistryStore, SystemPluginPreferenceStore } from "./plugin-regis
 import { PluginSecretsStore } from "./plugin-secrets-store.js";
 import { SystemPluginCatalog } from "./plugin-system-catalog.js";
 
+import { retiredSystemPluginIds } from "./system-plugin-identity.js";
+
 export { PLUGIN_API_VERSION } from "./plugin-api-version.js";
-export const CORE_ACTION_PLUGIN_ID = "vetta-actions";
+export const CORE_ACTION_PLUGIN_ID = "agent567-actions";
 
 const REQUIRED_SYSTEM_PLUGIN_IDS = new Set<string>([CORE_ACTION_PLUGIN_ID]);
 const pluginsBaseDir = join(getAgent567HomePath(), "plugins");
@@ -198,7 +199,7 @@ export function clearPluginSecrets(pluginId: string): void {
 
 export function listPlugins(): InstalledPlugin[] {
 	const system = discoverSystemPlugins();
-	const reserved = new Set(system.map((plugin) => plugin.id));
+	const reserved = new Set([...retiredSystemPluginIds, ...system.map((plugin) => plugin.id)]);
 	// id 冲突时系统插件遮蔽用户插件（ADR-0024）。
 	const registryPlugins = Object.values(pluginRegistry.read());
 	const userPlugins = registryPlugins
@@ -227,7 +228,7 @@ export async function installPluginFromArchive(
 		const { manifest, sourceDir } = await findPluginManifest(extractDir);
 		validatePluginPackageResources(sourceDir, manifest);
 		assertPluginInstallIdentity(manifest, options);
-		if (isSystemPluginId(manifest.id)) {
+		if (retiredSystemPluginIds.has(manifest.id) || isSystemPluginId(manifest.id)) {
 			throw new Error(`Cannot install over a system plugin: ${manifest.id}`);
 		}
 		const registry = pluginRegistry.read();
@@ -288,13 +289,11 @@ export async function readPluginPackageFromPath(filePath: string): Promise<Buffe
 	}
 	const lowerPath = resolved.toLowerCase();
 	if (
-		!lowerPath.endsWith(VETTA_PLUGIN_PACKAGE_EXTENSION) &&
+		!lowerPath.endsWith(PLUGIN_PACKAGE_EXTENSION) &&
 		!lowerPath.endsWith(LEGACY_PLUGIN_PACKAGE_EXTENSION) &&
 		!lowerPath.endsWith(".zip")
 	) {
-		throw new Error(
-			`Plugin path must be a ${VETTA_PLUGIN_PACKAGE_EXTENSION} package or legacy .vettapkg/.zip archive`,
-		);
+		throw new Error(`Plugin path must be a ${PLUGIN_PACKAGE_EXTENSION} package or a compatible legacy archive`);
 	}
 	const info = await stat(resolved);
 	if (!info.isFile() || info.size > MAX_LOCAL_PLUGIN_PACKAGE_BYTES) {

@@ -16,6 +16,8 @@ import { APPORT_POLICY_CONTENT, APPORT_POLICY_PATH } from "./linux-crash-policy.
 const paths = [
 	APPORT_POLICY_PATH,
 	"/opt/567-agent/567-agent",
+	"/opt/567-agent/567-agent-gui",
+	"/opt/567-agent/resources/cli-app/bin/linux-x64/567-agent",
 	"/opt/567-agent/resources/package-type",
 	"/usr/share/applications/567-agent.desktop",
 	"/usr/share/icons/hicolor/512x512/apps/567-agent.png",
@@ -78,7 +80,7 @@ test("package command output parsers normalize Debian and RPM metadata", () => {
 });
 
 test("native package verification uses the release manifest version", async () => {
-	const releaseDir = await mkdtemp(join(tmpdir(), "vetta-linux-packages-"));
+	const releaseDir = await mkdtemp(join(tmpdir(), "567-agent-linux-packages-"));
 	try {
 		await writeFile(join(releaseDir, "latest-linux.yml"), "version: 9.8.7\n");
 		assert.equal(await readExpectedVersion(releaseDir), "9.8.7");

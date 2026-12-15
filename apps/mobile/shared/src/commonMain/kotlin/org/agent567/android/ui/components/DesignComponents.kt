@@ -1,13 +1,11 @@
 package org.agent567.android.ui.components
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -18,15 +16,17 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.outlined.Add
 import org.agent567.android.ui.i18n.Str
 import androidx.compose.material3.ButtonDefaults
@@ -70,10 +70,10 @@ fun Agent567Card(
                 .clip(shape)
                 .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier),
         shape = shape,
-        color = MaterialTheme.colorScheme.surface,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
         tonalElevation = 0.dp,
-        shadowElevation = 0.dp,
-        border = BorderStroke(1.dp, borderColor),
+        shadowElevation = if (onClick != null) 1.dp else 0.dp,
+        border = if (accentBorder) BorderStroke(1.5.dp, borderColor) else null,
         content = { Column(Modifier.padding(contentPadding), content = content) },
     )
 }
@@ -91,7 +91,7 @@ fun Agent567ListGroup(
 }
 
 @Composable
-fun PrimaryBlackButton(
+fun PrimaryActionButton(
     text: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -104,8 +104,8 @@ fun PrimaryBlackButton(
         shape = RoundedCornerShape(14.dp),
         colors =
             ButtonDefaults.buttonColors(
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
+                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                 disabledContainerColor = MaterialTheme.agent567Extra.chipBackground,
                 disabledContentColor = MaterialTheme.agent567Extra.secondaryText,
             ),
@@ -142,7 +142,12 @@ fun SecondaryOutlineButton(
 
 /** Compact visual control with a full-height touch target, shared by page headers. */
 @Composable
-fun NewConversationButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
+fun PageActionButton(
+    onClick: () -> Unit,
+    label: String = Str.newConversation,
+    icon: ImageVector = Icons.Outlined.Add,
+    modifier: Modifier = Modifier,
+) {
     Box(
         modifier = modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(20.dp))
             .clickable(role = Role.Button, onClick = onClick),
@@ -150,13 +155,13 @@ fun NewConversationButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
     ) {
         Row(
             Modifier.clip(RoundedCornerShape(20.dp))
-                .background(MaterialTheme.colorScheme.primary)
+                .background(MaterialTheme.colorScheme.surface)
                 .padding(horizontal = 14.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onPrimary)
+            Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurface)
             Spacer(Modifier.width(6.dp))
-            Text(Str.newConversation, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onPrimary)
+            Text(label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
         }
     }
 }
@@ -275,49 +280,26 @@ fun FilterChipRow(
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    isEnabled: (Int) -> Boolean = { true },
 ) {
     Row(
-        modifier = modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier.fillMaxWidth().selectableGroup()
+            .background(MaterialTheme.agent567Extra.chipBackground, RoundedCornerShape(18.dp)).padding(3.dp),
     ) {
         options.forEachIndexed { index, label ->
             val selected = index == selectedIndex
-            Box(
-                modifier = Modifier
-                    .defaultMinSize(minHeight = 48.dp)
-                    .selectable(
-                            selected = selected,
-                            role = Role.RadioButton,
-                            onClick = { onSelect(index) },
-                    ),
-                contentAlignment = Alignment.Center,
+            val enabled = isEnabled(index)
+            Surface(
+                modifier = Modifier.weight(1f).selectable(selected, enabled = enabled, role = Role.Tab) { onSelect(index) },
+                shape = RoundedCornerShape(15.dp),
+                color = if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
+                shadowElevation = if (selected) 1.dp else 0.dp,
             ) {
-                val chipModifier =
-                    Modifier
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(
-                            if (selected) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.surface
-                            },
-                        )
-                        .then(
-                            if (selected) Modifier
-                            else Modifier.border(1.dp, MaterialTheme.agent567Extra.border, RoundedCornerShape(20.dp)),
-                        )
-                        .padding(horizontal = 14.dp, vertical = 8.dp)
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelLarge,
-                    color =
-                        if (selected) {
-                            MaterialTheme.colorScheme.onPrimary
-                        } else {
-                            MaterialTheme.colorScheme.onSurface
-                        },
-                    modifier = chipModifier,
-                )
+                Box(Modifier.heightIn(min = 48.dp).padding(horizontal = 2.dp), contentAlignment = Alignment.Center) {
+                    Text(label, style = MaterialTheme.typography.labelLarge,
+                        color = if (enabled) Color.Unspecified else MaterialTheme.colorScheme.onSurface.copy(alpha = .38f),
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                }
             }
         }
     }
@@ -331,6 +313,7 @@ fun ListRow(
     trailing: @Composable (RowScope.() -> Unit)? = null,
     onClick: (() -> Unit)? = null,
     showDivider: Boolean = false,
+    titleMaxLines: Int = 1,
 ) {
     Column {
         Row(
@@ -352,7 +335,7 @@ fun ListRow(
                     title,
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Medium,
-                    maxLines = 1,
+                    maxLines = titleMaxLines,
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (!subtitle.isNullOrBlank()) {
@@ -392,20 +375,13 @@ fun PageScaffoldContent(
     )
 }
 
-/** Page introductions stay in scrolling content so large text never traps the controls. */
-@Composable
-fun MobilePageIntro(title: String, subtitle: String? = null, modifier: Modifier = Modifier) {
-    Column(modifier.fillMaxWidth().padding(top = 8.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(title, style = MaterialTheme.typography.headlineSmall)
-        if (!subtitle.isNullOrBlank()) Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.agent567Extra.secondaryText)
-    }
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun Agent567MainPageScaffold(
     title: String,
     modifier: Modifier = Modifier,
+    onOpenDrawer: (() -> Unit)? = null,
+    onBack: (() -> Unit)? = null,
     actions: @Composable RowScope.() -> Unit = {},
     content: @Composable (PaddingValues) -> Unit,
 ) {
@@ -415,14 +391,23 @@ fun Agent567MainPageScaffold(
         topBar = {
             Column {
                 TopAppBar(
-                    title = { Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold) },
+                    title = { Text(title, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
+                    navigationIcon = {
+                        if (onBack != null) {
+                            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, Str.back) }
+                        } else if (onOpenDrawer != null) {
+                            IconButton(onClick = onOpenDrawer, modifier = Modifier.tourTarget(TourStep.Menu)) {
+                                Icon(Icons.Default.Menu, contentDescription = "打开导航")
+                            }
+                        }
+                    },
                     actions = actions,
                     colors =
                         TopAppBarDefaults.topAppBarColors(
                             containerColor = MaterialTheme.agent567Extra.pageBackground,
+                            scrolledContainerColor = MaterialTheme.agent567Extra.pageBackground,
                         ),
                 )
-                HorizontalDivider(color = MaterialTheme.agent567Extra.border.copy(alpha = 0.7f))
             }
         },
         content = content,
@@ -435,9 +420,9 @@ fun MobileIconTile(
     modifier: Modifier = Modifier,
     accent: Boolean = false,
 ) {
-    val bg = if (accent) MaterialTheme.agent567Extra.amberContainer else MaterialTheme.agent567Extra.chipBackground
-    val tint = if (accent) MaterialTheme.agent567Extra.amberAccent else MaterialTheme.colorScheme.onSurface
-    Box(modifier.size(40.dp).clip(MaterialTheme.shapes.medium).background(bg), contentAlignment = Alignment.Center) {
+    val bg = if (accent) MaterialTheme.agent567Extra.amberContainer else MaterialTheme.agent567Extra.surfaceSecondary
+    val tint = if (accent) MaterialTheme.agent567Extra.amberAccent else MaterialTheme.agent567Extra.secondaryText
+    Box(modifier.size(44.dp).clip(MaterialTheme.shapes.medium).background(bg), contentAlignment = Alignment.Center) {
         Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp), tint = tint)
     }
 }

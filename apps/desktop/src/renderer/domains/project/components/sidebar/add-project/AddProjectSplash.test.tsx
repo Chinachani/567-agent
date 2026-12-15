@@ -77,7 +77,7 @@ function Harness({ handlers, taken = [] }: { handlers: Handlers; taken?: string[
 function handlers(): Handlers {
 	return {
 		onClose: vi.fn(),
-		onCreateProject: vi.fn(),
+		onCreateProject: vi.fn(async (name: string) => `/work/${name}`),
 		onCloned: vi.fn(),
 		onRemoteConfirm: vi.fn(),
 		onOpenProject: vi.fn(),
@@ -93,7 +93,7 @@ describe("AddProjectSplash", () => {
 		}
 	});
 
-	it("turns the header into a name input for new project and creates on Enter", () => {
+	it("turns the header into a name input for new project and creates on Enter", async () => {
 		const h = handlers();
 		const view = render(<Harness handlers={h} />);
 		fireEvent.click(view.getByText("actions.newProject"));
@@ -103,6 +103,41 @@ describe("AddProjectSplash", () => {
 		fireEvent.keyDown(input, { key: "Enter" });
 
 		expect(h.onCreateProject).toHaveBeenCalledWith("demo");
+		await waitFor(() => expect(h.onClose).toHaveBeenCalledOnce());
+	});
+
+	it("keeps a failed name editable and creates once when retrying with the button", async () => {
+		const h = handlers();
+		h.onCreateProject.mockRejectedValueOnce(new Error("folder unavailable"));
+		const view = render(<Harness handlers={h} />);
+		fireEvent.click(view.getByText("actions.newProject"));
+		const input = view.getByPlaceholderText("newProjectDialog.placeholder") as HTMLInputElement;
+		fireEvent.change(input, { target: { value: "demo" } });
+		fireEvent.click(view.getByRole("button", { name: "newProjectDialog.create" }));
+		expect(input.disabled).toBe(true);
+		fireEvent.keyDown(input, { key: "Enter" });
+		expect((await view.findByRole("alert")).textContent).toContain("folder unavailable");
+		expect(input.disabled).toBe(false);
+		expect(input.value).toBe("demo");
+		expect(h.onClose).not.toHaveBeenCalled();
+		fireEvent.click(view.getByRole("button", { name: "newProjectDialog.create" }));
+		await waitFor(() => expect(h.onClose).toHaveBeenCalledOnce());
+		expect(h.onCreateProject).toHaveBeenCalledTimes(2);
+	});
+
+	it("does not dismiss a different step when a previous creation finishes", async () => {
+		const h = handlers();
+		let finishCreation: (path: string) => void = () => {};
+		h.onCreateProject.mockReturnValueOnce(new Promise<string>((resolve) => (finishCreation = resolve)));
+		const view = render(<Harness handlers={h} />);
+		fireEvent.click(view.getByText("actions.newProject"));
+		const input = view.getByPlaceholderText("newProjectDialog.placeholder");
+		fireEvent.change(input, { target: { value: "demo" } });
+		fireEvent.keyDown(input, { key: "Enter" });
+		fireEvent.keyDown(window, { key: "Escape" });
+		await act(async () => finishCreation("/work/demo"));
+		expect(view.getByText("actions.cloneFromGit")).toBeTruthy();
+		expect(h.onClose).not.toHaveBeenCalled();
 	});
 
 	it("blocks empty, invalid and duplicate names with a message", () => {
@@ -113,9 +148,11 @@ describe("AddProjectSplash", () => {
 
 		fireEvent.keyDown(input, { key: "Enter" });
 		expect(view.getByRole("alert").textContent).toBe("newProjectDialog.emptyError");
-		fireEvent.change(input, { target: { value: "a/b" } });
-		fireEvent.keyDown(input, { key: "Enter" });
-		expect(view.getByRole("alert").textContent).toBe("newProjectDialog.invalidError");
+		for (const value of ["a/b", ".", " .. "]) {
+			fireEvent.change(input, { target: { value } });
+			fireEvent.keyDown(input, { key: "Enter" });
+			expect(view.getByRole("alert").textContent).toBe("newProjectDialog.invalidError");
+		}
 		fireEvent.change(input, { target: { value: "exists" } });
 		fireEvent.keyDown(input, { key: "Enter" });
 		expect(view.getByRole("alert").textContent).toBe("newProjectDialog.duplicateError");
@@ -155,9 +192,11 @@ describe("AddProjectSplash", () => {
 		fireEvent.click(view.getByText("actions.cloneFromGit"));
 
 		const input = view.getByPlaceholderText("gitCloneDialog.urlPlaceholder");
+		const submit = view.getByRole("button", { name: "gitCloneDialog.clone" }) as HTMLButtonElement;
+		expect(submit.disabled).toBe(true);
 		fireEvent.change(input, { target: { value: "https://github.com/a/repo.git" } });
 		await waitFor(() => expect(view.getByText("/work")).toBeTruthy());
-		fireEvent.keyDown(input, { key: "Enter" });
+		fireEvent.click(submit);
 
 		await waitFor(() => expect(h.onCloned).toHaveBeenCalledWith("/work/repo"));
 		expect(clone).toHaveBeenCalledWith(

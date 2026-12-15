@@ -47,7 +47,7 @@ Extension 级结果使用 `compatible`、`compatible-with-adaptations`、`runnab
 4. 不扩大 prompt、credential、header、文件或宿主 UI 的可见范围；
 5. 在 Desktop、CLI、RPC、SDK 中语义一致，或能明确标为 host-dependent。
 
-满足产品价值但 Vetta 当前合同尚不完整的能力，必须先按 [Vetta 原生能力先行方案](07-vetta-native-first.md) 实现。Pi adapter 只能映射已经通过 native Extension fixture 的能力，不能在 `pi-compat` 内补一套临时目录、事件或执行器。
+满足产品价值但 Vetta 当前合同尚不完整的能力，必须先按 [Vetta 原生能力先行方案](07-agent567-native-first.md) 实现。Pi adapter 只能映射已经通过 native Extension fixture 的能力，不能在 `pi-compat` 内补一套临时目录、事件或执行器。
 
 按这些条件，首个 profile 的边界是：
 

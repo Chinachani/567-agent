@@ -44,14 +44,28 @@ export function AddProjectGitStep({ onCloned, onBack }: AddProjectGitStepProps):
 			) : (
 				<SplashNotice>{t("gitCloneDialog.description")}</SplashNotice>
 			)}
-			<SplashFooter>
-				<span>{model.cloning ? t("gitCloneDialog.cloning") : t("addProjectSplash.hintClone")}</span>
-				<span className="ml-auto">
-					{model.cloning ? t("addProjectSplash.hintStop") : t("addProjectSplash.hintBack")}
-				</span>
-				{model.cloning && (
-					<Button variant="outline" size="sm" onClick={model.cancel}>
+			<SplashFooter className="py-2">
+				<span>{model.cloning ? t("gitCloneDialog.cloning") : t("addProjectSplash.hintBack")}</span>
+				{model.cloning ? (
+					<Button
+						variant="outline"
+						size="sm"
+						className="ml-auto"
+						title={t("addProjectSplash.hintStop")}
+						onClick={model.cancel}
+					>
 						{t("gitCloneDialog.stop")}
+					</Button>
+				) : (
+					<Button
+						variant="primary"
+						size="sm"
+						className="ml-auto"
+						title={t("addProjectSplash.hintClone")}
+						disabled={!model.canSubmit}
+						onClick={() => void model.submit()}
+					>
+						{t("gitCloneDialog.clone")}
 					</Button>
 				)}
 			</SplashFooter>

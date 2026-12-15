@@ -29,7 +29,9 @@ export async function processCodexSseResponse(
 	stream: ResponsesEventSink,
 	model: Model<"openai-codex-responses">,
 ): Promise<void> {
-	await processCodexEvents(parseSSE(response), output, stream, model);
+	await processResponsesStream(mapCodexEvents(parseSSE(response)), output, stream, model, {
+		contentType: response.headers.get("content-type"),
+	});
 }
 
 async function* mapCodexEvents(events: AsyncIterable<Record<string, unknown>>): AsyncGenerator<ResponseStreamEvent> {
@@ -64,12 +66,11 @@ async function* parseSSE(response: Response): AsyncGenerator<Record<string, unkn
 		const { done, value } = await reader.read();
 		if (done) break;
 		buffer += decoder.decode(value, { stream: true });
-		let boundary = buffer.indexOf("\n\n");
-		while (boundary !== -1) {
-			const chunk = buffer.slice(0, boundary);
-			buffer = buffer.slice(boundary + 2);
+		const records = buffer.split(/\r?\n\r?\n/);
+		buffer = records.pop() ?? "";
+		for (const chunk of records) {
 			const data = chunk
-				.split("\n")
+				.split(/\r?\n/)
 				.filter((line) => line.startsWith("data:"))
 				.map((line) => line.slice(5).trim())
 				.join("\n")
@@ -81,7 +82,6 @@ async function* parseSSE(response: Response): AsyncGenerator<Record<string, unkn
 					throw createResponsesJsonParseError("openai-codex", error);
 				}
 			}
-			boundary = buffer.indexOf("\n\n");
 		}
 	}
 }

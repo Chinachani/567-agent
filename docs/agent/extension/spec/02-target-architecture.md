@@ -22,7 +22,7 @@ Pi Extension 兼容属于 `@567agent/coding-agent` 的产品扩展边界：
 3. `runtime-core` 只增加产品无关的窄 Port，例如 Tool `validateInput`；
 4. Pi facade 最后编译到同一 contribution，不得直接调用 Runner、ModelRuntime 或 ToolRuntime 实现。
 
-完整原生能力分解见 [Vetta 原生能力先行方案](07-vetta-native-first.md)。如果某项 Pi capability 找不到已经批准的 native contribution/port，compatibility compiler 必须将其标成 unsupported，而不是在 adapter 内添加第二套实现。
+完整原生能力分解见 [Vetta 原生能力先行方案](07-agent567-native-first.md)。如果某项 Pi capability 找不到已经批准的 native contribution/port，compatibility compiler 必须将其标成 unsupported，而不是在 adapter 内添加第二套实现。
 
 ## 核心架构
 

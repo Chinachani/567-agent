@@ -229,11 +229,11 @@ export function useProjectGroupModel({
 				x: event.clientX,
 				y: event.clientY,
 				session,
-				allowMutations: true,
+				allowMutations: projectType !== "batch",
 				canTag: false,
 			});
 		},
-		[setContextMenu],
+		[projectType, setContextMenu],
 	);
 	const renameDone = useCallback(() => setRenamingSessionPath(null), [setRenamingSessionPath]);
 	const renameSessionByPath = useCallback(

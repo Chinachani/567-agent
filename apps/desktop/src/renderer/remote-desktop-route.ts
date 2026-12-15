@@ -129,6 +129,26 @@ export class RemoteDesktopRoute {
 			);
 			this.stream = stream;
 			this.host = host;
+			for (const track of stream.getVideoTracks()) {
+				track.addEventListener?.(
+					"ended",
+					() => {
+						if (this.host !== host || this.closed) return;
+						this.cleanupHost();
+						if (signaling.connected) {
+							void signaling
+								.send({
+									type: "end",
+									protocolVersion: REMOTE_DESKTOP_PROTOCOL_VERSION,
+									sessionId: this.options.sessionId,
+									reason: "revoked",
+								})
+								.catch(() => this.log("warn", "could not report capture revocation"));
+						}
+					},
+					{ once: true },
+				);
+			}
 			const replace = () => {
 				if (this.host !== host || this.closed) return;
 				this.cleanupHost();

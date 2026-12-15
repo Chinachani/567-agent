@@ -10,7 +10,8 @@ import type {
 	PersistedBrowserSessionResources,
 } from "./contracts.js";
 
-const HOST_SESSION_ID_PATTERN = /^vetta-[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const HOST_SESSION_ID_PATTERN =
+	/^(?:agent567|vetta)-[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function namespaceKey(namespace: string): string {
 	return createHash("sha256").update(namespace).digest("hex").slice(0, 24);

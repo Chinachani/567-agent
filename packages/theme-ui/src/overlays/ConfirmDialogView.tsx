@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from "motion/react";
-import type { JSX, RefObject } from "react";
+import { useId, useLayoutEffect, useRef, type JSX, type RefObject } from "react";
 import { ThemeSurface } from "../appearance/ThemeSurface";
 
 export interface ConfirmDialogViewState {
@@ -39,6 +39,25 @@ export function ConfirmDialogView({
 	overlayRef,
 	state,
 }: ConfirmDialogViewProps): JSX.Element {
+	const titleId = useId();
+	const messageId = useId();
+	const cancelRef = useRef<HTMLButtonElement>(null);
+	const open = Boolean(state);
+	useLayoutEffect(() => {
+		if (!open) return;
+		const previous = document.activeElement;
+		cancelRef.current?.focus({ preventScroll: true });
+		return () => {
+			if (
+				previous instanceof HTMLElement &&
+				previous.isConnected &&
+				overlayRef.current?.contains(document.activeElement)
+			) {
+				previous.focus({ preventScroll: true });
+			}
+		};
+	}, [open, overlayRef]);
+
 	return (
 		<AnimatePresence>
 			{state && (
@@ -57,16 +76,25 @@ export function ConfirmDialogView({
 					}}
 				>
 					<motion.div
+						role="alertdialog"
+						aria-modal="true"
+						aria-labelledby={titleId}
+						aria-describedby={messageId}
 						initial={{ opacity: 0, scale: 0.95 }}
 						animate={{ opacity: 1, scale: 1 }}
 						exit={{ opacity: 0, scale: 0.95 }}
 						transition={{ duration: 0.15, ease: [0.25, 0.1, 0.25, 1] }}
-						className="relative w-[360px] rounded-xl border border-border bg-popover shadow-lg"
+						className="relative max-h-[92vh] w-[min(360px,calc(100vw-32px))] overflow-y-auto rounded-xl border border-border bg-popover shadow-lg"
 					>
 						<ThemeSurface slot="root.confirmDialog.panel" />
 						<div className="relative z-10 p-5">
-							<h3 className="text-[15px] font-semibold text-foreground">{state.title}</h3>
-							<p className="mt-2 max-h-[45vh] overflow-auto whitespace-pre-wrap break-words text-[13px] text-muted-foreground">
+							<h3 id={titleId} className="text-[15px] font-semibold text-foreground">
+								{state.title}
+							</h3>
+							<p
+								id={messageId}
+								className="mt-2 max-h-[45vh] overflow-auto whitespace-pre-wrap break-words text-[13px] text-muted-foreground"
+							>
 								{state.message}
 							</p>
 							{state.checkbox && (
@@ -80,8 +108,9 @@ export function ConfirmDialogView({
 									<span>{state.checkbox.label}</span>
 								</label>
 							)}
-							<div className="mt-5 flex justify-end gap-2">
+							<div className="mt-5 flex flex-wrap justify-end gap-2">
 								<button
+									ref={cancelRef}
 									type="button"
 									onClick={onCancel}
 									className={`${buttonBase} hover:bg-muted hover:text-foreground`}

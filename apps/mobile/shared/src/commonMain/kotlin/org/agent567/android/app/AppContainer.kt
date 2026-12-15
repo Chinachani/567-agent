@@ -14,8 +14,12 @@ import org.agent567.android.core.auth.TokenStore
 import org.agent567.android.data.session.SettingsSessionStore
 import org.agent567.android.domain.conversation.ConversationRouter
 import org.agent567.android.domain.conversation.RemoteConversationGateway
-import org.agent567.android.domain.conversation.RelayRemoteConversationGateway
+import org.agent567.android.domain.conversation.MultiDesktopGateway
 import org.agent567.android.domain.session.SessionStore
+import org.agent567.android.domain.workspace.LocalWorkspaceRepository
+import org.agent567.android.domain.workspace.createPlatformLocalWorkspaceRepository
+import org.agent567.android.domain.workspace.TermuxBridge
+import org.agent567.android.domain.workspace.createPlatformTermuxBridge
 import org.agent567.android.core.ServiceRoute
 import org.agent567.android.core.ServiceRouteResult
 import org.agent567.android.core.ServiceRouteCatalog
@@ -35,10 +39,17 @@ class AppContainer(
     val preferences: AppPreferences = AppPreferences(),
     val tokenStore: TokenStore = SettingsTokenStore(),
     val sessionStore: SessionStore = SettingsSessionStore(),
+    val localWorkspace: LocalWorkspaceRepository = createPlatformLocalWorkspaceRepository(),
+    val termuxBridge: TermuxBridge = createPlatformTermuxBridge(localWorkspace),
     // Production wiring below supplies durable platform Settings; the default is an in-memory
     // store so host tests and previews never initialize Android Settings.
     val resultInbox: org.agent567.android.data.session.ResultInboxStore = org.agent567.android.data.session.ResultInboxStore(),
-    val remoteConversationGateway: RemoteConversationGateway = RelayRemoteConversationGateway(),
+    val remoteConversationGateway: RemoteConversationGateway = MultiDesktopGateway(
+        sessionStore = sessionStore,
+        savedDeviceId = { mobile -> preferences.pairedDesktops.firstOrNull { it.mobileDeviceId == mobile }?.deviceId },
+        reservedDeviceIds = { preferences.pairedDesktops.mapNotNull { it.deviceId }.toSet() },
+        isLegacyPairing = { mobile -> preferences.pairedDesktops.any { it.mobileDeviceId == mobile && it.deviceId == null } },
+    ),
     val networkAvailability: StateFlow<org.agent567.android.core.net.NetworkAvailability> = org.agent567.android.core.net.platformNetworkAvailability(),
     private val checkServiceRoute: suspend (ServiceRoute, String?) -> Boolean = { route, token -> ServiceRouteProbe().check(route, token) },
     private val loadServiceRoutes: suspend () -> List<ServiceRoute> = { ServiceRouteProbe().discover() },
@@ -80,7 +91,7 @@ class AppContainer(
 
     val conversationRouter =
         ConversationRouter(
-            cloudStream = { modelId, messages, groupName, imageGenModel -> client.chat.stream(modelId, messages, groupName = groupName, imageGenModel = imageGenModel) },
+            cloudStream = { modelId, messages, groupName, imageGenModel, toolExecutor -> client.chat.stream(modelId, messages, groupName = groupName, imageGenModel = imageGenModel, toolExecutor = toolExecutor) },
             remoteGateway = remoteConversationGateway,
         )
 
@@ -120,11 +131,20 @@ class AppContainer(
     }
 
     fun conversationRouterFor(client: Agent567Client): ConversationRouter = ConversationRouter(
-        cloudStream = { modelId, messages, groupName, imageGenModel -> client.chat.stream(modelId, messages, groupName = groupName, imageGenModel = imageGenModel) },
+        cloudStream = { modelId, messages, groupName, imageGenModel, toolExecutor -> client.chat.stream(modelId, messages, groupName = groupName, imageGenModel = imageGenModel, toolExecutor = toolExecutor) },
         remoteGateway = remoteConversationGateway,
     )
 
-    fun close() { routeClients.values.toSet().forEach { it.close() }; routeClients.clear() }
+    suspend fun webSearch(query: String): String = clientRef.webSearch(query)
+
+    private val abilitySource = lazy { org.agent567.android.domain.ability.HttpMobileAbilitySource() }
+    internal val mobileAbilities by lazy { preferences.mobileAbilities(abilitySource.value) }
+
+    fun close() {
+        if (abilitySource.isInitialized()) abilitySource.value.close()
+        routeClients.values.toSet().forEach { it.close() }
+        routeClients.clear()
+    }
 
     private fun createClient(serverUrl: String): Agent567Client =
         Agent567Client.create(

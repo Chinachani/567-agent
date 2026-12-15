@@ -1,6 +1,7 @@
 import type { PluginFilePreviewContribution, PluginPreviewFile } from "@vetta-org/plugin-sdk";
 import type { FilePreviewItem } from "@vetta-org/theme-ui/file-preview";
 import { useMemo } from "react";
+import { MEDIA_STREAM_URL } from "@/shared/resource-protocols";
 
 const MIME_BY_EXTENSION: Record<string, string> = {
 	png: "image/png",
@@ -97,7 +98,7 @@ export function usePluginFilePreviewModel(
 				if (!item.path) return "";
 				const params = new URLSearchParams({ path: item.path });
 				if (options?.mediaKind) params.set("kind", options.mediaKind);
-				return `vetta-media://local/stream?${params.toString()}`;
+				return `${MEDIA_STREAM_URL}?${params.toString()}`;
 			},
 			watch: (listener) => {
 				const path = item.path;

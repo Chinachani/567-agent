@@ -8,7 +8,9 @@
 bun run check:upstreams
 ```
 
-这是所有上游审查的统一入口。检查读取 [sources.json](./sources.json) 中的固定基线，先通过 GitHub commits API 校验当前引用的精确 40 位 SHA，再用该 SHA 发起 compare；校验结果与固定基线一致时跳过 compare。rename 的旧路径仍参与高价值目录匹配，但一个 diff entry 只计一次。OpenVetta 变更量大到 GitHub compare 只返回 300 个 diff entry，或响应缺少 `files` 时，结果标记为 `partial-update` 并附上完整 API 与浏览器 compare 链接；不把截断结果误报为完整更新。compare 失败但 head SHA 已确认时，结果同样保留精确 head、两个 compare 链接和失败原因。compare 返回 behind 或 diverged 时不是完整的前向 diff，也标记为 `partial-update`。网络不可用时默认给出可审计的跳过结果，不阻塞离线开发。
+检查程序读取固定基线，通过 GitHub commits API 核对目标提交的完整 SHA。目标与基线相同时跳过比较。其余情况使用已经核实的 SHA 调用 compare，避免检查期间分支移动。重命名前后的路径均参与目录匹配，同一项变更只计一次。
+
+对于 `ahead` 的前向更新，如果 compare 返回的文件达到 300 项或缺少 `files`，检查程序会核对两端提交的目录树，递归读取完整条目，再按路径、对象 SHA、类型和文件模式比较。目录树被截断、缺失父目录或对象身份不符时，报告保留 `partial-update`。比较失败、分支落后或发生分叉时，也会给出不完整标记和可复核的链接。离线时报告跳过原因。
 
 `sources.json` 的 `highValuePaths` 是复审优先级，不是全量清单。命中这些目录时状态标记为 `high-value-update`，输出最多列出 `UPSTREAM_FILE_PREVIEW_LIMIT` 个路径（默认 12 个）。ZCode 命中高价值路径后的审查清单见 [zcode-audit.md](./zcode-audit.md)，需要结合本地包边界、权限模型、协议兼容性和现有测试单独审查。
 
@@ -16,7 +18,19 @@ Kettu 的初始基线为 `0d22f24`。审查优先关注原生协议和兼容路�
 
 RustDesk 的初始审查基线为 `669cb8ac`。审查优先关注 Android 软键盘与物理键盘分流、按键按下与释放配对、组合键映射、远程输入权限生命周期、屏幕坐标和弱网恢复。RustDesk 仅作为公开行为和协议边界参考，567 Agent 保持自己的 Compose、Electron、WebRTC 和配对实现，不复制其代码、素材或服务。 [RustDesk 基线](https://github.com/rustdesk/rustdesk/tree/669cb8ac62aa20d3626395877d7dd0357aec7ed2)
 
-## 本轮复审
+## 2026-12-14 上游复审
+
+下表记录本次扫描相对固定基线的差异。前四个仓库通过递归目录树补全，RustDesk 的文件列表来自 compare。条目数按文件差异统计。每一行的链接均指向核对过的提交。
+
+| 上游 | 变更条目 | 567 Agent 的处理 |
+| --- | ---: | --- |
+| [OpenVetta `0262ce00`](https://github.com/openvetta/open-vetta/tree/0262ce008df3312750ac2a471fab3bb43742988c) | 1,877 | 继续评估附件转存、会话忙碌状态和能力市场生命周期。转存时须验证会话和工作区归属。 |
+| [ZCode `82a618d4`](https://github.com/zai-org/ZCode/tree/82a618d43999f50b22115cfba5d602ec2c6b9e8b) | 1,316 | 已为配置解析错误标出 `phase: "resolve"` 和 `retryable: false`。供应商名称中的 429、503 等数字不会触发网络重试。 |
+| [Kettu `a4015eeb`](https://github.com/KettuAI/Kettu/tree/a4015eeb874fe18e44fc18af8c0ce229381b7bbc) | 3,538 | 重点复审冷启动时序、多中继恢复、凭据轮换和离线主机的重试间隔。下一步在双机断线恢复中核验设备指纹、回执与附件归属。 |
+| [Magpie `bf697c79`](https://github.com/yetone/magpie/tree/bf697c7973b03bccacb285e441de9dfd6ac89559) | 5,247 | 复审了未列入目录的分组模型、日志尾部增量读取和独立生图模型。新增 9 个提交还涉及音视频输入能力、窗口工作区和分组解析。候选方案需同时核对模型提供方和中继的实际输入能力，保持绘图与对话模型隔离。 |
+| [RustDesk `1499419e`](https://github.com/rustdesk/rustdesk/tree/1499419e7a581c9cdb9be0ce96a536d069deefce) | 236 | 参考高精度滚轮的细分累计，在 567 端独立修复 X11 漏滚。先累计原始逻辑单位，再换算整格。已覆盖 Windows 倍率和方向切换。Linux 整屏恢复采用系统授权令牌，见 [ADR-0172](../adr/0172-wayland-screen-restore.md)。 |
+
+## 此前复审
 
 Codex、Gemini 4 Hydrogen 和 GLM 5.3 Flash 分别核对了上游候选及 567 的调用链。Gemini 通过 567 CLI 的反重力 ACP 适配器审阅开源片段。OpenVetta 和 Kettu 的 GitHub 比较超过 300 条文件上限，提交数及路径数以完整 Git 差异为准。
 

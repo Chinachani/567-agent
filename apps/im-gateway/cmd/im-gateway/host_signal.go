@@ -196,10 +196,10 @@ func (c *signalBindCoordinator) emitBindStatus(status, errMsg string) {
 // registration so the next start goes back to awaiting_bind.
 //
 // The account data is only deleted when the config directory belongs to us
-// (OwnsConfigDir — the desktop app creates a Vetta-private signal-cli
+// (OwnsConfigDir — the desktop app creates a dedicated signal-cli
 // directory). Pointed at a directory the user manages themselves, we merely
 // stop using it: wiping someone's own signal-cli install because they
-// clicked "unbind" in Vetta would be destructive far beyond this app.
+// clicked "unbind" in 567 Agent would be destructive far beyond this app.
 func (c *signalBindCoordinator) LogoutAndClear(reason string) error {
 	c.Cancel()
 	c.mu.Lock()

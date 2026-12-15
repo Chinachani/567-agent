@@ -1,11 +1,14 @@
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { mkdir, rm } from "node:fs/promises";
-import { basename, join, resolve, sep } from "node:path";
+import { basename, join } from "node:path";
 import { isSshProjectUri } from "@567agent/ssh-transport";
-import AdmZip from "adm-zip";
 import { dialog, ipcMain } from "electron";
 import { readDesktopConfig, updateDesktopConfig } from "../config/desktop-config-store.js";
-import { existingProjectStatePath } from "../config/project-state-paths.js";
+import {
+	existingProjectStatePath,
+	LEGACY_PROJECT_STATE_DIRECTORY,
+	PROJECT_STATE_DIRECTORY,
+} from "../config/project-state-paths.js";
 import { listSessionHistory } from "../conversations/session-query-service.js";
 import { mainT } from "../i18n/index.js";
 import { getAppLogger } from "../logger.js";
@@ -14,10 +17,15 @@ import { createCollaborationStore } from "../project-collaboration/store.js";
 import {
 	createProjectCollaborationTransfer,
 	mergeImportedProjectCollaboration,
-	type ProjectCollaborationTransfer,
-	parseProjectCollaborationTransfer,
 	remapProjectCollaborationTransfer,
 } from "../project-collaboration/transfer.js";
+import {
+	ProjectExportError,
+	projectExtractionEntries,
+	readProjectArchive,
+	type SupportedProjectType,
+	writeProjectArchive,
+} from "../projects/project-archive.js";
 import { allowProjectRoot } from "./fs.js";
 
 const log = getAppLogger("project-export");
@@ -30,29 +38,7 @@ export const PROJECT_EXPORT_CHANNELS = {
 	READ_META: "vetta:project:read-meta",
 } as const;
 
-// ─── Manifest format ───
-//
-// Bumping `VERSION` requires deciding whether older zips are still importable.
-// Today we accept exactly v1; future versions should be additive when possible.
-
-const MANIFEST_NAME = "_vetta-export.json";
-const MANIFEST_FORMAT = "vetta-project-export";
-const MANIFEST_VERSION = 1;
-
-type SupportedProjectType = "normal" | "batch";
-
-interface ExportManifest {
-	format: typeof MANIFEST_FORMAT;
-	version: number;
-	type: SupportedProjectType;
-	name: string;
-	/** Absolute path on the source machine. Informational only — not used on import. */
-	originalPath: string;
-	/** Top-level directory name inside the zip that holds the project payload. */
-	rootDir: string;
-	exportedAt: number;
-	collaboration?: ProjectCollaborationTransfer;
-}
+export { ProjectExportError };
 
 // ─── Result types (shape mirrored in preload api.ts) ───
 
@@ -70,22 +56,6 @@ export interface ImportProjectResult {
 	missingSources?: string[];
 }
 
-export class ProjectExportError extends Error {
-	constructor(
-		readonly code:
-			| "unsupported-type"
-			| "invalid-zip"
-			| "unsupported-zip"
-			| "incompatible-version"
-			| "extract-failed"
-			| "user-cancelled",
-		message: string,
-	) {
-		super(message);
-		this.name = "ProjectExportError";
-	}
-}
-
 // ─── Helpers ───
 
 function detectSupportedType(projectDir: string): SupportedProjectType | "unsupported" {
@@ -98,31 +68,6 @@ function detectSupportedType(projectDir: string): SupportedProjectType | "unsupp
 		return "normal";
 	} catch {
 		return "normal";
-	}
-}
-
-/**
- * Files we deliberately drop from exports. Currently just per-process file
- * locks (`*.lock`) under `.vetta/sessions/` — they would be stale on the target
- * machine and Sessions re-create them lazily on open.
- */
-function shouldSkipForExport(zipRelativePath: string): boolean {
-	return zipRelativePath.endsWith(".lock");
-}
-
-function addDirectoryToZip(zip: AdmZip, sourceDir: string, zipDir: string): void {
-	for (const entry of readdirSync(sourceDir, { withFileTypes: true })) {
-		// Skip symlinks for safety (could point outside project dir, surprise users).
-		if (entry.isSymbolicLink()) continue;
-		const sourcePath = join(sourceDir, entry.name);
-		const zipRelative = zipDir ? `${zipDir}/${entry.name}` : entry.name;
-		if (entry.isDirectory()) {
-			addDirectoryToZip(zip, sourcePath, zipRelative);
-			continue;
-		}
-		if (!entry.isFile()) continue;
-		if (shouldSkipForExport(zipRelative)) continue;
-		zip.addLocalFile(sourcePath, zipDir);
 	}
 }
 
@@ -146,63 +91,14 @@ async function resolveUniqueProjectDir(
 	}
 }
 
-function ensureSafeExtractionPath(targetRoot: string, entryName: string): string {
-	const dest = resolve(targetRoot, entryName);
-	const root = resolve(targetRoot);
-	if (dest !== root && !dest.startsWith(root + sep)) {
-		throw new ProjectExportError("invalid-zip", `检测到非法路径条目：${entryName}`);
-	}
-	return dest;
-}
-
-function readManifest(zip: AdmZip): ExportManifest {
-	const entry = zip.getEntry(MANIFEST_NAME);
-	if (!entry) {
-		throw new ProjectExportError("unsupported-zip", "不支持的项目");
-	}
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(entry.getData().toString("utf-8"));
-	} catch {
-		throw new ProjectExportError("unsupported-zip", "不支持的项目");
-	}
-	if (!parsed || typeof parsed !== "object" || (parsed as Record<string, unknown>).format !== MANIFEST_FORMAT) {
-		throw new ProjectExportError("unsupported-zip", "不支持的项目");
-	}
-	const m = parsed as Partial<ExportManifest> & Record<string, unknown>;
-	if (typeof m.version !== "number" || m.version > MANIFEST_VERSION) {
-		throw new ProjectExportError("incompatible-version", `不支持的导出版本：${String(m.version)}`);
-	}
-	if (m.type !== "normal" && m.type !== "batch") {
-		throw new ProjectExportError("unsupported-type", `不支持的项目类型：${String(m.type)}`);
-	}
-	if (typeof m.name !== "string" || !m.name) {
-		throw new ProjectExportError("unsupported-zip", "不支持的项目");
-	}
-	if (typeof m.rootDir !== "string" || !m.rootDir) {
-		throw new ProjectExportError("unsupported-zip", "不支持的项目");
-	}
-	const manifest: ExportManifest = {
-		format: MANIFEST_FORMAT,
-		version: m.version,
-		type: m.type,
-		name: m.name,
-		originalPath: typeof m.originalPath === "string" ? m.originalPath : "",
-		rootDir: m.rootDir,
-		exportedAt: typeof m.exportedAt === "number" ? m.exportedAt : 0,
-	};
-	if (m.collaboration !== undefined) manifest.collaboration = parseProjectCollaborationTransfer(m.collaboration);
-	return manifest;
-}
-
 // ─── Cross-machine path rewriting ───
 //
 // When a project is imported on a different host (or even just a different
 // workspace path on the same host), every absolute path stored inside the
 // project that points back to the OLD project root needs to be rewritten to
 // point at the NEW one. Two known places store such paths:
-//   1. `.vetta/task-states.json` — `sessionPath` of each batch task
-//   2. `.vetta/sessions/*.jsonl` — `cwd` in the session header line, plus
+//   1. `task-states.json` — `sessionPath` of each batch task
+//   2. `sessions/*.jsonl` — `cwd` in the session header line, plus
 //      file paths inside tool_call args/results
 //
 // We deliberately limit rewriting to strings that *exactly* start with the
@@ -291,7 +187,7 @@ function rewriteJsonlFile(path: string, oldRoot: string, newRoot: string): void 
  */
 function rewriteAbsolutePathsAfterImport(newRoot: string, oldRoot: string): void {
 	if (!oldRoot) return;
-	for (const directory of [".567agent", ".vetta"]) {
+	for (const directory of [PROJECT_STATE_DIRECTORY, LEGACY_PROJECT_STATE_DIRECTORY]) {
 		rewriteJsonFile(join(newRoot, directory, "task-states.json"), oldRoot, newRoot);
 		const sessionsDir = join(newRoot, directory, "sessions");
 		if (!existsSync(sessionsDir)) continue;
@@ -340,7 +236,7 @@ async function handleExport(projectDir: string): Promise<ExportProjectResult> {
 
 	const projectName = basename(projectDir);
 	const saveResult = await dialog.showSaveDialog({
-		title: "导出项目",
+		title: mainT("project:exportDialog.title"),
 		defaultPath: `${projectName}.567.zip`,
 		filters: [{ name: mainT("projectExportFileType"), extensions: ["zip"] }],
 	});
@@ -348,26 +244,19 @@ async function handleExport(projectDir: string): Promise<ExportProjectResult> {
 		return { saved: false };
 	}
 
-	const zip = new AdmZip();
 	const sessions = await listSessionHistory(projectDir);
 	const collaborationDocument = await createCollaborationStore(projectDir).read();
 	const collaboration = createProjectCollaborationTransfer(
 		collaborationDocument,
 		new Set(sessions.map((session) => session.id)),
 	);
-	const manifest: ExportManifest = {
-		format: MANIFEST_FORMAT,
-		version: MANIFEST_VERSION,
+	writeProjectArchive(saveResult.filePath, {
 		type,
 		name: projectName,
 		originalPath: projectDir,
 		rootDir: projectName,
-		exportedAt: Date.now(),
 		collaboration,
-	};
-	zip.addFile(MANIFEST_NAME, Buffer.from(JSON.stringify(manifest, null, 2), "utf-8"));
-	addDirectoryToZip(zip, projectDir, projectName);
-	zip.writeZip(saveResult.filePath);
+	});
 
 	log.info(`exported ${type} project ${projectName} → ${saveResult.filePath}`);
 	return { saved: true, zipPath: saveResult.filePath };
@@ -377,21 +266,14 @@ async function handleExport(projectDir: string): Promise<ExportProjectResult> {
 
 async function handleImport(): Promise<ImportProjectResult | null> {
 	const open = await dialog.showOpenDialog({
-		title: "导入项目",
+		title: mainT("project:actions.importProject"),
 		properties: ["openFile"],
 		filters: [{ name: mainT("projectExportFileType"), extensions: ["zip"] }],
 	});
 	if (open.canceled || open.filePaths.length === 0) return null;
 	const zipPath = open.filePaths[0];
 
-	let zip: AdmZip;
-	try {
-		zip = new AdmZip(zipPath);
-	} catch {
-		throw new ProjectExportError("unsupported-zip", "不支持的项目");
-	}
-
-	const manifest = readManifest(zip);
+	const { manifest, entries } = readProjectArchive(zipPath);
 
 	const config = await readDesktopConfig();
 	const knownPaths = new Set<string>();
@@ -399,31 +281,13 @@ async function handleImport(): Promise<ImportProjectResult | null> {
 	for (const p of config.archivedProjects) knownPaths.add(p.path);
 
 	const { projectDir, name } = await resolveUniqueProjectDir(config.workspacePath, manifest.name, knownPaths);
-	await mkdir(projectDir, { recursive: true });
-
-	// Validate every entry stays under projectDir BEFORE extracting anything,
-	// so a malicious zip can't leave debris.
-	const rootPrefix = manifest.rootDir.endsWith("/") ? manifest.rootDir : `${manifest.rootDir}/`;
-	const entries = zip.getEntries();
-	for (const entry of entries) {
-		if (entry.entryName === MANIFEST_NAME) continue;
-		if (entry.entryName !== manifest.rootDir && !entry.entryName.startsWith(rootPrefix)) {
-			continue; // ignore anything outside the declared rootDir
-		}
-		const relative = entry.entryName.slice(manifest.rootDir.length).replace(/^\//, "");
-		if (!relative) continue;
-		ensureSafeExtractionPath(projectDir, relative);
-	}
+	const payload = projectExtractionEntries(entries, manifest.rootDir, projectDir);
+	await mkdir(config.workspacePath, { recursive: true });
+	// Only roll back a directory this import created, even when imports race.
+	await mkdir(projectDir);
 
 	try {
-		for (const entry of entries) {
-			if (entry.entryName === MANIFEST_NAME) continue;
-			if (entry.entryName !== manifest.rootDir && !entry.entryName.startsWith(rootPrefix)) {
-				continue;
-			}
-			const relative = entry.entryName.slice(manifest.rootDir.length).replace(/^\//, "");
-			if (!relative) continue;
-			const dest = ensureSafeExtractionPath(projectDir, relative);
+		for (const { entry, dest } of payload) {
 			if (entry.isDirectory) {
 				await mkdir(dest, { recursive: true });
 				continue;
@@ -464,7 +328,7 @@ async function handleImport(): Promise<ImportProjectResult | null> {
 
 	// Rewrite any absolute path inside extracted state files that still points
 	// at the source-machine project root. Without this, batch task-states.json
-	// keeps pointing at e.g. `/Users/m4/.../<project>/.vetta/sessions/foo.jsonl`
+	// keeps pointing at e.g. `/Users/m4/.../<project>/.567agent/sessions/foo.jsonl`
 	// on a Windows host, which then crashes session open with EPERM.
 	rewriteAbsolutePathsAfterImport(projectDir, manifest.originalPath);
 
@@ -503,7 +367,7 @@ function toErrorPayload(error: unknown): IpcErrorPayload {
 	return { error: { code: "extract-failed", message } };
 }
 
-/** 读取项目 `.vetta/meta.json`（用于识别 batch 等项目类型）；不存在或解析失败返回 null。 */
+/** 读取项目 `meta.json`（用于识别 batch 等项目类型）；不存在或解析失败返回 null。 */
 function readProjectMeta(projectDir: string): Record<string, unknown> | null {
 	if (isSshProjectUri(projectDir)) return null;
 	const metaPath = existingProjectStatePath(projectDir, "meta.json");

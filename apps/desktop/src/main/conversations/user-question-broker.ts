@@ -2,6 +2,7 @@ import type {
 	CodingAgentQuestionFunctionRequest,
 	CodingAgentQuestionResult,
 } from "@567agent/coding-agent/function-extensions";
+import { PendingConversationRequests } from "./pending-conversation-requests.js";
 
 export type UserQuestionHandler = (
 	request: CodingAgentQuestionFunctionRequest,
@@ -20,61 +21,57 @@ const CANCELLED_QUESTION: CodingAgentQuestionResult = { cancelled: true, answers
 export class DesktopUserQuestionBroker {
 	private interactiveHandler: UserQuestionHandler | undefined;
 	private readonly debugHandlers = new Map<string, UserQuestionHandler>();
-	private readonly remoteHandlers = new Map<string, UserQuestionHandler>();
-	private readonly pendingQuestions = new Map<string, CodingAgentQuestionFunctionRequest>();
-	private readonly resolvedListeners = new Set<UserQuestionResolvedListener>();
+	private readonly remoteTurns = new Map<string, Set<CodingAgentQuestionFunctionRequest>>();
+	private readonly pending = new PendingConversationRequests<
+		CodingAgentQuestionFunctionRequest,
+		CodingAgentQuestionResult
+	>(CANCELLED_QUESTION);
 
 	readonly handle: UserQuestionHandler = async (request, signal) => {
-		if (signal?.aborted) return CANCELLED_QUESTION;
-		const handlers = [
-			this.remoteHandlers.get(request.sessionId),
-			this.debugHandlers.get(request.sessionId),
-			this.interactiveHandler,
-		].filter((handler): handler is UserQuestionHandler => handler !== undefined);
-		if (handlers.length === 0) return CANCELLED_QUESTION;
-
-		this.pendingQuestions.set(request.requestId, request);
-		const controllers = handlers.length > 1 ? handlers.map(() => new AbortController()) : undefined;
-		const abortHandlers = (): void => {
-			for (const controller of controllers ?? []) controller.abort();
-		};
-		if (signal && controllers) signal.addEventListener("abort", abortHandlers, { once: true });
-
+		const handlers = [this.debugHandlers.get(request.sessionId), this.interactiveHandler].filter(
+			(handler): handler is UserQuestionHandler => handler !== undefined,
+		);
+		if (handlers.length) return this.pending.handle(request, handlers, signal);
+		const remote = this.remoteTurns.get(request.sessionId);
+		if (!remote) return CANCELLED_QUESTION;
+		remote.add(request);
 		try {
-			if (!controllers) return await handlers[0](request, signal);
-			return await Promise.race(handlers.map((handler, index) => handler(request, controllers[index].signal)));
+			return await this.pending.handle(request, [], signal);
 		} finally {
-			if (signal && controllers) signal.removeEventListener("abort", abortHandlers);
-			abortHandlers();
-			if (this.pendingQuestions.get(request.requestId) === request) {
-				this.pendingQuestions.delete(request.requestId);
-			}
-			const event = { requestId: request.requestId, sessionId: request.sessionId };
-			for (const listener of this.resolvedListeners) listener(event);
+			remote.delete(request);
 		}
 	};
 
 	isAvailable(): boolean {
-		return this.interactiveHandler !== undefined || this.debugHandlers.size > 0 || this.remoteHandlers.size > 0;
+		return this.interactiveHandler !== undefined || this.debugHandlers.size > 0 || this.remoteTurns.size > 0;
 	}
 
 	listPendingQuestions(): CodingAgentQuestionFunctionRequest[] {
-		return [...this.pendingQuestions.values()];
+		return this.pending.list();
 	}
 
-	registerRemoteHandler(sessionId: string, handler: UserQuestionHandler): () => void {
-		if (this.remoteHandlers.has(sessionId)) {
-			throw new Error(`A remote question handler is already registered for session ${sessionId}.`);
-		}
-		this.remoteHandlers.set(sessionId, handler);
+	// A phone-started turn can still ask questions while the desktop window is absent.
+	beginRemoteTurn(sessionId: string): () => void {
+		const remote = new Set<CodingAgentQuestionFunctionRequest>();
+		this.remoteTurns.set(sessionId, remote);
 		return () => {
-			if (this.remoteHandlers.get(sessionId) === handler) this.remoteHandlers.delete(sessionId);
+			if (this.remoteTurns.get(sessionId) === remote) this.remoteTurns.delete(sessionId);
+			for (const request of remote) this.pending.respond(request, CANCELLED_QUESTION);
 		};
 	}
 
+	respond(request: CodingAgentQuestionFunctionRequest, result: CodingAgentQuestionResult): boolean {
+		return this.pending.respond(request, result);
+	}
+
+	onChanged(listener: (request: CodingAgentQuestionFunctionRequest, pending: boolean) => void): () => void {
+		return this.pending.onChanged(listener);
+	}
+
 	onQuestionResolved(listener: UserQuestionResolvedListener): () => void {
-		this.resolvedListeners.add(listener);
-		return () => this.resolvedListeners.delete(listener);
+		return this.pending.onChanged(({ requestId, sessionId }, pending) => {
+			if (!pending) listener({ requestId, sessionId });
+		});
 	}
 
 	setInteractiveHandler(handler: UserQuestionHandler): () => void {

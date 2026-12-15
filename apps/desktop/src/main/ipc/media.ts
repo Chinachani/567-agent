@@ -1,8 +1,10 @@
+import { randomUUID } from "node:crypto";
 import type { MediaProviderDescriptor } from "@vetta-org/capability-sdk";
 import { ipcMain, type WebContents } from "electron";
 import { parseFile } from "music-metadata";
 import type { AudioMetadata } from "../../preload/api-types/media.js";
 import type { CustomImageProviderResult } from "../../shared/custom-image-providers.js";
+import type { AppActionRuntime } from "../app-actions/runtime.js";
 import { getDesktopMediaRuntime } from "../capabilities/media-providers.js";
 import {
 	CustomImageProviderError,
@@ -18,6 +20,7 @@ const CHANNELS = {
 	CUSTOM_LIST: "vetta:media:custom-image-providers:list",
 	CUSTOM_SAVE: "vetta:media:custom-image-providers:save",
 	CUSTOM_REMOVE: "vetta:media:custom-image-providers:remove",
+	GENERATE_DIRECT: "vetta:media:generate-direct",
 } as const;
 
 /**
@@ -25,13 +28,48 @@ const CHANNELS = {
  * 内嵌封面（ID3 APIC / FLAC picture）+ 标题/艺术家。在主进程解析，
  * 渲染进程只拿到一张小封面 DataURL 而非整个音频文件。
  */
-export function registerMediaIpc(owner: WebContents): () => void {
+export function registerMediaIpc(owner: WebContents, actionRuntime?: AppActionRuntime): () => void {
 	ipcMain.handle(CHANNELS.LIST_PROVIDERS, (): MediaProviderDescriptor[] => {
 		try {
 			return getDesktopMediaRuntime().providers.listProviders();
 		} catch {
 			return [];
 		}
+	});
+	ipcMain.handle(CHANNELS.GENERATE_DIRECT, async (event, input: unknown) => {
+		assertTrustedMainRenderer(event, owner);
+		if (!actionRuntime) throw new Error("Direct image generation is unavailable");
+		if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Invalid direct image request");
+		const value = input as Record<string, unknown>;
+		if (
+			typeof value.prompt !== "string" ||
+			value.prompt.trim().length === 0 ||
+			value.prompt.length > 32_000 ||
+			typeof value.cwd !== "string" ||
+			value.cwd.trim().length === 0 ||
+			value.cwd.length > 16_384 ||
+			typeof value.sessionId !== "string" ||
+			value.sessionId.trim().length === 0 ||
+			value.sessionId.length > 512
+		)
+			throw new Error("Invalid direct image request");
+		if (
+			value.sourceImagePath !== undefined &&
+			(typeof value.sourceImagePath !== "string" || value.sourceImagePath.length > 16_384)
+		) {
+			throw new Error("Invalid direct image source");
+		}
+		const size = value.size;
+		if (size !== undefined && (typeof size !== "string" || !/^\d{1,5}x\d{1,5}$/.test(size)))
+			throw new Error("Invalid image size");
+		return actionRuntime.run(
+			"image.generate-direct",
+			{ ...value, prompt: value.prompt.trim(), ...(size ? { size } : {}) },
+			{
+				source: "internal",
+				requestId: randomUUID(),
+			},
+		);
 	});
 	const run = <T>(action: () => T): CustomImageProviderResult<T> => {
 		try {
@@ -81,6 +119,7 @@ export function registerMediaIpc(owner: WebContents): () => void {
 
 	return () => {
 		ipcMain.removeHandler(CHANNELS.LIST_PROVIDERS);
+		ipcMain.removeHandler(CHANNELS.GENERATE_DIRECT);
 		ipcMain.removeHandler(CHANNELS.AUDIO_METADATA);
 		ipcMain.removeHandler(CHANNELS.CUSTOM_LIST);
 		ipcMain.removeHandler(CHANNELS.CUSTOM_SAVE);

@@ -21,9 +21,13 @@ try {
 const delivered = new Promise(resolve => process.once('message', resolve));
 const adapter = createWaylandInputAdapter(undefined, text => { if(text !== '中文 hello 🌟') throw Error('Incorrect paste'); });
 try {
+ adapter.setCaptureTarget({x:0,y:0,width:1920,height:1080,soleMonitor:true});
  await adapter.setEnabled(true);
+ if(adapter.pointerMode!=='absolute') throw Error('Missing monitor mapping');
  let sequence=0;
+ for(const action of ['down','up']) adapter.apply({type:'pointer.button',sequence:++sequence,x:0.5,y:0.25,button:'left',action});
  for(const code of ['Escape','Enter','ControlLeft','KeyC']) for(const action of ['down','up']) adapter.apply({type:'key',sequence:++sequence,code,action});
+ adapter.apply({type:'text',sequence:++sequence,text:'Hi'});
  adapter.apply({type:'text',sequence:++sequence,text:'中文 hello 🌟'});
  adapter.apply({type:'pointer.scroll',sequence:++sequence,deltaX:0,deltaY:24});
  await delivered;
@@ -53,12 +57,28 @@ try {
   };
   const keys=[];
   const axes=[];
+  const pointer=[];
+  class ScreenCast extends dbus.interface.Interface {
+    constructor(){super('org.freedesktop.portal.ScreenCast');}
+    SelectSources(_session,options){
+      assert.equal(options.types.value,1);
+      assert.equal(options.multiple.value,false);
+      return respond(options);
+    }
+  }
+  ScreenCast.configureMembers({methods:{SelectSources:{inSignature:'oa{sv}',outSignature:'o'}}});
+  bus.export('/org/freedesktop/portal/desktop',new ScreenCast());
   class Portal extends dbus.interface.Interface {
     constructor(){super('org.freedesktop.portal.RemoteDesktop');}
     get version(){return 2;}
     CreateSession(options){return respond(options,{session_handle:new dbus.Variant('o',session)});}
     SelectDevices(_session,options){return respond(options);}
-    Start(_session,_parent,options){return respond(options,{devices:new dbus.Variant('u',3)});}
+    Start(_session,_parent,options){
+      const monitor={source_type:new dbus.Variant('u',1),size:new dbus.Variant('(ii)',[3840,2160]),position:new dbus.Variant('(ii)',[0,0])};
+      return respond(options,{devices:new dbus.Variant('u',3), streams:new dbus.Variant('a(ua{sv})',[[17,monitor]])});
+    }
+    NotifyPointerMotionAbsolute(_session,_options,stream,x,y){pointer.push([stream,x,y]);}
+    NotifyPointerButton(_session,_options,button,state){pointer.push([button,state]);}
     NotifyKeyboardKeycode(_session,_options,key,state){keys.push([key,state]);}
     NotifyPointerAxis(_session,options,dx,dy){
       axes.push([dx,dy,options.finish?.value??false]);
@@ -68,6 +88,7 @@ try {
   Portal.configureMembers({properties:{version:{signature:'u',access:'read'}},methods:{
     CreateSession:{inSignature:'a{sv}',outSignature:'o'},SelectDevices:{inSignature:'oa{sv}',outSignature:'o'},Start:{inSignature:'osa{sv}',outSignature:'o'},
     NotifyKeyboardKeycode:{inSignature:'oa{sv}iu',outSignature:''},NotifyPointerAxis:{inSignature:'oa{sv}dd',outSignature:''},
+    NotifyPointerMotionAbsolute:{inSignature:'oa{sv}udd',outSignature:''},NotifyPointerButton:{inSignature:'oa{sv}iu',outSignature:''},
   }});
   bus.export('/org/freedesktop/portal/desktop',new Portal());
   child=spawn(process.env.AGENT567_TEST_ELECTRON??process.execPath,[join(root,'out/bundled.mjs')],{
@@ -79,9 +100,10 @@ try {
   const [code,signal]=await once(child,'exit');
   assert.equal(code,0,`${code}/${signal}: ${output}`);
   assert.match(output,/INPUT_EVENTS_PASSED/);
-  assert.deepEqual(keys,[[1,1],[1,0],[28,1],[28,0],[29,1],[29,0],[46,1],[46,0],[29,1],[47,1],[47,0],[29,0]]);
+  assert.deepEqual(keys,[[1,1],[1,0],[28,1],[28,0],[29,1],[29,0],[46,1],[46,0],[42,1],[35,1],[35,0],[42,0],[23,1],[23,0],[29,1],[47,1],[47,0],[29,0]]);
   assert.deepEqual(axes,[[0,24,false],[0,0,true]]);
-  console.log(JSON.stringify({passed:true,keyboardEvents:keys.length,scrollEvents:axes.length,clipboard:'isolated fixture'}));
+  assert.deepEqual(pointer,[[17,1919.5,539.75],[272,1],[17,1919.5,539.75],[272,0]]);
+  console.log(JSON.stringify({passed:true,pointerEvents:pointer.length,keyboardEvents:keys.length,scrollEvents:axes.length,clipboard:'isolated fixture'}));
 } finally {
   if(child?.exitCode===null)child.kill();
   bus?.disconnect();

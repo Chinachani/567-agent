@@ -1,7 +1,6 @@
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { extname } from "node:path";
-import { type CustomScheme, protocol } from "electron";
 import { resolvePluginFilePath } from "./plugin-catalog.js";
 
 function contentTypeForPath(path: string): string {
@@ -45,7 +44,7 @@ function moduleResponse(source: string): Response {
 function hostModuleResponse(moduleName: string): Response {
 	if (moduleName === "react") {
 		return moduleResponse(`
-const React = globalThis.__VETTA_PLUGIN_HOST__.React;
+const React = globalThis.__AGENT567_PLUGIN_HOST__.React;
 export default React;
 export const Children = React.Children;
 export const Component = React.Component;
@@ -85,7 +84,7 @@ export const useTransition = React.useTransition;
 	}
 	if (moduleName === "react/jsx-runtime") {
 		return moduleResponse(`
-const jsxRuntime = globalThis.__VETTA_PLUGIN_HOST__.jsxRuntime;
+const jsxRuntime = globalThis.__AGENT567_PLUGIN_HOST__.jsxRuntime;
 export const Fragment = jsxRuntime.Fragment;
 export const jsx = jsxRuntime.jsx;
 export const jsxs = jsxRuntime.jsxs;
@@ -93,14 +92,14 @@ export const jsxs = jsxRuntime.jsxs;
 	}
 	if (moduleName === "react/jsx-dev-runtime") {
 		return moduleResponse(`
-const jsxDevRuntime = globalThis.__VETTA_PLUGIN_HOST__.jsxDevRuntime;
+const jsxDevRuntime = globalThis.__AGENT567_PLUGIN_HOST__.jsxDevRuntime;
 export const Fragment = jsxDevRuntime.Fragment;
 export const jsxDEV = jsxDevRuntime.jsxDEV;
 `);
 	}
 	if (moduleName === "react-dom") {
 		return moduleResponse(`
-const ReactDom = globalThis.__VETTA_PLUGIN_HOST__.ReactDom;
+const ReactDom = globalThis.__AGENT567_PLUGIN_HOST__.ReactDom;
 export default ReactDom;
 export const createPortal = ReactDom.createPortal;
 export const flushSync = ReactDom.flushSync;
@@ -109,7 +108,7 @@ export const version = ReactDom.version;
 	}
 	if (moduleName === "react-dom/client") {
 		return moduleResponse(`
-const ReactDomClient = globalThis.__VETTA_PLUGIN_HOST__.ReactDomClient;
+const ReactDomClient = globalThis.__AGENT567_PLUGIN_HOST__.ReactDomClient;
 export default ReactDomClient;
 export const createRoot = ReactDomClient.createRoot;
 export const hydrateRoot = ReactDomClient.hydrateRoot;
@@ -120,7 +119,7 @@ export const hydrateRoot = ReactDomClient.hydrateRoot;
 		// 插件构建时 @vetta-org/plugin-sdk 被外部化为本模块，漏列会在插件模块求值时
 		// 抛 "does not provide an export named ..." 导致整个插件加载失败。
 		return moduleResponse(`
-const sdk = globalThis.__VETTA_PLUGIN_HOST__.pluginSdk;
+const sdk = globalThis.__AGENT567_PLUGIN_HOST__.pluginSdk;
 export const PLUGIN_CODING_AGENT_HOOK_EVENT_NAMES = sdk.PLUGIN_CODING_AGENT_HOOK_EVENT_NAMES;
 export const PLUGIN_PERMISSIONS = sdk.PLUGIN_PERMISSIONS;
 export const definePlugin = sdk.definePlugin;
@@ -153,7 +152,7 @@ export const ModelPicker = sdk.ModelPicker;
 		// 与 packages/theme-ui/src/plugin-ui/index.ts 的运行时导出保持同步（纯类型无需列出）：
 		// 漏列会在插件模块求值时抛 "does not provide an export named ..." 导致整个插件加载失败。
 		return moduleResponse(`
-const themeUi = globalThis.__VETTA_PLUGIN_HOST__.themeUiPlugin;
+const themeUi = globalThis.__AGENT567_PLUGIN_HOST__.themeUiPlugin;
 export const ModelSelectorView = themeUi.ModelSelectorView;
 export const MotionSelect = themeUi.MotionSelect;
 export const SettingHeading = themeUi.SettingHeading;
@@ -170,7 +169,7 @@ export const getProviderIcon = themeUi.getProviderIcon;
 		// Federation chunks can reach @vetta-org/ui through the host shim as well as the
 		// share scope; keep this export list in sync with packages/ui/src/index.ts.
 		return moduleResponse(`
-const ui = globalThis.__VETTA_PLUGIN_HOST__.vettaUi;
+const ui = globalThis.__AGENT567_PLUGIN_HOST__.ui;
 export const Button = ui.Button;
 export const ButtonGroup = ui.ButtonGroup;
 export const ButtonGroupItem = ui.ButtonGroupItem;
@@ -245,53 +244,30 @@ export const cn = ui.cn;
 	return new Response("Not found", { status: 404 });
 }
 
-/**
- * registerSchemesAsPrivileged 整个进程只能调用一次，
- * 故此处只导出特权声明，由 main.ts 合并所有自定义 scheme 统一注册。
- */
-export const PLUGIN_PROTOCOL_PRIVILEGES: CustomScheme[] = [
-	{
-		scheme: "vetta-plugin",
-		privileges: {
-			standard: true,
-			secure: true,
-			supportFetchAPI: true,
-			corsEnabled: true,
-		},
-	},
-	{
-		scheme: "vetta-host",
-		privileges: {
-			standard: true,
-			secure: true,
-			supportFetchAPI: true,
-			corsEnabled: true,
-		},
-	},
-];
-
-export function registerPluginProtocols(): void {
-	protocol.handle("vetta-plugin", async (request) => {
-		const url = new URL(request.url);
-		const pluginId = url.hostname;
+export async function handlePluginRequest(request: Request): Promise<Response> {
+	const url = new URL(request.url);
+	let filePath: string;
+	try {
 		const relativePath = decodeURIComponent(url.pathname.replace(/^\/+/, ""));
-		const filePath = resolvePluginFilePath(pluginId, relativePath);
-		if (!existsSync(filePath)) return new Response("Not found", { status: 404 });
-		const body = await readFile(filePath);
-		return new Response(body, {
-			headers: {
-				"content-type": contentTypeForPath(filePath),
-				"access-control-allow-origin": "*",
-				// Never cache plugin assets — remoteEntry.js has a fixed name, so a
-				// cached copy would pin stale code across rebuilds/restarts.
-				"cache-control": "no-store",
-			},
-		});
+		filePath = resolvePluginFilePath(url.hostname, relativePath);
+	} catch {
+		return new Response("Forbidden", { status: 403 });
+	}
+	if (!existsSync(filePath)) return new Response("Not found", { status: 404 });
+	const body = await readFile(filePath);
+	return new Response(body, {
+		headers: {
+			"content-type": contentTypeForPath(filePath),
+			"access-control-allow-origin": "*",
+			// Never cache plugin assets — remoteEntry.js has a fixed name, so a
+			// cached copy would pin stale code across rebuilds/restarts.
+			"cache-control": "no-store",
+		},
 	});
+}
 
-	protocol.handle("vetta-host", async (request) => {
-		const url = new URL(request.url);
-		const moduleName = `${url.hostname}${url.pathname}`.replace(/\/$/, "");
-		return hostModuleResponse(moduleName);
-	});
+export function handleHostModuleRequest(request: Request): Response {
+	const url = new URL(request.url);
+	const moduleName = `${url.hostname}${url.pathname}`.replace(/\/$/, "");
+	return hostModuleResponse(moduleName);
 }

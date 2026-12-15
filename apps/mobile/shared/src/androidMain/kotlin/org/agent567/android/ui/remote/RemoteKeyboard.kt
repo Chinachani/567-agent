@@ -1,5 +1,28 @@
 package org.agent567.android.ui.remote
 
+/** The view that forwarded a down owns its release, even if focus moves before key-up. */
+internal class RemoteHardwareKeys(private val send: (Int, Boolean) -> Unit) {
+    private val pressed = linkedSetOf<Int>()
+
+    fun handle(code: Int, down: Boolean, repeat: Boolean = false): Boolean {
+        if (androidRemoteKeyCode(code) == null) return false
+        if (down) {
+            if (repeat && code !in pressed) return true
+            pressed.add(code)
+            send(code, true)
+        } else if (pressed.remove(code)) {
+            send(code, false)
+        }
+        return true
+    }
+
+    fun release() {
+        val held = pressed.toList()
+        pressed.clear()
+        held.asReversed().forEach { send(it, false) }
+    }
+}
+
 /** Android native keycodes, not Compose's packed Long key identifiers. */
 internal fun androidRemoteKeyCode(code: Int): String? = when {
     code in 29..54 -> "Key${('A'.code + code - 29).toChar()}"

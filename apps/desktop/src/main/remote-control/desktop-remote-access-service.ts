@@ -3,7 +3,7 @@ import { hostname } from "node:os";
 import { join } from "node:path";
 import { getAgent567HomePath } from "@567agent/action-rpc";
 import type { RemoteConnectionState } from "@567agent/remote-control";
-import { RemoteConnection, RemoteEventJournal, WebSocketRemoteTransport } from "@567agent/remote-control";
+import { RemoteConnection, type RemoteEventJournal, WebSocketRemoteTransport } from "@567agent/remote-control";
 import { app } from "electron";
 import { readAbilityLedger } from "../abilities/ability-ledger.js";
 import { getOpenMarketplaceManager } from "../abilities/open-marketplace/open-marketplace-manager.js";
@@ -22,6 +22,14 @@ import { createDesktopRemoteFiles } from "./desktop-remote-files.js";
 import { createDesktopWebSocketFactory } from "./desktop-websocket.js";
 import { RemotePromptLedger } from "./remote-prompt-ledger.js";
 import { RemotePromptRecovery } from "./remote-prompt-recovery.js";
+import { DesktopConversationEventJournal } from "./remote-session-questions.js";
+
+interface DesktopControlTarget {
+	readonly target: string;
+	readonly webSocketCaCertificate?: string;
+	readonly allowSessionMigrationTransfer?: boolean;
+	readonly canInteract?: (connectionId: string, peerDeviceId: string) => boolean;
+}
 
 export interface DesktopRemoteAccessOptions {
 	readonly controlUrl?: string;
@@ -29,11 +37,7 @@ export interface DesktopRemoteAccessOptions {
 	readonly pairingId?: string;
 	readonly controlTarget?: string;
 	readonly webSocketCaCertificate?: string;
-	readonly controlTargets?: readonly {
-		readonly target: string;
-		readonly webSocketCaCertificate?: string;
-		readonly allowSessionMigrationTransfer?: boolean;
-	}[];
+	readonly controlTargets?: readonly DesktopControlTarget[];
 	readonly conversationCwd: string;
 	readonly onStateChange?: (state: RemoteConnectionState) => void;
 }
@@ -41,11 +45,7 @@ export interface DesktopRemoteAccessOptions {
 interface ActiveConnector {
 	readonly connector: DesktopRemoteConnector;
 	readonly unsubscribe: () => void;
-	readonly options: DesktopRemoteAccessOptions & {
-		readonly target: string;
-		readonly webSocketCaCertificate?: string;
-		readonly allowSessionMigrationTransfer?: boolean;
-	};
+	readonly options: DesktopRemoteAccessOptions & DesktopControlTarget;
 	reconnectTimer?: ReturnType<typeof setTimeout>;
 	reconnectPending: boolean;
 	reconnectDelayMs: number;
@@ -95,11 +95,7 @@ export async function stopDesktopRemoteAccess(): Promise<void> {
 
 async function connect(
 	baseOptions: DesktopRemoteAccessOptions,
-	target: {
-		readonly target: string;
-		readonly webSocketCaCertificate?: string;
-		readonly allowSessionMigrationTransfer?: boolean;
-	},
+	target: DesktopControlTarget,
 	key: string,
 	runGeneration: number,
 	reconnectDelayMs = 1_000,
@@ -109,13 +105,14 @@ async function connect(
 	const deviceId = `desktop-${hostname()
 		.replace(/[^A-Za-z0-9_-]/g, "-")
 		.slice(0, 64)}`;
+	const capabilities = { chat: true, sessionRead: true, fileRead: true };
 	const connection = new RemoteConnection(
 		new WebSocketRemoteTransport(options.target, createDesktopWebSocketFactory(options.webSocketCaCertificate)),
 		{
 			role: "desktop",
 			deviceId,
 			deviceName: hostname(),
-			capabilities: { chat: true, sessionRead: true, fileRead: true },
+			capabilities,
 			logger: {
 				debug: (message: string, metadata) => log.debug(message, metadata),
 				info: (message: string, metadata) => log.info(message, metadata),
@@ -128,6 +125,16 @@ async function connect(
 		getDesktopConversationService(),
 		{
 			pairingId: options.pairingId,
+			canInteract: () => {
+				const { state, connectionId, peerDeviceId } = connection.getSnapshot();
+				return Boolean(
+					runGeneration === generation &&
+						active.get(key)?.connector === connector &&
+						state === "online" &&
+						peerDeviceId &&
+						options.canInteract?.(connectionId, peerDeviceId),
+				);
+			},
 			canAppendDraft: true,
 			cwd: options.conversationCwd,
 			files: createDesktopRemoteFiles(),
@@ -182,7 +189,12 @@ async function connect(
 		},
 		conversationState,
 	);
-	const connector = new DesktopRemoteConnector(connection, operations, promptRecovery, options.pairingId);
+	const connector: DesktopRemoteConnector = new DesktopRemoteConnector(
+		connection,
+		operations,
+		promptRecovery,
+		options.pairingId,
+	);
 	let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
 	const detach = connection.onEvent((event) => {
 		if (event.type === "state") {
@@ -240,7 +252,7 @@ function getEventJournal(key: string): RemoteEventJournal {
 			hostname()
 				.replace(/[^A-Za-z0-9_-]/g, "-")
 				.slice(0, 48) || "desktop";
-		journal = new RemoteEventJournal(`desktop-${host}-${key}-${randomUUID()}`);
+		journal = new DesktopConversationEventJournal(`desktop-${host}-${key}-${randomUUID()}`);
 		eventJournals.set(key, journal);
 	}
 	return journal;

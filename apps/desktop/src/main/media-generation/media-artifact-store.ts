@@ -95,7 +95,7 @@ export class MediaArtifactStore {
 			// 生成服务要的是本机可读的字节（它把文件交给 provider 或直接上传），远端路径
 			// 对它没有意义——先取回一份临时副本。参考图、首尾帧都走这里。
 			const bytes = await openRemotePreviewSource(input.source.path).read();
-			const localPath = join(await mkdtemp(join(tmpdir(), "vetta-media-input-")), basename(input.source.path));
+			const localPath = join(await mkdtemp(join(tmpdir(), "567-agent-media-input-")), basename(input.source.path));
 			await writeFile(localPath, bytes);
 			return {
 				path: localPath,

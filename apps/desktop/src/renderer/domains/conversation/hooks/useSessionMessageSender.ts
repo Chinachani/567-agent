@@ -49,6 +49,7 @@ import {
 	todoItemsBySessionAtom,
 } from "@shared/store/atoms";
 import { bumpQueuedDispatchSeq } from "@shared/store/message-queue-atoms";
+import { showToast } from "@shared/store/toast-atoms";
 import type { PluginPromptContext } from "@vetta-org/plugin-sdk";
 import { getDefaultStore, useAtom, useAtomValue, useSetAtom } from "jotai";
 import { useCallback, useRef } from "react";
@@ -61,6 +62,7 @@ import {
 	startAssistantTurn,
 	toChatErrorDetails,
 } from "../services/chat-service";
+import { parseDirectImageCommand } from "../services/direct-image-command";
 import { planFailedResendRollback } from "../services/failed-resend-rollback";
 import { rememberOptimisticUserMessage } from "../services/optimistic-user-message-cache";
 import { applyDraftPlanMode } from "../services/plan-mode-draft";
@@ -136,6 +138,15 @@ export function useSessionMessageSender({ bumpSuggestionToken }: SessionMessageS
 			if (store.get(pendingSessionOpenAtom)?.error) return;
 			const transitionPending =
 				store.get(pendingSessionOpenAtom) !== null || store.get(pendingSessionCreationAtom) !== null;
+			const continuing = options?.source === "continuation";
+			if (
+				continuing &&
+				(!overrideText?.trim() ||
+					transitionPending ||
+					store.get(pendingMessageEditAtom) ||
+					store.get(isStreamingAtom))
+			)
+				return;
 			let session = store.get(activeSessionAtom);
 			if (transitionPending && !stagedInput) {
 				const deferredInteractionId = interactionId ?? `pending-send-${Date.now()}`;
@@ -155,8 +166,8 @@ export function useSessionMessageSender({ bumpSuggestionToken }: SessionMessageS
 			const inputValue = stagedInput?.rawText ?? store.get(inputValueAtom);
 			const inputSegments = stagedInput?.inputSegments ?? store.get(inputSegmentsAtom);
 			const attachedImages = stagedInput?.attachedImages ?? attachedImagesRef.current;
-			const mentionedFiles = stagedInput?.mentionedFiles ?? mentionedFilesRef.current;
-			const appshot = stagedInput ? stagedInput.appshot : appshotRef.current;
+			const mentionedFiles = continuing ? [] : (stagedInput?.mentionedFiles ?? mentionedFilesRef.current);
+			const appshot = continuing ? null : stagedInput ? stagedInput.appshot : appshotRef.current;
 			const selectedModel = stagedInput ? stagedInput.selectedModel : selectedModelRef.current;
 			// overrideText：来自输入预测建议（点击 bubble / 空输入回车按 placeholder 发送），
 			// 作为独立 prompt 直发，不带技能 / @文件前缀，也不消费当前草稿与附图。
@@ -207,6 +218,48 @@ export function useSessionMessageSender({ bumpSuggestionToken }: SessionMessageS
 			}
 			perfSendMark("sender-enter", interactionId);
 			const rawText = stagedInput?.rawText ?? (hasOverride ? override : inputValue.trim());
+			const directImage =
+				!hasOverride &&
+				!targetWasStreaming &&
+				!pendingEdit &&
+				mentionedFiles.length === 0 &&
+				!appshot &&
+				parseDirectImageCommand(rawText);
+			if (directImage) {
+				try {
+					await waitForPluginHostFirstReady();
+					let sourceImagePath: string | undefined;
+					if (attachedImages.length > 0) {
+						const persisted = await window.agent567.dialog.persistImages(
+							session.runtimeId,
+							attachedImages.map((image) => ({ id: image.id, data: image.data, mimeType: image.mimeType })),
+						);
+						sourceImagePath = persisted[0]?.path;
+					}
+					const result = await window.agent567.media.generateDirect({
+						prompt: directImage.prompt,
+						cwd: session.cwd,
+						sessionId: session.runtimeId,
+						...(sourceImagePath ? { sourceImagePath } : {}),
+					});
+					if (!result.ok) throw new Error(result.error || "直接绘图失败");
+					recordSentInputAndClearDraft(rawText, targetDraftKey);
+					if (isTargetSessionActive()) {
+						setAttachedImages([]);
+						setMentionedFiles([]);
+					}
+					showToast({
+						variant: "success",
+						title: "图片已生成",
+						message: "图片历史和设计画布已打开。",
+					});
+					return { status: "sent" };
+				} catch (error) {
+					const message = ipcErrorMessage(error);
+					showToast({ variant: "error", title: "直接绘图失败", message });
+					return { status: "failed", error: { message } };
+				}
+			}
 			const preparedInput = prepareInputPrompt(rawText, hasOverride ? undefined : inputSegments);
 			const images = !hasOverride && attachedImages.length > 0 ? attachedImages : undefined;
 			// 把附图落盘到会话图片缓存，改用 @路径 引用而非把 base64 塞进上下文：
@@ -374,7 +427,7 @@ export function useSessionMessageSender({ bumpSuggestionToken }: SessionMessageS
 				// user 记录、也避免下一轮模型上下文里出现两条相同消息。
 				// 判据见 planFailedResendRollback——后端是硬删子树，收不紧会连带销毁
 				// 「跑了很久才失败」那一轮的全部产出。
-				if (!pendingEdit) {
+				if (!pendingEdit && !continuing) {
 					const rollback = isTargetSessionActive()
 						? planFailedResendRollback(store.get(chatMessagesAtom), text)
 						: undefined;
@@ -450,6 +503,7 @@ export function useSessionMessageSender({ bumpSuggestionToken }: SessionMessageS
 			}
 
 			if (pausedBatch) {
+				let result: SendMessageResult = { status: "sent" };
 				try {
 					// The batch resume contract still accepts text only. Preserve attachment
 					// behavior there through the legacy prefix format until that API is migrated.
@@ -465,16 +519,17 @@ export function useSessionMessageSender({ bumpSuggestionToken }: SessionMessageS
 					const message = err instanceof Error ? err.message : String(err);
 					console.error("[useSessionManager.sendMessage] resumeTaskWithText rejected:", err);
 					setTargetSessionMessages((prev) => appendError(prev, message));
+					result = { status: "failed", error: { message } };
 				}
 				await loadSessions(session.cwd);
-				return;
+				return continuing ? result : undefined;
 			}
 
 			// 非批量任务项目：若该 session 已有 todo 且全部 done，在发起下一个
 			// prompt 前先清空 todo 列表，让用户开启新一轮工作时面板回到干净状态。
 			// 批量任务依赖严格 todo 机制，不在此清空；锁定状态后端会自行拒绝。
 			// streaming 入队时不清：当前正在跑的回合仍拥有这些 todo。
-			if (!streaming) {
+			if (!streaming && !continuing) {
 				const projectType = getProjects().find((p) => p.cwd === session.cwd)?.type;
 				if (projectType !== "batch") {
 					const items = todoItemsMapRef.current.get(session.runtimeId) ?? [];
@@ -491,7 +546,7 @@ export function useSessionMessageSender({ bumpSuggestionToken }: SessionMessageS
 			// 新会话页上选的计划模式要赶在第一条消息之前落到 Runtime；落不上就不发，
 			// 不能把「先出计划」静默降级成直接执行。
 			try {
-				await applyDraftPlanMode(session.runtimeId);
+				if (!continuing) await applyDraftPlanMode(session.runtimeId);
 			} catch (err) {
 				console.error("[useSessionManager.sendMessage] applyDraftPlanMode failed:", err);
 				setTargetSessionMessages((prev) => appendError(prev, err instanceof Error ? err.message : String(err)));
@@ -528,7 +583,7 @@ export function useSessionMessageSender({ bumpSuggestionToken }: SessionMessageS
 			const pluginInstructions: string[] = [];
 			const pluginPromptContexts: Array<PluginPromptContext & { pluginId: string }> = [];
 			const activeActionIds = pluginStore.get(activeInputActionIdsAtom);
-			if (activeActionIds.size > 0) {
+			if (!continuing && activeActionIds.size > 0) {
 				for (const action of pluginStore.get(pluginInputActionsAtom)) {
 					if (!activeActionIds.has(action.actionId)) continue;
 					const decoration = action.decoratePrompt?.();
@@ -560,7 +615,8 @@ export function useSessionMessageSender({ bumpSuggestionToken }: SessionMessageS
 			// input boundary. Legacy metadata/instructions remain supported.
 			// 插件 sendPrompt 不消费：promptAttachment 是用户为下一条手动消息挂的，
 			// 被插件静默发送吃掉会既丢附件又让用户困惑（ADR-0060）。
-			const promptAttachment = options?.source === "plugin" ? null : pluginStore.get(promptAttachmentAtom);
+			const promptAttachment =
+				options?.source === "plugin" || continuing ? null : pluginStore.get(promptAttachmentAtom);
 			if (promptAttachment) {
 				if (promptAttachment.metadata) {
 					promptReq.metadata = { ...promptReq.metadata, ...promptAttachment.metadata };
@@ -587,10 +643,8 @@ export function useSessionMessageSender({ bumpSuggestionToken }: SessionMessageS
 				promptReq.metadata = { ...promptReq.metadata, pluginPromptContexts };
 			}
 			recordInputActionsUsed(usedInputActions);
-			// 恒置 followUp（ADR-0060）：streaming 中入 kernel 队列、立即收 queued 回执；
-			// 空闲时 kernel 忽略该字段直接开 turn。即便 isStreamingAtom 与主进程真实状态
-			// 失步，最坏结果也是入队而非 SESSION_BUSY 丢消息。
-			promptReq.streamingBehavior = options?.streamingBehavior ?? "followUp";
+			// 普通发送默认 followUp（ADR-0060）。继续只针对已确认的断点，若已开启新轮则拒绝入队。
+			if (!continuing) promptReq.streamingBehavior = options?.streamingBehavior ?? "followUp";
 			let sendResult: SendMessageResult | undefined;
 			try {
 				if (stagedInput) {

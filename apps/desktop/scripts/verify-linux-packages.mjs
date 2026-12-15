@@ -9,7 +9,13 @@ import { APPORT_POLICY_PATH, verifyLinuxCrashPolicy } from "./linux-crash-policy
 const execFileAsync = promisify(execFile);
 const packageDir = resolve(import.meta.dirname, "..");
 const defaultReleaseDir = join(packageDir, "release");
-const requiredPayloadPaths = ["/opt/567-agent/567-agent", "/opt/567-agent/resources/package-type", APPORT_POLICY_PATH];
+const requiredPayloadPaths = [
+	"/opt/567-agent/567-agent",
+	"/opt/567-agent/567-agent-gui",
+	"/opt/567-agent/resources/cli-app/bin/linux-x64/567-agent",
+	"/opt/567-agent/resources/package-type",
+	APPORT_POLICY_PATH,
+];
 
 function requireValue(value, label) {
 	if (typeof value !== "string" || value.trim().length === 0) {

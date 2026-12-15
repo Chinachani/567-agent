@@ -1,4 +1,7 @@
-export const REMOTION_DOCUMENT_MIME_TYPE = "application/vnd.vetta.remotion-project+json";
+export const REMOTION_DOCUMENT_MIME_TYPES: readonly string[] = [
+	"application/vnd.567agent.remotion-project+json",
+	"application/vnd.vetta.remotion-project+json",
+];
 
 export interface RemotionRenderDocument {
 	schemaVersion: 1;

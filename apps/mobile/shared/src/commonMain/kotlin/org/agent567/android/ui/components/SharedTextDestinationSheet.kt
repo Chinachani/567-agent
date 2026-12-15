@@ -22,6 +22,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import org.agent567.android.domain.device.SessionListItem
 import org.agent567.android.ui.i18n.Str
+import org.agent567.android.ui.sessions.listTitle
+import org.agent567.android.ui.sessions.matchesSearch
 
 /** Choosing a destination only fills a draft. Sending remains an explicit chat action. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -38,8 +40,9 @@ fun SharedTextDestinationSheet(
     onDismiss: () -> Unit,
 ) {
     var query by rememberSaveable { mutableStateOf("") }
+    val keyword = query.trim()
     val visible = sessions.distinctBy { it.id }
-        .filter { query.isBlank() || it.title.contains(query, ignoreCase = true) }
+        .filter { it.matchesSearch(keyword) }
         .sortedByDescending { it.id == currentSessionId }
     ModalBottomSheet(
         onDismissRequest = { if (!busy) onDismiss() },
@@ -68,9 +71,10 @@ fun SharedTextDestinationSheet(
                 if (visible.isEmpty()) item { Text(Str.noSessionsMatch, Modifier.padding(vertical = 16.dp)) }
                 items(visible, key = { it.id }) { session ->
                     ListRow(
-                        title = session.title,
+                        title = session.listTitle,
                         subtitle = listOfNotNull(
-                            session.sourceLabel,
+                            "草稿".takeIf { session.draftPreview != null },
+                            session.workspaceProjectName ?: session.sourceLabel,
                             Str.shareDestinationCurrent.takeIf { session.id == currentSessionId },
                         ).joinToString(" · "),
                         onClick = { if (!busy && hasContent) onChoose(session.id) },

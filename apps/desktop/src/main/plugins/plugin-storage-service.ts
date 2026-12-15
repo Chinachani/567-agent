@@ -1,9 +1,25 @@
 import { randomUUID } from "node:crypto";
 import type { Dirent } from "node:fs";
-import { access, copyFile, cp, mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import {
+	access,
+	copyFile,
+	cp,
+	lstat,
+	mkdir,
+	open,
+	readdir,
+	readFile,
+	rename,
+	rm,
+	stat,
+	writeFile,
+} from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { getAgent567HomePath } from "@567agent/action-rpc";
 import type { PluginPutBlobInput, PluginStoredBlob, PluginStoredBlobRef } from "@vetta-org/plugin-sdk";
+
+import { MEDIA_STREAM_URL } from "../../shared/resource-protocols.js";
+import { previousSystemPluginIds } from "./system-plugin-identity.js";
 
 export type PluginStorageEncoding = "utf8" | "base64";
 export interface PluginStorageWrite {
@@ -76,14 +92,61 @@ async function pathExists(path: string): Promise<boolean> {
 		throw error;
 	}
 }
+
+async function trustedPreviousId(pluginId: string): Promise<string | undefined> {
+	const previous = previousSystemPluginIds.get(pluginId);
+	if (!previous) return;
+	// Only a built-in may inherit its own files. A persisted user install with the
+	// same id is ambiguous, even if the current catalog hides it.
+	const registryPath = join(getAgent567HomePath(), "plugins-manifest.json");
+	if (await pathExists(registryPath)) {
+		const registry = JSON.parse(await readFile(registryPath, "utf8"));
+		if (Object.hasOwn(registry, previous) || Object.hasOwn(registry, pluginId)) return;
+	}
+	return previous;
+}
+
+async function migrateSystemStorage(previous: string, pluginId: string): Promise<void> {
+	const source = pluginRoot(previous);
+	const root = pluginRoot(pluginId);
+	if (!(await pathExists(source))) return;
+	if (!(await lstat(source)).isDirectory()) throw new Error("Invalid legacy plugin data directory");
+	if (!(await pathExists(root))) {
+		await rename(source, root);
+		return;
+	}
+	if (!(await lstat(root)).isDirectory()) throw new Error("Invalid plugin data directory");
+	// Engine caches can precede the first storage request. A new revision or
+	// loose user files take priority. Move HEAD last so interrupted moves resume.
+	const entries = await readdir(root, { withFileTypes: true });
+	const allowed = new Set(["blobs", "blob-metadata"]);
+	if (pluginId === "agent567-ui-design") {
+		allowed.add("design-engine");
+		allowed.add("history-runner");
+	}
+	if (entries.some((entry) => !entry.isDirectory() || !allowed.has(entry.name))) return;
+	if (!(await pathExists(storageHeadPath(previous)))) return;
+	const pending = [];
+	for (const name of ["blobs", "blob-metadata", ".storage"]) {
+		const from = join(source, name);
+		if (!(await pathExists(from))) continue;
+		if (!(await lstat(from)).isDirectory()) throw new Error("Invalid legacy plugin storage");
+		if (await pathExists(join(root, name))) return;
+		pending.push(name);
+	}
+	for (const name of pending) await rename(join(source, name), join(root, name));
+}
+
 async function ensurePluginStorage(pluginId: string): Promise<void> {
 	assertPluginId(pluginId);
 	const existing = storageMigrations.get(pluginId);
 	if (existing) return existing;
 	const migration = (async () => {
 		const root = pluginRoot(pluginId);
+		const previous = await trustedPreviousId(pluginId);
+		if (previous) await migrateSystemStorage(previous, pluginId);
 		if (!(await pathExists(root))) {
-			const legacyRoot = join(getAgent567HomePath(), "plugin-images", pluginId);
+			const legacyRoot = join(getAgent567HomePath(), "plugin-images", previous ?? pluginId);
 			if (await pathExists(legacyRoot)) {
 				await mkdir(dirname(root), { recursive: true });
 				await cp(legacyRoot, root, { recursive: true, errorOnExist: true, force: false });
@@ -141,7 +204,7 @@ function normalizeStoragePath(path: string): string {
 	return normalized;
 }
 function mediaUrl(path: string, mimeType: string): string {
-	return `vetta-media://local/stream?path=${encodeURIComponent(path)}&mime=${encodeURIComponent(mimeType)}`;
+	return `${MEDIA_STREAM_URL}?path=${encodeURIComponent(path)}&mime=${encodeURIComponent(mimeType)}`;
 }
 async function atomicWrite(path: string, data: string | Uint8Array): Promise<void> {
 	await mkdir(dirname(path), { recursive: true });

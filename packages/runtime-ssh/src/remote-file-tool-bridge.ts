@@ -55,7 +55,7 @@ function bridgeTool(template: RuntimeToolDefinition, options: RemoteFileToolBrid
 					? await resolveRemotePath(connection, remoteCwd, input.output)
 					: undefined;
 
-			const workDir = await mkdtemp(join(tmpdir(), "vetta-remote-tool-"));
+			const workDir = await mkdtemp(join(tmpdir(), "567-remote-tool-"));
 			try {
 				// 输入与产物分开放：产物目录里出现的每个文件都是要传回去的，不必猜哪个是新的。
 				const inputDir = join(workDir, "in");

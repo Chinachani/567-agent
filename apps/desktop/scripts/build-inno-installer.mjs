@@ -5,13 +5,13 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { buildStageDir } from "./desktop-packaging-layout.mjs";
 import { stringify } from "yaml";
 import { writeAppUpdateConfig } from "./desktop-after-pack.mjs";
 
 const require = createRequire(import.meta.url);
 const { appBuilderPath } = require("app-builder-bin");
 const projectRoot = join(import.meta.dirname, "..");
-const buildStageDir = join(tmpdir(), "vetta-desktop-build");
 const releaseDir = join(projectRoot, "release");
 const installerScript = join(projectRoot, "build", "installer.iss");
 

@@ -51,7 +51,7 @@ export const SessionDropZoneView = forwardRef<HTMLDivElement, SessionDropZoneVie
 	return (
 		<div
 			ref={forwardedRef}
-			data-vetta-drop-scope="input"
+			data-agent567-drop-scope="input"
 			className={className}
 			style={style}
 			onDragEnter={onDragEnter}

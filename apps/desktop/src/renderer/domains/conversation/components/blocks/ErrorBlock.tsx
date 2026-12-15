@@ -14,7 +14,9 @@ const ICON_BY_KIND: Record<PresentedErrorKind, string> = {
 	server: "icon-[mdi--server-network-off]",
 	unknown: "icon-[mdi--alert-circle-outline]",
 	run_limit: "icon-[mdi--timer-sand]",
+	tool_round_limit: "icon-[solar--pause-circle-linear]",
 	persistence: "icon-[mdi--alert-circle-outline]",
+	non_stream_response: "icon-[solar--danger-circle-linear]",
 	empty_response: "icon-[solar--danger-circle-linear]",
 };
 

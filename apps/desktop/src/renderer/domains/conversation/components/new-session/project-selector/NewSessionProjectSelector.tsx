@@ -1,6 +1,7 @@
 import { useProjectActions } from "@domains/project/hooks/useProjects";
 import { NewProjectDialog } from "@shared/components/NewProjectDialog";
 import { isDuplicateProjectName } from "@shared/lib/project-name";
+import { cn } from "@shared/lib/utils";
 import { ProjectSelectorView } from "@vetta-org/theme-ui/chat";
 import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -80,7 +81,7 @@ export function NewSessionProjectSelector({
 	return (
 		<>
 			<ProjectSelectorView
-				className={className}
+				className={cn("new-session-project-selector", className)}
 				open={open}
 				options={visibleOptions.map((option) => ({
 					cwd: option.cwd,

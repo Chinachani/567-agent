@@ -344,7 +344,7 @@ export const MarkdownContent = memo(function MarkdownContent({
 				);
 			},
 			strong: ({ children }) => <strong className="font-semibold text-foreground">{children}</strong>,
-			"vetta-svg": ({ node }: { node?: HastElement }) => {
+			"agent567-svg": ({ node }: { node?: HastElement }) => {
 				const source = node?.properties?.source;
 				const rich = labelsRef.current.rich ?? defaultRichContentLabels;
 				return typeof source === "string" ? (

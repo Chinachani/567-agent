@@ -11,7 +11,7 @@
 工作台内置 `@vetta-org/plugin-cli` 的单文件产物，由它解析手册位置：
 
 ```bash
-node <workbenchRoot>/agent/cli/vetta-plugin-cli.js docs --json
+node <workbenchRoot>/agent/cli/567-agent-plugin-cli.js docs --json
 ```
 
 - **构建期自动内置**：`scripts/bundle-cli.mjs`（`prebuild` 钩子；`apps/desktop` 的 `build:presets`

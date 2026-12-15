@@ -1,8 +1,8 @@
-import { existsSync, readdirSync, statSync } from "node:fs";
-import { readFile, stat } from "node:fs/promises";
+import { lstat, open, readdir, stat } from "node:fs/promises";
 import { basename, join } from "node:path";
 import AdmZip from "adm-zip";
 import { app } from "electron";
+import type { DiagnosticsExportResult, DiagnosticsLogSummary } from "../preload/api-types/diagnostics.js";
 import { type ReadRemoteHealth, readHealthReport } from "./diagnostics/health-report.js";
 import { redactDiagnosticLog, redactDiagnosticValue } from "./diagnostics/redact-report.js";
 import { logRingBuffer } from "./logger/log-ring-buffer.js";
@@ -13,8 +13,7 @@ const MAX_LOG_BYTES = 20 * 1024 * 1024;
 // 每个 type 目录最多纳入的文件数（按 mtime 取最新）。
 const MAX_FILES_PER_TYPE = 6;
 
-export interface DiagnosticsBundleResult {
-	zipPath: string;
+export interface DiagnosticsBundleResult extends DiagnosticsExportResult {
 	sizeBytes: number;
 }
 
@@ -25,56 +24,98 @@ export async function buildDiagnosticsBundle(
 	options: { includeLogs?: boolean; readRemoteHealth?: ReadRemoteHealth } = {},
 ): Promise<DiagnosticsBundleResult> {
 	const zip = new AdmZip();
-	if (options.includeLogs === true) {
-		await addRecentLogs(zip);
-		addRingBuffer(zip);
-	}
+	const logs = options.includeLogs === true ? await addLogs(zip) : undefined;
 	zip.addFile("health-report.json", Buffer.from((await readHealthReport(options.readRemoteHealth)).text, "utf8"));
 	addSystemInfo(zip);
 
 	const zipPath = join(app.getPath("temp"), `567-agent-diagnostics-${nowStamp()}.zip`);
 	await zip.writeZipPromise(zipPath);
-	return { zipPath, sizeBytes: (await stat(zipPath)).size };
+	return { zipPath, logs, sizeBytes: (await stat(zipPath)).size };
 }
 
-async function addRecentLogs(zip: AdmZip): Promise<void> {
-	const baseDir = getAppLogBaseDir();
+async function addLogs(zip: AdmZip): Promise<DiagnosticsLogSummary> {
+	const summary = { files: 0, entries: 0, unavailable: 0 };
+	const sources = await Promise.all(
+		APP_LOG_TYPE_LIST.map(async (type) => ({
+			type,
+			files: await recentFiles(join(getAppLogBaseDir(), type), summary),
+		})),
+	);
+	// Give each source a chance to contribute its newest file before older rotations use the budget.
 	let budget = MAX_LOG_BYTES;
-	for (const type of APP_LOG_TYPE_LIST) {
-		const dir = join(baseDir, type);
-		if (!existsSync(dir)) continue;
-		const files = recentFiles(dir, MAX_FILES_PER_TYPE);
-		for (const file of files) {
-			// 单个超额文件只跳过自己，继续尝试该 type 下更小/更老的文件，而非整组放弃。
-			if (budget - file.size < 0) continue;
-			budget -= file.size;
-			const text = await readFile(file.path, "utf8").catch(() => "");
-			zip.addFile(`logs/${type}/${basename(file.path)}`, Buffer.from(redactDiagnosticLog(text), "utf8"));
+	for (let index = 0; index < MAX_FILES_PER_TYPE && budget > 0; index++) {
+		for (const { type, files } of sources) {
+			const file = files[index];
+			if (!file || !budget) continue;
+			try {
+				const text = await readLogTail(file.path, budget);
+				if (!text) continue;
+				const data = Buffer.from(redactDiagnosticLog(text), "utf8");
+				if (!data.length || data.length > budget) {
+					summary.unavailable++;
+					continue;
+				}
+				zip.addFile(`logs/${type}/${basename(file.path)}`, data);
+				budget -= data.length;
+				summary.files++;
+			} catch {
+				// Windows can temporarily lock individual files during rotation.
+				summary.unavailable++;
+			}
 		}
 	}
-}
-
-function recentFiles(dir: string, limit: number): Array<{ path: string; size: number }> {
-	const entries: Array<{ path: string; size: number; mtimeMs: number }> = [];
-	for (const filename of readdirSync(dir)) {
-		if (!filename.endsWith(".log")) continue;
-		const path = join(dir, filename);
+	const lines: string[] = [];
+	for (const entry of logRingBuffer.snapshot()) {
 		try {
-			const stat = statSync(path);
-			entries.push({ path, size: stat.size, mtimeMs: stat.mtimeMs });
+			lines.push(redactDiagnosticLog(JSON.stringify(redactDiagnosticValue(entry))));
 		} catch {
-			// File vanished; skip.
+			summary.unavailable++;
 		}
 	}
-	return entries.sort((left, right) => right.mtimeMs - left.mtimeMs).slice(0, limit);
+	summary.entries = lines.length;
+	if (lines.length) zip.addFile("ring-buffer.ndjson", Buffer.from(lines.join("\n"), "utf8"));
+	return summary;
 }
 
-function addRingBuffer(zip: AdmZip): void {
-	const lines = logRingBuffer
-		.snapshot()
-		.map((entry) => JSON.stringify(redactDiagnosticValue(entry)))
-		.join("\n");
-	zip.addFile("ring-buffer.ndjson", Buffer.from(redactDiagnosticLog(lines), "utf-8"));
+async function recentFiles(dir: string, summary: DiagnosticsLogSummary) {
+	const entries: Array<{ path: string; mtimeMs: number }> = [];
+	try {
+		for (const entry of await readdir(dir, { withFileTypes: true })) {
+			if (!entry.isFile() || !entry.name.endsWith(".log")) continue;
+			const path = join(dir, entry.name);
+			try {
+				const info = await lstat(path);
+				if (info.isFile() && info.size) entries.push({ path, mtimeMs: info.mtimeMs });
+			} catch {
+				summary.unavailable++;
+			}
+		}
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") summary.unavailable++;
+	}
+	return entries.sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, MAX_FILES_PER_TYPE);
+}
+
+async function readLogTail(path: string, budget: number): Promise<string> {
+	const file = await open(path, "r");
+	try {
+		const { size } = await file.stat();
+		const offset = Math.max(0, size - budget);
+		const buffer = Buffer.alloc(size - offset);
+		let total = 0;
+		while (total < buffer.length) {
+			const { bytesRead } = await file.read(buffer, total, buffer.length - total, offset + total);
+			if (!bytesRead) break;
+			total += bytesRead;
+		}
+		const text = buffer.toString("utf8", 0, total);
+		// A truncated first line may have lost the name of a secret field.
+		if (!offset) return text;
+		const newline = text.indexOf("\n");
+		return newline < 0 ? "" : text.slice(newline + 1);
+	} finally {
+		await file.close();
+	}
 }
 
 function addSystemInfo(zip: AdmZip): void {

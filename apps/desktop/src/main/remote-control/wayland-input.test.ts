@@ -183,6 +183,31 @@ it("broadcasts input loss on overflow, discards queued events, and can request p
 	expect(f.tokens.clear).not.toHaveBeenCalled();
 });
 
+it("types confirmed letters and English words in order without touching the clipboard", async () => {
+	const { adapter, portal, writeText } = fixture();
+	await adapter.setEnabled(true);
+	adapter.apply({ type: "text", sequence: 1, text: "a" });
+	adapter.apply({ type: "text", sequence: 2, text: "Hi 0" });
+	await vi.waitFor(() => expect(portal.NotifyKeyboardKeycode).toHaveBeenCalledTimes(12));
+	expect(portal.NotifyKeyboardKeycode.mock.calls.map((call) => call.slice(2))).toEqual([
+		[30, 1],
+		[30, 0],
+		[42, 1],
+		[35, 1],
+		[35, 0],
+		[42, 0],
+		[23, 1],
+		[23, 0],
+		[57, 1],
+		[57, 0],
+		[11, 1],
+		[11, 0],
+	]);
+	expect(writeText).not.toHaveBeenCalled();
+	adapter.apply({ type: "text", sequence: 3, text: "hello\n" });
+	await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith("hello\n"));
+});
+
 it("delivers physical shortcuts and Unicode paste and completes a scroll series", async () => {
 	const { adapter, portal, writeText } = fixture();
 	await adapter.setEnabled(true);
@@ -250,6 +275,26 @@ it("keeps tablet coordinates when the Wayland portal reports physical pixels for
 	f.adapter.apply({ type: "pointer.move", sequence: 1, x: 0.25, y: 0.5 });
 	await vi.waitFor(() => expect(f.portal.NotifyPointerMotionAbsolute).toHaveBeenCalledOnce());
 	expect(f.portal.NotifyPointerMotionAbsolute).toHaveBeenCalledWith(expect.any(String), {}, 77, 959.75, 1079.5);
+});
+it("accepts size-only metadata after a monitor-only request on a single-display desktop", async () => {
+	const f = fixture(false, [[42, { size: new Variant("(ii)", [2560, 1440]) }]]);
+	f.adapter.setCaptureTarget?.({ x: 0, y: 0, width: 1920, height: 1080, soleMonitor: true });
+	await f.adapter.setEnabled(true);
+	expect(f.adapter.pointerMode).toBe("absolute");
+	f.adapter.apply({ type: "pointer.button", sequence: 1, x: 1, y: 1, button: "left", action: "down" });
+	await vi.waitFor(() => expect(f.portal.NotifyPointerButton).toHaveBeenCalledOnce());
+	expect(f.portal.NotifyPointerMotionAbsolute).toHaveBeenCalledWith(expect.any(String), {}, 42, 2559, 1439);
+});
+it.each([
+	{ source_type: new Variant("u", 2) },
+	{ position: new Variant("(ii)", [100, 0]) },
+	{ position: null },
+	{ size: new Variant("(ii)", [0, 1080]) },
+])("rejects conflicting stream metadata even with only one display: %o", async (fields) => {
+	const f = fixture(false, [[42, { size: new Variant("(ii)", [1920, 1080]), ...fields }]]);
+	f.adapter.setCaptureTarget?.({ x: 0, y: 0, width: 1920, height: 1080, soleMonitor: true });
+	await f.adapter.setEnabled(true);
+	expect(f.adapter.pointerMode).toBe("relative");
 });
 it.each([
 	{ streams: [monitor(1280)] },

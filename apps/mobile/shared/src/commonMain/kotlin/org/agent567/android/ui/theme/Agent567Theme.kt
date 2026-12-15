@@ -19,23 +19,27 @@ import org.agent567.android.app.ThemeMode
 
 /** Neutral workspace surfaces shared by every mobile screen. */
 object Agent567Palette {
-    val Black = Color(0xFF141518)
-    val Gray666 = Color(0xFF5F636B)
-    val GrayE5 = Color(0xFFD9DBD6)
+    val Black = Color(0xFF121316)
+    val Gray666 = Color(0xFF606166)
+    val GrayE5 = Color(0xFFD9DADE)
     val White = Color(0xFFFFFFFF)
-    val PageBg = Color(0xFFF7F7F5)
-    val CardBorder = Color(0xFFE4E4DF)
+    val PageBg = Color(0xFFF4F5F7)
+    val CardBorder = Color(0xFFE3E4E7)
     val Success = Color(0xFF1A7F37)
     val Danger = Color(0xFFCF222E)
-    val ChipBg = Color(0xFFEEEEEC)
-    val DarkPageBg = Color(0xFF0E0F12)
-    val DarkSurface = Color(0xFF16171C)
-    val DarkElevated = Color(0xFF20222A)
-    val DarkBorder = Color(0xFF2E3139)
-    val AmberLight = Color(0xFF965506)
-    val AmberContainerLight = Color(0xFFFAF0DC)
-    val AmberDark = Color(0xFFE5BC71)
-    val AmberContainerDark = Color(0xFF2C2415)
+    val ChipBg = Color(0xFFEEEFF1)
+    val DarkPageBg = Color(0xFF101114)
+    val DarkSurface = Color(0xFF1A1B1F)
+    val DarkElevated = Color(0xFF242529)
+    val DarkBorder = Color(0xFF343539)
+    val AccentLight = Black
+    val AccentContainerLight = Color(0xFFE5E6E9)
+    val AccentDark = White
+    val AccentContainerDark = Color(0xFF303136)
+    val AmberLight = Color(0xFF915207)
+    val AmberContainerLight = Color(0xFFFBF1DD)
+    val AmberDark = Color(0xFFF2BD66)
+    val AmberContainerDark = Color(0xFF342819)
 }
 
 @Immutable
@@ -49,26 +53,20 @@ data class Agent567ExtraColors(
     val imageAccent: Color = Color(0xFF7142B5),
     val amberAccent: Color = Agent567Palette.AmberLight,
     val amberContainer: Color = Agent567Palette.AmberContainerLight,
+    val surfaceSecondary: Color = Agent567Palette.ChipBg,
+    val surfaceTertiary: Color = Agent567Palette.AccentContainerLight,
     val isDark: Boolean = false,
 )
 
-val LocalAgent567Extra =
-    staticCompositionLocalOf {
-        Agent567ExtraColors(
-            pageBackground = Agent567Palette.PageBg,
-            secondaryText = Agent567Palette.Gray666,
-            border = Agent567Palette.CardBorder,
-            chipBackground = Agent567Palette.ChipBg,
-            success = Agent567Palette.Success,
-        )
-    }
+val LocalAgent567Extra = staticCompositionLocalOf { mobileExtraColors(dark = false) }
 
 internal val LightScheme =
     lightColorScheme(
-        primary = Agent567Palette.Black,
+        primary = Agent567Palette.AccentLight,
         onPrimary = Agent567Palette.White,
-        primaryContainer = Agent567Palette.GrayE5,
-        onPrimaryContainer = Agent567Palette.Black,
+        primaryContainer = Agent567Palette.AccentContainerLight,
+        onPrimaryContainer = Agent567Palette.AccentLight,
+        inversePrimary = Agent567Palette.AccentDark,
         secondary = Agent567Palette.Gray666,
         onSecondary = Agent567Palette.White,
         secondaryContainer = Agent567Palette.ChipBg,
@@ -79,10 +77,10 @@ internal val LightScheme =
         surfaceTint = Color.Transparent,
         surfaceContainerLowest = Agent567Palette.White,
         surfaceContainerLow = Agent567Palette.White,
-        surfaceContainer = Color(0xFFF2F2EF),
+        surfaceContainer = Color(0xFFF1F2F4),
         surfaceContainerHigh = Agent567Palette.ChipBg,
-        surfaceContainerHighest = Color(0xFFE6E6E2),
-        surfaceDim = Color(0xFFDCDCD6),
+        surfaceContainerHighest = Agent567Palette.AccentContainerLight,
+        surfaceDim = Color(0xFFDCDDE0),
         surfaceBright = Agent567Palette.White,
         inverseSurface = Agent567Palette.DarkSurface,
         inverseOnSurface = Agent567Palette.White,
@@ -94,7 +92,7 @@ internal val LightScheme =
         tertiary = Agent567Palette.AmberLight,
         onTertiary = Agent567Palette.White,
         tertiaryContainer = Agent567Palette.AmberContainerLight,
-        onTertiaryContainer = Agent567Palette.Black,
+        onTertiaryContainer = Agent567Palette.AmberLight,
         errorContainer = Color(0xFFFFE9E9),
         onErrorContainer = Color(0xFF8E1722),
         error = Agent567Palette.Danger,
@@ -103,11 +101,12 @@ internal val LightScheme =
 
 internal val DarkScheme =
     darkColorScheme(
-        primary = Color(0xFFECEEF2),
+        primary = Agent567Palette.AccentDark,
         onPrimary = Agent567Palette.Black,
-        primaryContainer = Color(0xFF2B2D35),
+        primaryContainer = Agent567Palette.AccentContainerDark,
         onPrimaryContainer = Agent567Palette.White,
-        secondary = Color(0xFFADB3BE),
+        inversePrimary = Agent567Palette.AccentLight,
+        secondary = Color(0xFFB5B6BC),
         secondaryContainer = Agent567Palette.DarkElevated,
         onSecondaryContainer = Agent567Palette.White,
         tertiary = Agent567Palette.AmberDark,
@@ -123,15 +122,15 @@ internal val DarkScheme =
         surfaceContainerLow = Agent567Palette.DarkSurface,
         surfaceContainer = Agent567Palette.DarkSurface,
         surfaceContainerHigh = Agent567Palette.DarkElevated,
-        surfaceContainerHighest = Color(0xFF2E3036),
-        surfaceDim = Color(0xFF0C0D0F),
-        surfaceBright = Color(0xFF32343B),
+        surfaceContainerHighest = Agent567Palette.AccentContainerDark,
+        surfaceDim = Agent567Palette.DarkPageBg,
+        surfaceBright = Color(0xFF35363B),
         inverseSurface = Agent567Palette.ChipBg,
         inverseOnSurface = Agent567Palette.Black,
         onSurface = Agent567Palette.White,
         surfaceVariant = Agent567Palette.DarkElevated,
-        onSurfaceVariant = Color(0xFFADB3BE),
-        outline = Color(0xFF484C55),
+        onSurfaceVariant = Color(0xFFB5B6BC),
+        outline = Color(0xFF494A50),
         outlineVariant = Agent567Palette.DarkBorder,
         errorContainer = Color(0xFF402326),
         onErrorContainer = Color(0xFFFFC6CB),
@@ -142,12 +141,12 @@ internal val DarkScheme =
 /** Compact native hierarchy: page 22, toolbar 18, body 14–15, metadata 12. */
 private val Agent567Typography =
     Typography(
-        headlineLarge = TextStyle(fontWeight = FontWeight.SemiBold, fontSize = 28.sp, lineHeight = 36.sp),
-        headlineMedium = TextStyle(fontWeight = FontWeight.SemiBold, fontSize = 24.sp, lineHeight = 32.sp),
+        headlineLarge = TextStyle(fontWeight = FontWeight.SemiBold, fontSize = 30.sp, lineHeight = 38.sp),
+        headlineMedium = TextStyle(fontWeight = FontWeight.SemiBold, fontSize = 25.sp, lineHeight = 32.sp),
         headlineSmall =
             TextStyle(
                 fontWeight = FontWeight.SemiBold,
-                fontSize = 22.sp,
+                fontSize = 23.sp,
                 lineHeight = 30.sp,
             ),
         titleLarge =
@@ -171,8 +170,8 @@ private val Agent567Typography =
         bodyLarge =
             TextStyle(
                 fontWeight = FontWeight.Normal,
-                fontSize = 15.sp,
-                lineHeight = 24.sp,
+                fontSize = 16.sp,
+                lineHeight = 25.sp,
             ),
         bodyMedium =
             TextStyle(
@@ -208,11 +207,11 @@ private val Agent567Typography =
 
 private val Agent567Shapes =
     Shapes(
-        extraSmall = RoundedCornerShape(8.dp),
-        small = RoundedCornerShape(10.dp),
-        medium = RoundedCornerShape(14.dp),
-        large = RoundedCornerShape(16.dp),
-        extraLarge = RoundedCornerShape(20.dp),
+        extraSmall = RoundedCornerShape(10.dp),
+        small = RoundedCornerShape(14.dp),
+        medium = RoundedCornerShape(18.dp),
+        large = RoundedCornerShape(22.dp),
+        extraLarge = RoundedCornerShape(28.dp),
     )
 
 @Composable
@@ -238,33 +237,23 @@ fun Agent567Theme(
     }
 }
 
-internal fun mobileExtraColors(dark: Boolean): Agent567ExtraColors =
-        if (dark) {
-            Agent567ExtraColors(
-                pageBackground = Agent567Palette.DarkPageBg,
-                secondaryText = Color(0xFFADB3BE),
-                border = Agent567Palette.DarkBorder,
-                chipBackground = Agent567Palette.DarkElevated,
-                success = Color(0xFF7DD8A4),
-                chatAccent = Agent567Palette.AmberDark,
-                imageAccent = Color(0xFFC5A2F5),
-                amberAccent = Agent567Palette.AmberDark,
-                amberContainer = Agent567Palette.AmberContainerDark,
-                isDark = true,
-            )
-        } else {
-            Agent567ExtraColors(
-                pageBackground = Agent567Palette.PageBg,
-                secondaryText = Agent567Palette.Gray666,
-                border = Agent567Palette.CardBorder,
-                chipBackground = Agent567Palette.ChipBg,
-                success = Agent567Palette.Success,
-                chatAccent = Agent567Palette.AmberLight,
-                amberAccent = Agent567Palette.AmberLight,
-                amberContainer = Agent567Palette.AmberContainerLight,
-                isDark = false,
-            )
-        }
+internal fun mobileExtraColors(dark: Boolean): Agent567ExtraColors {
+    val scheme = if (dark) DarkScheme else LightScheme
+    return Agent567ExtraColors(
+        pageBackground = scheme.background,
+        secondaryText = scheme.onSurfaceVariant,
+        border = scheme.outlineVariant,
+        chipBackground = scheme.surfaceVariant,
+        success = if (dark) Color(0xFF7DD8A4) else Agent567Palette.Success,
+        chatAccent = scheme.tertiary,
+        imageAccent = if (dark) Color(0xFFC5A2F5) else Color(0xFF7142B5),
+        amberAccent = scheme.tertiary,
+        amberContainer = scheme.tertiaryContainer,
+        surfaceSecondary = scheme.surfaceContainerHigh,
+        surfaceTertiary = scheme.surfaceContainerHighest,
+        isDark = dark,
+    )
+}
 
 val MaterialTheme.agent567Extra: Agent567ExtraColors
     @Composable

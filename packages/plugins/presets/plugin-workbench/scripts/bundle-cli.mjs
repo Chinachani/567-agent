@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 
 const pluginRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const destDir = join(pluginRoot, "agent", "cli");
-const destFile = join(destDir, "vetta-plugin-cli.js");
+const destFile = join(destDir, "567-agent-plugin-cli.js");
 const sourceFile = process.env.AGENT567_PLUGIN_CLI_DIST
 	? resolve(process.env.AGENT567_PLUGIN_CLI_DIST)
 	: resolve(pluginRoot, "../../plugin-cli/dist/cli.js");

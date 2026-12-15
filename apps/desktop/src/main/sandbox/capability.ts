@@ -38,7 +38,7 @@ export interface LinuxSandboxCapability extends SandboxCapability {
 }
 
 const STANDARD_READ_ONLY_ROOTS = ["/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc"] as const;
-const PROBE_HOME = "/tmp/vetta-probe-home";
+const PROBE_HOME = "/tmp/567-agent-probe-home";
 const WINDOWS_PROBE_TIMEOUT_MS = 10000;
 
 interface WindowsHostCapabilitiesJson {
@@ -361,7 +361,7 @@ async function probeWindowsSandbox(): Promise<SandboxCapability> {
 		};
 	}
 
-	const probeRoot = mkdtempSync(join(tmpdir(), "vetta-windows-sandbox-probe-"));
+	const probeRoot = mkdtempSync(join(tmpdir(), "567-agent-windows-sandbox-probe-"));
 	const outsideRoot = mkdtempSync(join(homedir(), ".567agent-windows-sandbox-outside-"));
 	try {
 		const workspaceRoot = join(probeRoot, "workspace");

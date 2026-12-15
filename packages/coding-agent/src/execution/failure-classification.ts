@@ -1,7 +1,15 @@
+import { isAIError } from "@567agent/ai/protocol";
+
 export type RuntimeFailureKind = "aborted" | "input-too-large" | "transient" | "permanent";
 
 export function classifyRuntimeFailure(error: unknown, signal?: AbortSignal): RuntimeFailureKind {
 	if (signal?.aborted) return "aborted";
+	// Keep local adapter and credential decisions even if a wrapper mentions a gateway error.
+	const seen = new Set<Error>();
+	for (let cause = error; cause instanceof Error && !seen.has(cause); cause = cause.cause) {
+		seen.add(cause);
+		if (isAIError(cause) && cause.phase === "resolve" && !cause.retryable) return "permanent";
+	}
 	const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
 	if (/AbortError|\baborted\b|\bcancelled\b/i.test(message)) return "aborted";
 	if (
@@ -15,6 +23,13 @@ export function classifyRuntimeFailure(error: unknown, signal?: AbortSignal): Ru
 }
 
 export function isRetryableRuntimeError(message: string): boolean {
+	// Older turns persisted only the message, including the user-chosen provider name.
+	if (
+		/^(?:Error: )?No (?:API provider registered for api:|adapter registered for api:|credentials configured for provider:|API key for )/i.test(
+			message,
+		)
+	)
+		return false;
 	if (
 		/额度已用尽|额度不足|窗口额度|余额不足|Token Plan|insufficient.?quota|insufficient.?balance|quota.?exhausted|quota.?exceeded|out of quota|exceeded your current quota/i.test(
 			message,

@@ -53,16 +53,18 @@ export const CommandMenuRow = memo(function CommandMenuRow({
 	registerRef,
 }: CommandMenuRowProps): JSX.Element {
 	const disabled = Boolean(item.disabled);
+	const tooltip = onMore && item.subtitle ? `${item.title} · ${item.subtitle}` : item.title;
 	return (
 		<div className="group relative flex w-full items-center rounded-lg" role="presentation">
 			<button
 				type="button"
 				ref={(element) => registerRef(item.id, element)}
 				role="option"
+				tabIndex={onMore ? -1 : undefined}
 				id={`command-menu-item-${item.id}`}
 				aria-selected={active}
 				aria-disabled={disabled || undefined}
-				title={disabled ? item.disabledReason : undefined}
+				title={disabled ? item.disabledReason : tooltip}
 				disabled={disabled}
 				onMouseMove={() => {
 					if (!disabled) onHover(item.id);
@@ -72,6 +74,8 @@ export const CommandMenuRow = memo(function CommandMenuRow({
 				}}
 				className={cn(
 					"relative flex h-9 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 text-left outline-none transition-colors",
+					onMore && "h-[44px]",
+					item.subtitle && "@max-[30rem]/command-list:h-12",
 					disabled ? "cursor-not-allowed opacity-45" : "cursor-pointer",
 				)}
 				style={{
@@ -98,16 +102,28 @@ export const CommandMenuRow = memo(function CommandMenuRow({
 						className={cn(item.icon, "size-4 shrink-0", active ? "text-foreground" : "text-muted-foreground")}
 					/>
 				)}
-				<span className="flex min-w-0 flex-1 items-baseline gap-2">
+				<span className="flex min-w-0 flex-1 items-baseline gap-2 @max-[30rem]/command-list:flex-col @max-[30rem]/command-list:items-stretch @max-[30rem]/command-list:gap-0">
 					{/*
 					 * 标题不参与收缩（shrink-0），只受 max-w 约束：标题和副标题都可收缩时，
 					 * flex 会按内容等比压缩，一条长描述能把名字挤成两三个字。让副标题先让位。
 					 */}
-					<span className="max-w-[60%] shrink-0 truncate text-[13px] text-foreground">
+					<span
+						className={cn(
+							"shrink-0 truncate text-[13px] text-foreground",
+							item.subtitle ? "max-w-[60%] @max-[30rem]/command-list:max-w-full" : "max-w-full",
+							onMore &&
+								"min-w-0 max-w-full shrink @max-[25rem]/manage-list:line-clamp-2 @max-[25rem]/manage-list:whitespace-normal @max-[25rem]/manage-list:text-balance @max-[25rem]/manage-list:wrap-anywhere @max-[25rem]/manage-list:leading-4",
+						)}
+					>
 						<Highlighted text={item.title} ranges={item.titleHighlights} />
 					</span>
 					{item.subtitle && (
-						<span className="min-w-0 flex-1 truncate text-[11px] text-muted-foreground">
+						<span
+							className={cn(
+								"min-w-0 flex-1 truncate text-[11px] text-muted-foreground @max-[30rem]/command-list:flex-none",
+								onMore && "ml-auto flex-none @max-[25rem]/manage-list:hidden",
+							)}
+						>
 							<Highlighted text={item.subtitle} ranges={item.subtitleHighlights ?? []} />
 						</span>
 					)}
@@ -122,7 +138,11 @@ export const CommandMenuRow = memo(function CommandMenuRow({
 				<Button
 					variant="ghost"
 					size="icon-xs"
-					className="mr-1 shrink-0 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
+					tabIndex={active ? 0 : -1}
+					className={cn(
+						"mr-1 shrink-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100",
+						!active && "opacity-0",
+					)}
 					aria-label={`${moreLabel}: ${item.title}`}
 					title={moreLabel}
 					onClick={() => onMore(item.id)}

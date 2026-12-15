@@ -1,6 +1,8 @@
 import type { ModelsConfigData } from "@preload/api";
+import { isDrawingProvider } from "@shared/lib/chat-model";
 import { localModelsConfigAtom, remoteProvidersAtom } from "@shared/store/atoms";
 import { modelCatalog } from "@shared/store/model-catalog";
+import { selectableDefaultModelAtom } from "@shared/store/model-catalog-atoms";
 import { useAtomValue } from "jotai";
 import { useCallback, useEffect, useMemo } from "react";
 import { modelOutputKind } from "../../../../shared/model-output-kind";
@@ -42,6 +44,7 @@ function flattenModels(config: ModelsConfigData, remote?: boolean): ModelOption[
 	for (const [provider, providerConfig] of Object.entries(config.providers)) {
 		// 用户停用的服务商：保留配置与密钥，但不再出现在任何模型选择里。
 		if (providerConfig.disabled) continue;
+		const drawingGroup = isDrawingProvider(provider, providerConfig);
 		for (const model of providerConfig.models ?? []) {
 			const raw = model as Record<string, unknown>;
 			const tags = Array.isArray(raw.tags) ? (raw.tags as string[]) : undefined;
@@ -54,7 +57,7 @@ function flattenModels(config: ModelsConfigData, remote?: boolean): ModelOption[
 				remote,
 				tags,
 				output: model.output,
-				imageOnly: modelOutputKind(model.modelId ?? model.id, { output: model.output, tags }) === "image-only",
+				imageOnly: drawingGroup || modelOutputKind(model.id, model) === "image-only",
 				supportsImage: model.input?.includes("image") ?? false,
 				inputModalities: model.input?.length ? [...model.input] : undefined,
 				contextWindow: model.contextWindow,
@@ -148,21 +151,16 @@ export function useModelOptions(): UseModelOptionsResult {
 		(provider: string): string => {
 			const local = config?.providers[provider] as { displayName?: string } | undefined;
 			const remote = (remoteProviders as Record<string, { displayName?: string }>)[provider];
-			if (local?.displayName) return local.displayName;
-			if (remote?.displayName) return remote.displayName;
-			if (provider === "vetta-go") return "Vetta Go";
-			return provider;
+			const label = local?.displayName || remote?.displayName;
+			if (provider === "agent567-go" || provider === "vetta-go") {
+				if (!label || /^vetta[ -]go$/i.test(label.trim())) return "567 Agent Go";
+			}
+			return label || provider;
 		},
 		[config, remoteProviders],
 	);
 
-	// 默认模型属于被停用的服务商时视为没有默认，否则选择器会自动选中一个已不可用的模型。
-	const defaultModel = config?.defaultModel;
-	const defaultKey =
-		defaultModel &&
-		(imageOnlyKeys.has(defaultModel) || config?.providers[defaultModel.split("/", 1)[0] ?? ""]?.disabled)
-			? undefined
-			: defaultModel;
+	const defaultKey = useAtomValue(selectableDefaultModelAtom) ?? undefined;
 
 	return { config, options, imageOnlyKeys, grouped, defaultKey, iconFor, labelFor };
 }

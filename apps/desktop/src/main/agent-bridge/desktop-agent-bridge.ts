@@ -101,6 +101,15 @@ interface CatalogCursor {
 		| { readonly files: readonly FileCatalogSession[]; readonly offset: number };
 }
 
+function selectionTargetId(scopeKey: string, selection: Selection): string {
+	const source = selection.databaseSession?.source;
+	return hash(
+		source
+			? [scopeKey, selection.session.externalSessionId, source]
+			: [scopeKey, selection.session.externalSessionId],
+	);
+}
+
 const SELECTION_TTL = 2 * 60 * 60 * 1000;
 const PAGE_SIZE = 50;
 const MAX_ACTIVE = 3;
@@ -489,7 +498,7 @@ export class DesktopAgentBridge {
 
 	private select(selection: Selection) {
 		const { externalSessionId, title, updatedAt, section, model, modelProvider } = selection.session;
-		const targetId = hash([selection.scopeKey, externalSessionId]);
+		const targetId = selectionTargetId(selection.scopeKey, selection);
 		const stateFreshness: AgentStateFreshness = selection.historyOnly
 			? "deactivated_readonly"
 			: selection.databaseSession
@@ -504,6 +513,7 @@ export class DesktopAgentBridge {
 			section,
 			model,
 			modelProvider,
+			sendable: !selection.historyOnly && !selection.databaseSession?.readOnly,
 			readOnly: selection.historyOnly || selection.databaseSession?.readOnly || undefined,
 			historyOnly: selection.historyOnly || undefined,
 			stateFreshness,
@@ -564,8 +574,16 @@ export class DesktopAgentBridge {
 		const selection = this.sessions.get(id);
 		if (!selection) throw new Error(mainT("agentBridge.selectionExpired"));
 		if (selection.registration !== registration) throw new Error(mainT("agentBridge.sessionScopeMismatch"));
-		const targetId = hash([selection.scopeKey, selection.session.externalSessionId]);
+		const targetId = selectionTargetId(selection.scopeKey, selection);
 		return { selection, targetId, store: new AgentTaskStore(join(this.dependencies.root, registration, targetId)) };
+	}
+
+	async assertSendReady(scope: DesktopAgentScope, selectionId: string): Promise<void> {
+		const { registration } = await this.registration(scope);
+		const { selection } = this.getSelection(selectionId, registration);
+		if (selection.historyOnly) throw new Error(mainT("agentBridge.archiveReadOnly"));
+		if (selection.databaseSession?.readOnly) throw new Error(mainT("agentBridge.desktopSessionReadOnly"));
+		if (!this.dependencies.canSend()) throw new Error(mainT("agentBridge.sendDisabled"));
 	}
 
 	private async selectionForScope(scope: DesktopAgentScope, selectionId: string) {
@@ -597,8 +615,7 @@ export class DesktopAgentBridge {
 					attempt?.client !== scope.client ||
 					(localCwd && attempt.cwd !== localCwd) ||
 					!attempt.task.externalSessionId ||
-					attempt.task.targetId !== entry.name ||
-					hash([hash([registration, attempt.cwd]), attempt.task.externalSessionId]) !== entry.name
+					attempt.task.targetId !== entry.name
 				)
 					continue;
 				deliveries.set(historyOnly ? `${entry.name}:${attempt.task.requestId}` : entry.name, snapshot(attempt));

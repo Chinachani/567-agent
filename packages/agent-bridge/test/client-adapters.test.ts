@@ -876,6 +876,43 @@ describe("ACP adapter", () => {
 		await session.close();
 	});
 
+	it("keeps a live Antigravity thinking stream past the inactivity window", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+		try {
+			const process = new FakeLineProcess();
+			const opening = openAcp(new JsonRpcLineClient(process), "antigravity", { cwd: "/work" });
+			await replyTo(process, "initialize", initializeResult());
+			await replyTo(process, "session/new", { sessionId: "session-1" });
+			const session = await opening;
+			const run = observer();
+			const prompt = session.prompt("审查 UI", { ...run.value, timeoutMs: 120_000 });
+			const request = process.writes.find((frame) => frame.method === "session/prompt");
+			for (let i = 0; i < 3; i++) {
+				vi.advanceTimersByTime(119_000);
+				await flush();
+				process.emit({
+					method: "session/update",
+					params: {
+						sessionId: "session-1",
+						update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: `检查 ${i}` } },
+					},
+				});
+			}
+			process.emit({
+				method: "session/update",
+				params: {
+					sessionId: "session-1",
+					update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "完成" } },
+				},
+			});
+			process.emit({ id: request?.id as string, result: { stopReason: "end_turn" } });
+			await expect(prompt).resolves.toMatchObject({ status: "completed", text: "完成" });
+			await session.close();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it.each([false, true])(
 		"does not report an empty ACP answer as successful (permission request: %s)",
 		async (permission) => {

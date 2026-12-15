@@ -13,7 +13,62 @@
 		"next": "Next",
 		"prev": "Back",
 		"done": "Done",
-		"progress": "{{current}} / {{total}}"
+		"progress": "{{current}} / {{total}}",
+		"title": "Getting started",
+		"settingsDescription": "Return to New Session for a guided tour of models, a simulated message, projects and capabilities.",
+		"replay": "Replay tour",
+		"skip": "Skip",
+		"sidebar": {
+			"title": "Open the sidebar",
+			"description": "Open the sidebar to start a new session or add tools in Capabilities. Select your account at the bottom to open Settings."
+		},
+		"newSession": {
+			"title": "Start a new session",
+			"description": "Choose New Session when you switch topics. Each conversation has its own context."
+		},
+		"mode": {
+			"title": "Choose a work mode",
+			"description": "Use Everyday work for documents and research, or Development for coding and debugging. Choose before sending your first message."
+		},
+		"project": {
+			"title": "Choose a project for code",
+			"description": "Pick an existing project or choose Open local project to select your code folder. You can skip this for everyday questions."
+		},
+		"model": {
+			"title": "Choose a model",
+			"description": "Select the model name to see available models. For image analysis, choose one that accepts images."
+		},
+		"message": {
+			"title": "Try sending a message",
+			"description": "Describe your goal and any requirements, then press Send. Try the example below."
+		},
+		"demo": {
+			"label": "Local simulation · No chat history or credits used",
+			"prompt": "List three ways to prepare for a meeting.",
+			"send": "Simulate send",
+			"replyLabel": "Simulated reply",
+			"reply": "Set a goal, send the agenda and share materials in advance."
+		},
+		"history": {
+			"title": "Pick up where you left off",
+			"description": "Choose a conversation from the sidebar to follow up. Expand a project to find its conversations."
+		},
+		"abilities": {
+			"title": "Add capabilities",
+			"description": "Open Capabilities to find and add tools or skills. Check which projects they apply to before enabling them."
+		},
+		"knowledge": {
+			"title": "Use your own documents",
+			"description": "Create a knowledge base and add documents. Back in the chat, enable the knowledge base tool before asking a question."
+		},
+		"automation": {
+			"title": "Schedule recurring tasks",
+			"description": "Open Automation, create a task, describe what to do and choose when it should run."
+		},
+		"settings": {
+			"title": "Find settings and help",
+			"description": "Select your account at the bottom left and choose Settings. Configure models there or open General to replay this tour."
+		}
 	},
 	"appearance": {
 		"languageTitle": "Language",
@@ -1098,6 +1153,9 @@
 		"empty": "No matches",
 		"emptyHint": "Try a different keyword",
 		"loading": "Searching sessions",
+		"retrySearch": "Retry session search",
+		"searchFailed": "Session search failed",
+		"searchPartial": "Some conversations could not be read",
 		"title": "Command menu",
 		"hintNavigate": "↑↓ Navigate",
 		"hintSelect": "↵ Open",
@@ -1139,11 +1197,11 @@
 		"downloadingTitle": "Downloading {{version}}",
 		"downloading": "{{progress}}% downloaded. You can close this window; it keeps downloading in the background.",
 		"readyTitle": "{{version}} Is Ready",
-		"readyMessage": "Version {{latestVersion}} has been downloaded (current {{currentVersion}}). Restart Vetta to apply the update.",
+		"readyMessage": "Version {{latestVersion}} has been downloaded (current {{currentVersion}}). Restart 567 Agent to apply the update.",
 		"installingTitle": "Installing Update",
 		"errorTitle": "Couldn't Check for Updates",
 		"errorFallback": "Can't reach the update server right now. Please try again later.",
-		"currentTitle": "What's New in Vetta {{version}}",
+		"currentTitle": "What's New in 567 Agent {{version}}",
 		"currentSubtitle": "What this version brings",
 		"currentEmpty": "No release notes for this version.",
 		"updateNow": "Update Now"
@@ -1221,7 +1279,7 @@
 				"title": "Mobile collaboration and remote control",
 				"where": "Create a pairing code in Settings → Remote connection, then connect from mobile.",
 				"one": "Approve screen sharing on the computer. Remote input needs separate approval and system permission.",
-				"two": "In mobile fullscreen, slide to move, tap to click, switch to scroll mode to scroll, and pinch to zoom the view.",
+				"two": "In fullscreen, tap directly, swipe to scroll, or hold then drag. In trackpad mode, slide to move the cursor and scroll with two fingers. Pinch to zoom in either mode.",
 				"three": "Collapse the toolbar as needed. Use shortcuts or send text; pasting text updates the computer clipboard. Revoke control at any time."
 			},
 			"collaboration": {
@@ -1234,7 +1292,6 @@
 		},
 		"open": "Open user guide",
 		"helpTitle": "Help and getting started",
-		"settingsDescription": "Steps for tasks, files, creative work and collaboration.",
 		"back": "Back to topics",
 		"location": "Where to start",
 		"firstTaskHint": "Connect a model → Start a conversation → Review the result",

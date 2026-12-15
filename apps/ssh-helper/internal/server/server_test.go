@@ -41,6 +41,11 @@ type rawNotification struct {
 
 func startServer(t *testing.T, stateDir string) *client {
 	t.Helper()
+	return startServerWithOptions(t, Options{StateDir: stateDir, WatchInterval: 20 * time.Millisecond})
+}
+
+func startServerWithOptions(t *testing.T, options Options) *client {
+	t.Helper()
 	requestReader, requestWriter := io.Pipe()
 	responseReader, responseWriter := io.Pipe()
 	c := &client{
@@ -50,7 +55,7 @@ func startServer(t *testing.T, stateDir string) *client {
 		notified: make(chan rawNotification, 16),
 		done:     make(chan struct{}),
 	}
-	server := New(Options{StateDir: stateDir, WatchInterval: 20 * time.Millisecond})
+	server := New(options)
 	go func() {
 		_ = server.Serve(requestReader, responseWriter)
 		responseWriter.Close()
@@ -181,7 +186,7 @@ func TestWriteKeepsExecutableBitAndWritesThroughSymlinks(t *testing.T) {
 	if info, _ := os.Stat(script); info.Mode().Perm() != 0o755 {
 		t.Fatalf("executable bit lost: %v", info.Mode().Perm())
 	}
-	leftovers, _ := filepath.Glob(filepath.Join(dir, ".*vetta-tmp*"))
+	leftovers, _ := filepath.Glob(filepath.Join(dir, ".*567agent-tmp*"))
 	if len(leftovers) != 0 {
 		t.Fatalf("temp files left behind: %v", leftovers)
 	}
@@ -363,6 +368,11 @@ func useShellAsLoginShell(t *testing.T) {
 // The reason the helper exists: a task started over one connection keeps running
 // after that connection is gone, and a later connection can pick it up.
 func TestTaskSurvivesTheConnectionThatStartedIt(t *testing.T) {
+	t.Run("reconnect", func(t *testing.T) { checkTaskReconnect(t, false) })
+	t.Run("upgrade", func(t *testing.T) { checkTaskReconnect(t, true) })
+}
+
+func checkTaskReconnect(t *testing.T, upgrade bool) {
 	useShellAsLoginShell(t)
 	stateDir := t.TempDir()
 	workDir := t.TempDir()
@@ -378,7 +388,11 @@ func TestTaskSurvivesTheConnectionThatStartedIt(t *testing.T) {
 	}
 	first.close() // The laptop lid closes.
 
-	second := startServer(t, stateDir)
+	options := Options{StateDir: stateDir}
+	if upgrade {
+		options = Options{StateDir: t.TempDir(), LegacyStateDir: stateDir}
+	}
+	second := startServerWithOptions(t, options)
 	var listed struct {
 		Tasks []taskView `json:"tasks"`
 	}

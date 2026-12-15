@@ -17,7 +17,7 @@ test("only Windows x64 artifacts require the speech model", () => {
 });
 
 test("downloads, verifies, and reuses a prepared model", async () => {
-	const root = await mkdtemp(join(tmpdir(), "vetta-speech-build-test-"));
+	const root = await mkdtemp(join(tmpdir(), "567-agent-speech-build-test-"));
 	const content = Buffer.from("tokens");
 	const model = {
 		id: "test-model",
@@ -92,7 +92,7 @@ test("does not read or download the model for a disabled Windows build", async (
 });
 
 test("rejects a corrupt download without publishing a model file", async () => {
-	const root = await mkdtemp(join(tmpdir(), "vetta-speech-build-test-"));
+	const root = await mkdtemp(join(tmpdir(), "567-agent-speech-build-test-"));
 	const model = {
 		id: "test-model",
 		sampleRate: 16_000,

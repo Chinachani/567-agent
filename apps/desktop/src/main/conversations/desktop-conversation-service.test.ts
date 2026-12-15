@@ -5,7 +5,8 @@ import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import type { AgentProfile, AgentTeamDocument } from "@567agent/agent-team";
 import { codingAgentSessionShardPath } from "@567agent/coding-agent/bootstrap";
-import { type RuntimeHost, runtimeError } from "@567agent/runtime-core";
+import { type RuntimeHost, RuntimeModel, runtimeError } from "@567agent/runtime-core";
+import { createUnavailableModel } from "@567agent/runtime-desktop";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ManagedWorktreeRecord } from "../../shared/project-collaboration.js";
 import { resolveDesktopSessionOpenTarget } from "../../shared/session-access.js";
@@ -17,6 +18,29 @@ import { type DesktopConversationError, DesktopConversationService } from "./des
 import { readSessionAgentBinding, recordSessionAgentBinding } from "./session-agent-binding-store.js";
 
 const managedProject = vi.hoisted(() => ({ path: "" }));
+
+vi.mock("../models/model-settings-service.js", async (importOriginal) => ({
+	...(await importOriginal<typeof import("../models/model-settings-service.js")>()),
+	readModelsConfigSync: () => ({
+		providers: {
+			"567api_alpha": {
+				displayName: "Old display alias",
+				headers: { "X-567-Group": encodeURIComponent("Team A"), Authorization: "private-header" },
+				models: [
+					{ id: "vendor/mixed", output: ["text", "image"] },
+					{ id: "render", output: ["image"] },
+				],
+			},
+			"567api_beta": { displayName: "567 · Team B (1.5x)", headers: { "X-567-Group": "%ZZ" } },
+			"567api_98c123": { headers: { "x-567-group": encodeURIComponent("画图模型") } },
+			custom: { displayName: "Custom group" },
+		},
+	}),
+}));
+
+vi.mock("../567api/service-route-store.js", () => ({
+	getApi567RouteStore: () => ({ trustedOrigins: [], route: "default" }),
+}));
 
 vi.mock("../config/desktop-config-store.js", async (importOriginal) => ({
 	...(await importOriginal<typeof import("../config/desktop-config-store.js")>()),
@@ -93,6 +117,290 @@ afterEach(async () => {
 	await Promise.all(temporaryRoots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
 
+describe("DesktopConversationService conversation models", () => {
+	function setup(currentKey: string) {
+		const model = (provider: string, id: string) => ({
+			provider,
+			id,
+			name: id,
+			input: ["text", "image"],
+			reasoning: false,
+			contextWindow: 32_000,
+		});
+		const models = [
+			model("567api_alpha", "vendor/mixed"),
+			model("567api_beta", "vendor/mixed"),
+			model("567api_alpha", "render"),
+			model("567api_image", "ordinary"),
+			model("567api_98c123", "ordinary"),
+			model("custom", "gpt-image-1"),
+			{ ...model("custom", "image-api"), output: ["image"] },
+			model("custom", "vision-ocr"),
+		];
+		const runtime = {
+			readSessionCurrentModel: () => models.find((entry) => `${entry.provider}/${entry.id}` === currentKey),
+			readSessionAvailableModels: () => models,
+			updateSettings: vi.fn(async (_sessionId: string, patch: { modelKey: string }) => {
+				currentKey = patch.modelKey;
+			}),
+			getState: () => ({ isStreaming: false }),
+			getFullHistory: () => [{ type: "message", entryId: "user-1", message: { role: "user" } }],
+			getMessages: () => [{ role: "user" }],
+			getSessionPath: () => "session.jsonl",
+			replaceLastUserMessage: vi.fn(),
+			prompt: vi.fn(async () => ({ status: "completed" })),
+			continue: vi.fn(),
+		};
+		const service = new DesktopConversationService(runtime as unknown as RuntimeHost);
+		return { runtime, service };
+	}
+
+	function setupReasoningSessions() {
+		const base = {
+			...createUnavailableModel(),
+			provider: "custom",
+			id: "vendor/chat",
+			reasoning: true,
+			maxTokens: 8192,
+		};
+		const models = [
+			{
+				...base,
+				reasoningLevels: ["low", "max"],
+				defaultReasoningLevel: "max",
+				capabilities: {
+					tools: false,
+					streaming: true,
+					reasoning: true,
+					structuredOutput: false,
+					parallelToolCalls: false,
+					input: base.input,
+				},
+			},
+			{ ...base, id: "preset" },
+			{ ...base, id: "plain", reasoning: false },
+		];
+		const resolveCredential = vi.fn(async () => "test");
+		function makeSession() {
+			return new RuntimeModel({
+				initialModel: models[0],
+				initialThinkingLevel: "max",
+				catalog: {
+					listAvailable: () => models,
+					find: (provider, id) => models.find((model) => model.provider === provider && model.id === id),
+					refresh: vi.fn(),
+				},
+				credentials: { resolve: resolveCredential, refreshAuth: vi.fn() },
+			});
+		}
+		const sessions = { a: makeSession(), b: makeSession() };
+		const runtime = {
+			getFullHistory: () => [],
+			getState: (id: keyof typeof sessions) => ({ thinkingLevel: sessions[id].readThinkingLevel() }),
+			readSessionCurrentModel: (id: keyof typeof sessions) => sessions[id].readCurrentModel(),
+			readSessionAvailableModels: () => models,
+			updateSettings: vi.fn((id: keyof typeof sessions, patch: { modelKey: string }) =>
+				sessions[id].selectModel(patch.modelKey, "always"),
+			),
+			setSessionThinkingLevel: (id: keyof typeof sessions, level: string) => sessions[id].setThinkingLevel(level),
+		};
+		const service = new DesktopConversationService(
+			runtime as unknown as RuntimeHost,
+			undefined,
+			undefined,
+			undefined,
+			() => new Map([["custom/vendor/chat", { capacity: 128000, source: "api" as const }]]),
+		);
+		return { service, runtime, sessions, resolveCredential };
+	}
+
+	it.each(["custom/vendor/chat", "custom/preset"])(
+		"discards stale effort when a newer selection of %s wins",
+		async (modelKey) => {
+			const { service, sessions, resolveCredential } = setupReasoningSessions();
+			const delayed = deferred<string>();
+			resolveCredential.mockReturnValueOnce(delayed.promise);
+			const stale = service.selectRemoteSessionModel("a", "custom/vendor/chat", "max");
+			await service.selectRemoteSessionModel("a", modelKey, "low");
+			delayed.resolve("test");
+			await expect(stale).rejects.toMatchObject({ code: "SESSION_BUSY" });
+			expect(service.readRemoteModelCatalog("a")).toMatchObject({
+				currentModelId: modelKey,
+				currentReasoningLevel: "low",
+			});
+			expect((await sessions.a.bind()).reasoning).toBe("low");
+		},
+	);
+
+	it("publishes selectable presets and applies the effort only to the chosen session's next turn", async () => {
+		const { service, runtime, sessions } = setupReasoningSessions();
+		expect(service.readRemoteModelCatalog("a")).toMatchObject({
+			currentReasoningLevel: "max",
+			supportsReasoningSelection: true,
+			models: [
+				{
+					id: "custom/vendor/chat",
+					reasoning: true,
+					reasoningLevels: ["low", "max"],
+					defaultReasoningLevel: "max",
+					tools: false,
+					input: ["text"],
+					contextWindow: 128000,
+					contextWindowSource: "api",
+					maxTokens: 8192,
+				},
+				{
+					id: "custom/preset",
+					reasoningLevels: ["minimal", "low", "medium", "high"],
+					defaultReasoningLevel: "medium",
+					contextWindow: null,
+					contextWindowSource: "unknown",
+				},
+				{ id: "custom/plain", reasoning: false },
+			],
+		});
+		expect(service.readRemoteModelCatalog("a").models[2]).not.toHaveProperty("tools");
+		for (const [modelKey, level] of [
+			["custom/plain", "low"],
+			["custom/preset", "max"],
+			["custom/vendor/chat", "medium"],
+		]) {
+			await expect(service.selectRemoteSessionModel("a", modelKey, level)).rejects.toMatchObject({
+				code: "MODEL_UNAVAILABLE",
+			});
+		}
+		expect(runtime.updateSettings).not.toHaveBeenCalled();
+		await service.selectRemoteSessionModel("a", "custom/vendor/chat", "low");
+		await service.selectRemoteSessionModel("a", "custom/vendor/chat");
+		expect((await sessions.a.bind()).reasoning).toBe("low");
+		expect(service.readRemoteModelCatalog("a").currentReasoningLevel).toBe("low");
+		expect((await sessions.b.bind()).reasoning).toBe("max");
+		await service.selectRemoteSessionModel("a", "custom/vendor/chat", null);
+		expect((await sessions.a.bind()).reasoning).toBe("max");
+		await service.selectRemoteSessionModel("a", "custom/preset", null);
+		expect((await sessions.a.bind()).reasoning).toBe("medium");
+		await service.selectRemoteSessionModel("a", "custom/plain", null);
+		expect((await sessions.a.bind()).reasoning).toBeUndefined();
+		expect(service.readRemoteModelCatalog("a").currentReasoningLevel).toBeNull();
+	});
+
+	it("keeps provider-qualified keys, publishes actual group names and excludes drawing-only models", async () => {
+		const { service } = setup("567api_alpha/vendor/mixed");
+		const catalog = service.readRemoteModelCatalog("s");
+		expect(catalog.currentModelId).toBe("567api_alpha/vendor/mixed");
+		expect(catalog.lastUserMessageId).toBe("user-1");
+		expect(catalog.models).toMatchObject([
+			{
+				id: "567api_alpha/vendor/mixed",
+				modelId: "vendor/mixed",
+				providerName: "567api_alpha",
+				groupName: "Team A",
+			},
+			{ id: "567api_beta/vendor/mixed", modelId: "vendor/mixed", providerName: "567api_beta", groupName: "Team B" },
+			{ id: "custom/vision-ocr", groupName: "Custom group", input: ["text", "image"] },
+		]);
+		expect(JSON.stringify(catalog)).not.toContain("private-header");
+		await service.selectRemoteSessionModel("s", "567api_beta/vendor/mixed");
+		expect(service.readRemoteModelCatalog("s").currentModelId).toBe("567api_beta/vendor/mixed");
+	});
+
+	it.each([
+		"567api_alpha/render",
+		"567api_image/ordinary",
+		"567api_98c123/ordinary",
+		"custom/gpt-image-1",
+		"custom/image-api",
+	])("blocks direct selection and explicit desktop prompts for %s", async (modelKey) => {
+		const { runtime, service } = setup("custom/vision-ocr");
+		await expect(service.selectRemoteSessionModel("s", modelKey)).rejects.toMatchObject({
+			code: "MODEL_UNAVAILABLE",
+		});
+		await expect(service.promptInteractiveSession("s", { text: "code", modelKey })).rejects.toMatchObject({
+			code: "MODEL_UNAVAILABLE",
+		});
+		expect(runtime.updateSettings).not.toHaveBeenCalled();
+		expect(runtime.prompt).not.toHaveBeenCalled();
+	});
+
+	it("distinguishes no selection from a filtered provider or unavailable runtime placeholder", () => {
+		const { service, runtime } = setup("");
+		expect(service.readRemoteModelCatalog("s")).toMatchObject({
+			currentModelId: null,
+			currentModelUnavailable: false,
+		});
+		const model = runtime.readSessionAvailableModels()[0];
+		for (const provider of ["567api_98c123", "567agent-no-model"]) {
+			runtime.readSessionCurrentModel = () => ({ ...model, provider });
+			expect(service.readRemoteModelCatalog("s")).toMatchObject({
+				currentModelId: null,
+				currentModelUnavailable: true,
+			});
+		}
+	});
+
+	it("marks a restored selection unavailable when only the catalog knows its output type", () => {
+		const { service, runtime } = setup("custom/image-api");
+		const model = runtime.readSessionAvailableModels()[0];
+		runtime.readSessionCurrentModel = () => ({ ...model, provider: "custom", id: "image-api" });
+		expect(service.readRemoteModelCatalog("s")).toMatchObject({
+			currentModelId: null,
+			currentModelUnavailable: true,
+		});
+	});
+
+	it("checks the active runtime metadata even when the catalog has a text model under the same key", async () => {
+		const { service, runtime } = setup("custom/vision-ocr");
+		const active = runtime.readSessionCurrentModel();
+		if (!active) throw new Error("Expected current model");
+		runtime.readSessionCurrentModel = () => ({ ...active, output: ["image"] });
+		expect(service.readRemoteModelCatalog("s")).toMatchObject({
+			currentModelId: null,
+			currentModelUnavailable: true,
+		});
+		await expect(service.continueInteractiveSession("s")).rejects.toMatchObject({ code: "MODEL_UNAVAILABLE" });
+		await expect(
+			service.promptInteractiveSession("s", { text: "code", modelKey: "custom/vision-ocr" }),
+		).rejects.toMatchObject({ code: "MODEL_UNAVAILABLE" });
+		expect(runtime.prompt).not.toHaveBeenCalled();
+		expect(runtime.continue).not.toHaveBeenCalled();
+	});
+
+	it("blocks an old selection before retry mutates history, then permits choosing a chat model", async () => {
+		const { runtime, service } = setup("567api_alpha/render");
+		const session = {
+			sessionId: "s",
+			cwd: "/project",
+			listCwd: "/project",
+			sessionPath: "session.jsonl",
+			source: "interactive",
+		} as const;
+		const error = { code: "MODEL_UNAVAILABLE" };
+		expect(service.readRemoteModelCatalog("s")).toMatchObject({
+			currentModelId: null,
+			currentModelUnavailable: true,
+		});
+		await expect(service.replaceRemoteLastUserTurn("s", "user-1")).rejects.toMatchObject(error);
+		await expect(service.runTurn({ session, prompt: { text: "chat" }, timeoutMs: null })).rejects.toMatchObject(
+			error,
+		);
+		await expect(service.promptInteractiveSession("s", { text: "code" })).rejects.toMatchObject(error);
+		await expect(service.continueInteractiveSession("s")).rejects.toMatchObject(error);
+		const resumeQueue = vi.fn();
+		await expect(service.runInteractiveOperation("s", resumeQueue)).rejects.toMatchObject(error);
+		expect(resumeQueue).not.toHaveBeenCalled();
+		expect(runtime.replaceLastUserMessage).not.toHaveBeenCalled();
+		expect(runtime.prompt).not.toHaveBeenCalled();
+		expect(runtime.continue).not.toHaveBeenCalled();
+		await service.selectRemoteSessionModel("s", "567api_alpha/vendor/mixed");
+		expect(service.readRemoteModelCatalog("s")).toMatchObject({
+			currentModelId: "567api_alpha/vendor/mixed",
+			currentModelUnavailable: false,
+		});
+		await service.promptInteractiveSession("s", { text: "code" });
+		expect(runtime.prompt).toHaveBeenCalledOnce();
+	});
+});
+
 describe("DesktopConversationService session access", () => {
 	it("starts an ordinary conversation in a registered SSH project and sends the first turn", async () => {
 		const root = await createTemporaryRoot();
@@ -104,6 +412,7 @@ describe("DesktopConversationService session access", () => {
 			createSession: vi.fn(async () => ({ sessionId: "remote-session" })),
 			getSessionPath: vi.fn(() => sessionPath),
 			getMessages: vi.fn(() => [{ role: "user" }]),
+			readSessionCurrentModel: () => undefined,
 			prompt: vi.fn(async () => ({ status: "completed" as const })),
 		};
 		const service = new DesktopConversationService(
@@ -181,6 +490,7 @@ describe("DesktopConversationService session access", () => {
 			),
 			getSessionPath: vi.fn((id: string) => sessions.find((session) => session.id === id)?.path),
 			getMessages: vi.fn(() => [{ role: "user" }]),
+			readSessionCurrentModel: () => undefined,
 			prompt: vi.fn(() => turn.promise),
 			listSessions: vi.fn(async () => sessions),
 			resolveSessionAccess: vi.fn(async () => ({ readHistory: true, resume: true, rename: true, delete: true })),
@@ -258,6 +568,7 @@ describe("DesktopConversationService session access", () => {
 			getSessionPath: vi.fn(() => sessionPath),
 			getMessages: vi.fn(() => [{ role: "user" }]),
 			subscribe: vi.fn(() => () => undefined),
+			readSessionCurrentModel: () => undefined,
 			prompt: vi.fn(async () => ({ status: "completed" as const })),
 		} as unknown as RuntimeHost;
 		const service = new DesktopConversationService(runtime);
@@ -287,6 +598,7 @@ describe("DesktopConversationService session access", () => {
 				sessionEventHandler = handler;
 				return unsubscribe;
 			}),
+			readSessionCurrentModel: () => undefined,
 			prompt: vi.fn(() => promptResult.promise),
 			invokeSessionExtension: vi.fn(() => autoTitleResult.promise),
 			renameSessionById: vi.fn(async () => {}),
@@ -331,6 +643,7 @@ describe("DesktopConversationService session access", () => {
 			getMessages: vi.fn(() => [{ role: "user" }]),
 			getSessionPath: vi.fn(() => "C:/sessions/session-1.conversation.jsonl"),
 			subscribe: vi.fn(),
+			readSessionCurrentModel: () => undefined,
 			prompt: vi.fn(async () => ({ status: "completed" as const })),
 			invokeSessionExtension: vi.fn(),
 		} as unknown as RuntimeHost;
@@ -503,6 +816,7 @@ describe("DesktopConversationService session access", () => {
 		const runtime = {
 			getState: vi.fn(() => ({ isStreaming: false })),
 			getMessages: vi.fn(() => []),
+			readSessionCurrentModel: () => undefined,
 			prompt: vi.fn(async () => {
 				throw runtimeError("SESSION_BUSY", "unrelated wording", true);
 			}),
@@ -530,6 +844,7 @@ describe("DesktopConversationService session access", () => {
 		const runtime = {
 			getState: vi.fn(() => ({ isStreaming: false })),
 			getMessages: vi.fn(() => []),
+			readSessionCurrentModel: () => undefined,
 			prompt: vi.fn(async () => {
 				throw runtimeError("INTERNAL_ERROR", "quota exhausted", false, "provider", {
 					statusCode: 402,
@@ -571,6 +886,7 @@ describe("DesktopConversationService session access", () => {
 		const runtime = {
 			getState: vi.fn(() => ({ isStreaming: false })),
 			getMessages: vi.fn(() => []),
+			readSessionCurrentModel: () => undefined,
 			prompt: vi.fn(async () => ({
 				status: "failed" as const,
 				turnId: "turn-1",

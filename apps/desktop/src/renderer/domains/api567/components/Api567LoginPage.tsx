@@ -1,8 +1,8 @@
 import { Api567TopupModal } from "./Api567TopupModal";
 import { Button } from "@shared/components/ui/button";
 import { Input } from "@shared/components/ui/input";
-import { ArrowRight, Key, Lock, Mail, ShieldCheck, Sparkles, User, UserPlus } from "lucide-react";
-import React, { useEffect, useState } from "react";
+import { BrandIcon } from "@shared/components/BrandIcon";
+import React, { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useApi567 } from "../hooks/useApi567";
 import { ServiceRouteSettings } from "./ServiceRouteSettings";
@@ -12,7 +12,9 @@ export function Api567LoginPage(): JSX.Element {
 	const { loginWithAccessToken, loginWithPassword, sendVerificationCode, register, setTopupModalOpen, loading } =
 		useApi567();
 
-	const [activeTab, setActiveTab] = useState<"token" | "account" | "register">("token");
+	const [loginMethod, setLoginMethod] = useState<"token" | "account">("token");
+	const [registering, setRegistering] = useState(false);
+	const activeTab = registering ? "register" : loginMethod;
 	const [token, setToken] = useState("");
 	const [username, setUsername] = useState("");
 	const [password, setPassword] = useState("");
@@ -28,6 +30,11 @@ export function Api567LoginPage(): JSX.Element {
 	const [cooldown, setCooldown] = useState(0);
 
 	const [errorMsg, setErrorMsg] = useState<string | null>(null);
+	const alertRef = useRef<HTMLDivElement>(null);
+
+	useEffect(() => {
+		if (errorMsg) alertRef.current?.scrollIntoView?.({ block: "nearest" });
+	}, [errorMsg]);
 
 	// 验证码倒计时
 	useEffect(() => {
@@ -110,326 +117,313 @@ export function Api567LoginPage(): JSX.Element {
 		}
 	};
 
+	function selectTab(tab: "token" | "account" | "register") {
+		if (tab !== "register") setLoginMethod(tab);
+		setRegistering(tab === "register");
+		setErrorMsg(null);
+	}
+
 	return (
-		<div className="relative flex min-h-screen w-full select-none items-center justify-center overflow-hidden bg-background p-4 text-foreground">
-			{/* 背景装饰光晕 */}
-			<div className="pointer-events-none absolute -top-40 -left-40 h-96 w-96 rounded-full bg-primary/10 blur-[100px]" />
-			<div className="pointer-events-none absolute -bottom-40 -right-40 h-96 w-96 rounded-full bg-primary/15 blur-[120px]" />
-
-			<div className="relative z-10 w-full max-w-md rounded-2xl border border-border/70 bg-card/85 p-8 shadow-lg backdrop-blur-xl transition-colors">
-				{/* 品牌头部 */}
-				<div className="mb-6 flex flex-col items-center text-center">
-					<BrandIcon className="mb-3 h-14 w-14" />
-					<h1 className="font-bold text-2xl tracking-tight text-foreground">567 Agent</h1>
-					<p className="mt-1 text-muted-foreground text-xs">{t("api567Login.subtitle")}</p>
-
-					<div className="mt-3 inline-flex items-center gap-1.5 rounded-full border border-primary/20 bg-primary/5 px-3 py-1 font-medium text-[11px] text-primary">
-						<ShieldCheck className="h-3.5 w-3.5" />
-						<span>{t("api567Login.security")}</span>
+		<div className="flex h-screen w-full flex-col overflow-y-auto bg-background text-foreground">
+			<div className="drag-region h-12 shrink-0" />
+			<div className="mx-auto my-auto w-full max-w-lg px-4 pb-8">
+				<div className="rounded-xl border border-border/50 bg-card/50 p-4 sm:p-6">
+					<div className="mb-5 flex items-center gap-3">
+						<BrandIcon className="size-11 shrink-0" />
+						<div>
+							<h1 className="text-[20px] font-semibold tracking-tight">567 Agent</h1>
+							<p className="text-muted-foreground text-xs">{t("api567Login.subtitle")}</p>
+						</div>
 					</div>
-				</div>
-
-				<ServiceRouteSettings />
-				{/* 切换选项卡 */}
-				<div className="mb-5 flex rounded-xl bg-muted/60 p-1 text-xs">
-					<button
-						type="button"
-						className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg py-2 font-medium transition-colors ${
-							activeTab === "token"
-								? "bg-background text-foreground shadow-sm"
-								: "text-muted-foreground hover:text-foreground"
-						}`}
-						onClick={() => {
-							setActiveTab("token");
-							setErrorMsg(null);
-						}}
-					>
-						<Key className="h-3.5 w-3.5" />
-						<span>{t("api567Login.tokenTab")}</span>
-					</button>
-					<button
-						type="button"
-						className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg py-2 font-medium transition-colors ${
-							activeTab === "account"
-								? "bg-background text-foreground shadow-sm"
-								: "text-muted-foreground hover:text-foreground"
-						}`}
-						onClick={() => {
-							setActiveTab("account");
-							setErrorMsg(null);
-						}}
-					>
-						<User className="h-3.5 w-3.5" />
-						<span>{t("api567Login.accountTab")}</span>
-					</button>
-					<button
-						type="button"
-						className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg py-2 font-medium transition-colors ${
-							activeTab === "register"
-								? "bg-background text-foreground shadow-sm"
-								: "text-muted-foreground hover:text-foreground"
-						}`}
-						onClick={() => {
-							setActiveTab("register");
-							setErrorMsg(null);
-						}}
-					>
-						<UserPlus className="h-3.5 w-3.5" />
-						<span>{t("api567Login.registerTab")}</span>
-					</button>
-				</div>
-
-				{/* 错误提示条 */}
-				{errorMsg && (
-					<div className="mb-4 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-destructive text-xs leading-relaxed animate-in fade-in duration-200">
-						{errorMsg}
-					</div>
-				)}
-
-				{/* 1. 账户令牌登录表单 */}
-				{activeTab === "token" && (
-					<form onSubmit={handleTokenSubmit} className="flex flex-col gap-4">
-						<div>
-							<div className="mb-1.5 text-xs">
-								<label className="font-medium text-foreground">{t("api567Login.tokenLabel")}</label>
-							</div>
-							<Input
-								type="password"
-								placeholder={t("api567Login.tokenPlaceholder")}
-								value={token}
-								onChange={(e) => setToken(e.target.value)}
-								disabled={loading}
-								autoFocus
-								required
-								className="h-10"
-							/>
-							<p className="mt-1.5 text-[11px] text-muted-foreground leading-relaxed">
-								{t("api567Login.tokenHint")}
-							</p>
-						</div>
-
-						<Button type="submit" disabled={loading} className="mt-1 h-10 w-full gap-2 font-semibold">
-							{loading ? (
-								<>
-									<span className="inline-block h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent" />
-									<span>{t("api567Login.verifying")}</span>
-								</>
-							) : (
-								<>
-									<span>{t("api567Login.tokenSubmit")}</span>
-									<ArrowRight className="h-4 w-4" />
-								</>
-							)}
-						</Button>
-					</form>
-				)}
-
-				{/* 2. 账号密码登录表单 */}
-				{activeTab === "account" && (
-					<form onSubmit={handleAccountSubmit} className="flex flex-col gap-3.5">
-						<div>
-							<label className="mb-1.5 block font-medium text-foreground text-xs">
-								{t("api567Login.usernameLabel")}
-							</label>
-							<Input
-								type="text"
-								placeholder={t("api567Login.usernamePlaceholder")}
-								value={username}
-								onChange={(e) => setUsername(e.target.value)}
-								disabled={loading}
-								autoFocus
-								required
-								className="h-10"
-							/>
-						</div>
-
-						<div>
-							<div className="mb-1.5 text-xs">
-								<label className="font-medium text-foreground">{t("api567Login.passwordLabel")}</label>
-							</div>
-							<Input
-								type="password"
-								placeholder={t("api567Login.passwordPlaceholder")}
-								value={password}
-								onChange={(e) => setPassword(e.target.value)}
-								disabled={loading}
-								required
-								className="h-10"
-							/>
-						</div>
-
-						<Button type="submit" disabled={loading} className="mt-2 h-10 w-full gap-2 font-semibold">
-							{loading ? (
-								<>
-									<span className="inline-block h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent" />
-									<span>{t("api567Login.loggingIn")}</span>
-								</>
-							) : (
-								<>
-									<span>{t("api567Login.loginSubmit")}</span>
-									<ArrowRight className="h-4 w-4" />
-								</>
-							)}
-						</Button>
-					</form>
-				)}
-
-				{/* 3. 注册新账号表单 */}
-				{activeTab === "register" && (
-					<form onSubmit={handleRegisterSubmit} className="flex flex-col gap-3">
-						<div>
-							<label className="mb-1 block font-medium text-foreground text-xs">
-								{t("api567Login.newUsername")}
-							</label>
-							<Input
-								type="text"
-								placeholder={t("api567Login.newUsernamePlaceholder")}
-								value={regUsername}
-								onChange={(e) => setRegUsername(e.target.value)}
-								disabled={loading}
-								required
-								className="h-9 text-xs"
-							/>
-						</div>
-
-						<div>
-							<label className="mb-1 block font-medium text-foreground text-xs">{t("api567Login.email")}</label>
-							<div className="flex gap-2">
-								<Input
-									type="email"
-									placeholder={t("api567Login.emailPlaceholder")}
-									value={regEmail}
-									onChange={(e) => setRegEmail(e.target.value)}
-									disabled={loading || cooldown > 0}
-									required
-									className="h-9 flex-1 text-xs"
-								/>
-								<Button
-									type="button"
-									variant="outline"
-									disabled={loading || cooldown > 0 || sendingCode}
-									onClick={handleSendCode}
-									className="h-9 shrink-0 px-3 text-xs"
-								>
-									{sendingCode
-										? t("api567Login.sendingCode")
-										: cooldown > 0
-											? `${cooldown}s`
-											: t("api567Login.getCode")}
-								</Button>
-							</div>
-						</div>
-
-						<div>
-							<label className="mb-1 block font-medium text-foreground text-xs">
-								{t("api567Login.codeLabel")}
-							</label>
-							<Input
-								type="text"
-								placeholder={t("api567Login.codePlaceholder")}
-								value={regCode}
-								onChange={(e) => setRegCode(e.target.value)}
-								disabled={loading}
-								required
-								className="h-9 text-xs font-mono"
-							/>
-						</div>
-
-						<div className="grid grid-cols-2 gap-2">
-							<div>
-								<label className="mb-1 block font-medium text-foreground text-xs">
-									{t("api567Login.newPassword")}
-								</label>
-								<Input
-									type="password"
-									placeholder={t("api567Login.newPasswordPlaceholder")}
-									value={regPassword}
-									onChange={(e) => setRegPassword(e.target.value)}
-									disabled={loading}
-									required
-									className="h-9 text-xs"
-								/>
-							</div>
-							<div>
-								<label className="mb-1 block font-medium text-foreground text-xs">
-									{t("api567Login.confirmPassword")}
-								</label>
-								<Input
-									type="password"
-									placeholder={t("api567Login.confirmPasswordPlaceholder")}
-									value={regConfirmPassword}
-									onChange={(e) => setRegConfirmPassword(e.target.value)}
-									disabled={loading}
-									required
-									className="h-9 text-xs"
-								/>
-							</div>
-						</div>
-
-						<div>
-							<label className="mb-1 block font-medium text-foreground text-xs">
-								{t("api567Login.invitation")}
-							</label>
-							<Input
-								type="text"
-								placeholder={t("api567Login.invitationPlaceholder")}
-								value={regAffCode}
-								onChange={(e) => setRegAffCode(e.target.value)}
-								disabled={loading}
-								className="h-9 text-xs font-mono"
-							/>
-						</div>
-
-						<Button type="submit" disabled={loading} className="mt-2 h-10 w-full gap-2 font-semibold">
-							{loading ? (
-								<>
-									<span className="inline-block h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent" />
-									<span>{t("api567Login.registering")}</span>
-								</>
-							) : (
-								<>
-									<span>{t("api567Login.registerSubmit")}</span>
-									<ArrowRight className="h-4 w-4" />
-								</>
-							)}
-						</Button>
-					</form>
-				)}
-
-				{/* 底部导航与快捷链接 */}
-				<div className="mt-5 border-border/50 border-t pt-4 text-center text-xs">
-					<div className="flex items-center justify-center gap-3 text-muted-foreground">
-						{activeTab !== "register" ? (
+					<ServiceRouteSettings />
+					<div className="mb-4 flex rounded-lg bg-muted/60 p-1 text-xs">
+						{(["token", "account", "register"] as const).map((tab) => (
 							<button
+								key={tab}
 								type="button"
-								onClick={() => {
-									setActiveTab("register");
-									setErrorMsg(null);
-								}}
-								className="transition-colors hover:text-primary font-medium text-primary"
+								aria-pressed={activeTab === tab}
+								disabled={loading || sendingCode}
+								onClick={() => selectTab(tab)}
+								className="flex-1 rounded-md px-1 py-2 font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-1 focus-visible:outline-ring aria-pressed:bg-background aria-pressed:text-foreground"
 							>
-								{t("api567Login.newAccount")}
+								{t(`api567Login.${tab}Tab`)}
 							</button>
-						) : (
-							<button
+						))}
+					</div>
+
+					{/* 错误提示条 */}
+					{errorMsg && (
+						<div
+							ref={alertRef}
+							role="alert"
+							className="mb-4 break-words rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-destructive text-xs leading-relaxed animate-in fade-in duration-200"
+						>
+							{errorMsg}
+						</div>
+					)}
+
+					{/* 1. 账户令牌登录表单 */}
+					{activeTab === "token" && (
+						<form onSubmit={handleTokenSubmit} className="flex flex-col gap-4">
+							<div>
+								<div className="mb-1.5 text-xs">
+									<label htmlFor="login-token" className="font-medium text-foreground">
+										{t("api567Login.tokenLabel")}
+									</label>
+								</div>
+								<Input
+									id="login-token"
+									autoComplete="off"
+									type="password"
+									placeholder={t("api567Login.tokenPlaceholder")}
+									value={token}
+									onChange={(e) => setToken(e.target.value)}
+									disabled={loading}
+									autoFocus
+									required
+									className="h-10"
+								/>
+								<p className="mt-1.5 text-[11px] text-muted-foreground leading-relaxed">
+									{t("api567Login.tokenHint")}
+								</p>
+							</div>
+
+							<Button type="submit" disabled={loading} className="mt-1 h-10 w-full gap-2 font-semibold">
+								{loading ? (
+									<>
+										<span className="inline-block h-4 w-4 animate-spin rounded-full border border-current border-t-transparent" />
+										<span>{t("api567Login.verifying")}</span>
+									</>
+								) : (
+									<>
+										<span>{t("api567Login.tokenSubmit")}</span>
+										<span aria-hidden="true" className="icon-[solar--arrow-right-linear] size-4" />
+									</>
+								)}
+							</Button>
+						</form>
+					)}
+
+					{/* 2. 账号密码登录表单 */}
+					{activeTab === "account" && (
+						<form onSubmit={handleAccountSubmit} className="flex flex-col gap-3.5">
+							<div>
+								<label htmlFor="login-username" className="mb-1.5 block font-medium text-foreground text-xs">
+									{t("api567Login.usernameLabel")}
+								</label>
+								<Input
+									id="login-username"
+									autoComplete="username"
+									type="text"
+									placeholder={t("api567Login.usernamePlaceholder")}
+									value={username}
+									onChange={(e) => setUsername(e.target.value)}
+									disabled={loading}
+									autoFocus
+									required
+									className="h-10"
+								/>
+							</div>
+
+							<div>
+								<div className="mb-1.5 text-xs">
+									<label htmlFor="login-password" className="font-medium text-foreground">
+										{t("api567Login.passwordLabel")}
+									</label>
+								</div>
+								<Input
+									id="login-password"
+									autoComplete="current-password"
+									type="password"
+									placeholder={t("api567Login.passwordPlaceholder")}
+									value={password}
+									onChange={(e) => setPassword(e.target.value)}
+									disabled={loading}
+									required
+									className="h-10"
+								/>
+							</div>
+
+							<Button type="submit" disabled={loading} className="mt-2 h-10 w-full gap-2 font-semibold">
+								{loading ? (
+									<>
+										<span className="inline-block h-4 w-4 animate-spin rounded-full border border-current border-t-transparent" />
+										<span>{t("api567Login.loggingIn")}</span>
+									</>
+								) : (
+									<>
+										<span>{t("api567Login.loginSubmit")}</span>
+										<span aria-hidden="true" className="icon-[solar--arrow-right-linear] size-4" />
+									</>
+								)}
+							</Button>
+						</form>
+					)}
+
+					{/* 3. 注册新账号表单 */}
+					{activeTab === "register" && (
+						<form onSubmit={handleRegisterSubmit} className="flex flex-col gap-3">
+							<div>
+								<label htmlFor="login-new-username" className="mb-1 block font-medium text-foreground text-xs">
+									{t("api567Login.newUsername")}
+								</label>
+								<Input
+									id="login-new-username"
+									autoComplete="username"
+									type="text"
+									placeholder={t("api567Login.newUsernamePlaceholder")}
+									value={regUsername}
+									onChange={(e) => setRegUsername(e.target.value)}
+									disabled={loading}
+									required
+									className="h-9 text-xs"
+								/>
+							</div>
+
+							<div>
+								<label htmlFor="login-email" className="mb-1 block font-medium text-foreground text-xs">
+									{t("api567Login.email")}
+								</label>
+								<div className="flex gap-2">
+									<Input
+										id="login-email"
+										autoComplete="email"
+										type="email"
+										placeholder={t("api567Login.emailPlaceholder")}
+										value={regEmail}
+										onChange={(e) => setRegEmail(e.target.value)}
+										disabled={loading || sendingCode || cooldown > 0}
+										required
+										className="h-9 min-w-0 flex-1 text-xs"
+									/>
+									<Button
+										type="button"
+										variant="outline"
+										disabled={loading || cooldown > 0 || sendingCode}
+										onClick={handleSendCode}
+										className="h-9 shrink-0 px-3 text-xs"
+									>
+										{sendingCode
+											? t("api567Login.sendingCode")
+											: cooldown > 0
+												? `${cooldown}s`
+												: t("api567Login.getCode")}
+									</Button>
+								</div>
+							</div>
+
+							<div>
+								<label htmlFor="login-code" className="mb-1 block font-medium text-foreground text-xs">
+									{t("api567Login.codeLabel")}
+								</label>
+								<Input
+									id="login-code"
+									inputMode="numeric"
+									autoComplete="one-time-code"
+									type="text"
+									placeholder={t("api567Login.codePlaceholder")}
+									value={regCode}
+									onChange={(e) => setRegCode(e.target.value)}
+									disabled={loading}
+									required
+									className="h-9 text-xs font-mono"
+								/>
+							</div>
+
+							<div className="grid gap-2 min-[440px]:grid-cols-2">
+								<div>
+									<label
+										htmlFor="login-new-password"
+										className="mb-1 block font-medium text-foreground text-xs"
+									>
+										{t("api567Login.newPassword")}
+									</label>
+									<Input
+										id="login-new-password"
+										autoComplete="new-password"
+										type="password"
+										placeholder={t("api567Login.newPasswordPlaceholder")}
+										value={regPassword}
+										onChange={(e) => setRegPassword(e.target.value)}
+										disabled={loading}
+										required
+										className="h-9 text-xs"
+									/>
+								</div>
+								<div>
+									<label
+										htmlFor="login-confirm-password"
+										className="mb-1 block font-medium text-foreground text-xs"
+									>
+										{t("api567Login.confirmPassword")}
+									</label>
+									<Input
+										id="login-confirm-password"
+										autoComplete="new-password"
+										type="password"
+										placeholder={t("api567Login.confirmPasswordPlaceholder")}
+										value={regConfirmPassword}
+										onChange={(e) => setRegConfirmPassword(e.target.value)}
+										disabled={loading}
+										required
+										className="h-9 text-xs"
+									/>
+								</div>
+							</div>
+
+							<div>
+								<label htmlFor="login-invitation" className="mb-1 block font-medium text-foreground text-xs">
+									{t("api567Login.invitation")}
+								</label>
+								<Input
+									id="login-invitation"
+									autoComplete="off"
+									type="text"
+									placeholder={t("api567Login.invitationPlaceholder")}
+									value={regAffCode}
+									onChange={(e) => setRegAffCode(e.target.value)}
+									disabled={loading}
+									className="h-9 text-xs font-mono"
+								/>
+							</div>
+
+							<Button type="submit" disabled={loading} className="mt-2 h-10 w-full gap-2 font-semibold">
+								{loading ? (
+									<>
+										<span className="inline-block h-4 w-4 animate-spin rounded-full border border-current border-t-transparent" />
+										<span>{t("api567Login.registering")}</span>
+									</>
+								) : (
+									<>
+										<span>{t("api567Login.registerSubmit")}</span>
+										<span aria-hidden="true" className="icon-[solar--arrow-right-linear] size-4" />
+									</>
+								)}
+							</Button>
+						</form>
+					)}
+
+					<div className="mt-4 flex flex-wrap items-center justify-center gap-2 border-t border-border/50 pt-3">
+						{registering && (
+							<Button
 								type="button"
-								onClick={() => {
-									setActiveTab("token");
-									setErrorMsg(null);
-								}}
-								className="transition-colors hover:text-primary font-medium text-primary"
+								variant="ghost"
+								size="sm"
+								disabled={loading || sendingCode}
+								onClick={() => selectTab(loginMethod)}
 							>
 								{t("api567Login.back")}
-							</button>
+							</Button>
 						)}
-						<span>·</span>
-						<button
+						<Button
 							type="button"
+							variant="ghost"
+							size="sm"
+							className="text-muted-foreground"
 							onClick={() => setTopupModalOpen(true)}
-							className="transition-colors hover:text-primary"
 						>
 							{t("api567Login.topup")}
-						</button>
+						</Button>
 					</div>
 				</div>
 			</div>
@@ -437,4 +431,3 @@ export function Api567LoginPage(): JSX.Element {
 		</div>
 	);
 }
-import { BrandIcon } from "@shared/components/BrandIcon";

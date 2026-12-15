@@ -17,7 +17,7 @@ const leader = {
 	name: "设计师",
 	description: "",
 	mentionHandle: "designer",
-	blueprintId: "plugin:vetta-ui-design:designer",
+	blueprintId: "plugin:agent567-ui-design:designer",
 	abilities: { selectionMode: "all", skills: [], mcpServers: [], plugins: [] },
 	scope: { kind: "library" },
 	createdAt: 1,
@@ -42,7 +42,7 @@ function team(id: string, source?: TeamDefinition["source"]): TeamDefinition {
 
 describe("useAgentCenterModel", () => {
 	it("retains legacy teams for history while exposing only library experts", async () => {
-		const pluginTeam = team("design-team", { kind: "plugin", pluginId: "vetta-ui-design" });
+		const pluginTeam = team("design-team", { kind: "plugin", pluginId: "agent567-ui-design" });
 		const userTeam = team("my-team");
 		const document = { schemaVersion: 1, revision: 1, agents: [leader], teams: [pluginTeam, userTeam] };
 		mocks.load.mockResolvedValue({

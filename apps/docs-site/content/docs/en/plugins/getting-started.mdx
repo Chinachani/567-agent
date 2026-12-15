@@ -26,7 +26,7 @@ brief.
   multi-plugin repository each plugin can pin a different SDK version. Resolve it with a command:
 
   ```bash
-  npx vetta-plugin-cli docs
+  npm run docs
   ```
 
   It prints the manual's absolute path and the SDK version it documents. Because the manual is
@@ -39,13 +39,15 @@ brief.
 ```bash
 npm run dev            # Vite + Module Federation dev server
 npm run validate       # check the manifest against the build output
-npm run install:vetta  # build, package, install into the running desktop app
-npx vetta-plugin-cli watch      # hot reload: the host loads the plugin from this directory
-npx vetta-plugin-cli reload <id>  # switch over when a pending version is reported
-npx vetta-plugin-cli uninstall  # remove it
+npm run install:567  # build, package, install into the running desktop app
+npx @vetta-org/plugin-cli watch      # hot reload: the host loads the plugin from this directory
+npx @vetta-org/plugin-cli reload <id>  # switch over when a pending version is reported
+npx @vetta-org/plugin-cli uninstall  # remove it
 ```
 
-`install:vetta` hands the archive to the running desktop app, which validates, authorizes, and
+Older CLI releases may generate `install:vetta` and `.vettapkg`. Use the script listed in the project’s `package.json`. Both archive formats can be installed.
+
+`install:567` hands the archive to the running desktop app, which validates, authorizes, and
 installs it. It never writes `~/.567agent/plugins` directly.
 
 Installing a newer version is only recorded as pending; the app keeps loading the current active
@@ -115,7 +117,7 @@ Choose the path for development debugging or release installation:
 
 <Tabs items={["Development", "Release installation"]}>
   <Tab value="Development">
-    Run `bunx vetta-plugin dev` to start the plugin development server, then load it through a 567 Agent development link. This is useful for quickly checking UI and tool registration, but run the production build and `.567plugin` installation flow before release.
+    Run `npm run dev` to start the plugin development server, then load it through a 567 Agent development link. This is useful for quickly checking UI and tool registration, but run the production build and `.567plugin` installation flow before release.
   </Tab>
   <Tab value="Release installation">
     <Steps>
@@ -153,7 +155,7 @@ npx @vetta-org/plugin-cli init hub --name my-market \
   --repository https://github.com/me/my-market --min-app-version 0.55.0
 ```
 
-That creates the `.vetta/marketplace.json` index, the `abilities/` layout, a repository-level
+That creates the `.567agent/marketplace.json` index, the `abilities/` layout, a repository-level
 `AGENTS.md`, and CI running `sync --check`. Add abilities by running `init` inside
 `abilities/plugins/<slug>` — **every development command acts on the nearest ability directory**,
 so working inside a marketplace is identical to working on a standalone plugin.

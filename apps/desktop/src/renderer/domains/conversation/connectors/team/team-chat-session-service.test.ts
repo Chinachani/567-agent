@@ -84,7 +84,8 @@ describe("loadTeamChatSession", () => {
 			],
 		});
 		expect(window.agent567.agentTeams.getSession).toHaveBeenCalledWith("legacy-session");
-		expect(window.localStorage.getItem(`vetta.agent-team.session.${team.id}`)).toBe(
+		expect(window.localStorage.getItem(`vetta.agent-team.session.${team.id}`)).toBeNull();
+		expect(window.localStorage.getItem(`agent567.agent-team.session.${team.id}`)).toBe(
 			JSON.stringify({ id: "legacy-session", coordinationSessionPath: "C:/runtime/legacy-session.jsonl" }),
 		);
 	});
@@ -93,7 +94,7 @@ describe("loadTeamChatSession", () => {
 		await expect(loadTeamChatSession(team.id)).rejects.toThrow();
 		expect(window.agent567.agentTeams.createSessionRecord).not.toHaveBeenCalled();
 		expect(window.agent567.agentTeams.createSession).not.toHaveBeenCalled();
-		expect(window.localStorage.getItem(`vetta.agent-team.session.${team.id}`)).toBeNull();
+		expect(window.localStorage.getItem(`agent567.agent-team.session.${team.id}`)).toBeNull();
 	});
 
 	it("deduplicates concurrent creation requests for the same Team", async () => {
@@ -158,6 +159,23 @@ describe("loadTeamChatSession", () => {
 	it("rejects an unknown deep-linked session instead of silently creating a replacement", async () => {
 		await expect(loadTeamChatSession(team.id, "missing")).rejects.toThrow("Agent Team session not found: missing");
 		expect(window.agent567.agentTeams.createSession).not.toHaveBeenCalled();
+	});
+
+	it("opens the bookmarked session even when the new key cannot be saved", async () => {
+		const restored = snapshot("legacy", "C:/runtime/legacy.jsonl");
+		vi.mocked(window.agent567.agentTeams.getSession).mockResolvedValue(restored);
+		const key = `vetta.agent-team.session.${team.id}`;
+		window.localStorage.setItem(key, "legacy");
+		const write = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+			throw new Error("quota");
+		});
+		try {
+			expect((await loadTeamChatSession(team.id)).snapshot).toBe(restored);
+			expect(write).toHaveBeenCalledWith(`agent567.agent-team.session.${team.id}`, "legacy");
+			expect(window.localStorage.getItem(key)).toBe("legacy");
+		} finally {
+			write.mockRestore();
+		}
 	});
 
 	it("falls back from a stale bookmark to the newest catalog session", async () => {

@@ -1,10 +1,10 @@
 import { execFileSync } from "node:child_process";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { unzipSync } from "fflate";
 import { afterEach, describe, expect, it } from "vitest";
-import { createVettaPluginPackage } from "../src/pack.js";
+import { createVettaPluginPackage, VETTA_NPM_PLUGIN_ARCHIVE_PATH } from "../src/pack.js";
 
 const temporaryDirectories: string[] = [];
 
@@ -44,6 +44,20 @@ async function createFederationFixture(options: FederationFixtureOptions): Promi
 	await writeFile(
 		join(rootDir, "dist", "remoteEntry.js"),
 		options.remoteEntryCode ?? "export function activate() {}\n",
+	);
+	return rootDir;
+}
+
+async function createNpmFixture(archive: string): Promise<string> {
+	const rootDir = await createFederationFixture({ id: "npm-pack-test", version: "0.2.0" });
+	await writeFile(
+		join(rootDir, "package.json"),
+		JSON.stringify({
+			name: "@example/vetta-plugin-npm-pack-test",
+			version: "0.2.0",
+			files: [archive],
+			vetta: { schemaVersion: 1, type: "desktop-plugin", pluginId: "npm-pack-test", archive },
+		}),
 	);
 	return rootDir;
 }
@@ -107,26 +121,41 @@ describe("createVettaPluginPackage", () => {
 		]);
 	});
 
-	it("writes a stable npm archive after validating package and plugin identity", async () => {
-		const rootDir = await createFederationFixture({ id: "npm-pack-test", version: "0.2.0" });
-		await writeFile(
-			join(rootDir, "package.json"),
-			JSON.stringify({
-				name: "@example/vetta-plugin-npm-pack-test",
-				version: "0.2.0",
-				vetta: {
-					schemaVersion: 1,
-					type: "desktop-plugin",
-					pluginId: "npm-pack-test",
-					archive: "release/vetta-plugin.vettapkg",
-				},
-			}),
-		);
+	it("exposes the new stable path through the existing pack API", () => {
+		expect(VETTA_NPM_PLUGIN_ARCHIVE_PATH).toBe("release/567-plugin.567plugin");
+	});
 
+	it.each(["567-plugin.567plugin", "vetta-plugin.vettapkg"])("writes the declared npm archive %s", async (name) => {
+		const rootDir = await createNpmFixture(`release/${name}`);
 		const result = await createVettaPluginPackage({ rootDir, npmArchive: true });
 
-		expect(result.npmOutputPath).toBe(join(rootDir, "release", "vetta-plugin.vettapkg"));
-		expect(await readFile(result.npmOutputPath!)).toEqual(await readFile(result.outputPath));
+		expect(result.npmOutputPath).toBe(join(rootDir, "release", name));
+		expect((await readdir(join(rootDir, "release"))).sort()).toEqual([name, "npm-pack-test-0.2.0.567plugin"].sort());
+		const archive = await readFile(join(rootDir, "release", name));
+		expect(archive).toEqual(await readFile(result.outputPath));
+		const entries = unzipSync(archive);
+		expect(JSON.parse(Buffer.from(entries["plugin.json"]).toString())).toMatchObject({
+			id: "npm-pack-test",
+			version: "0.2.0",
+		});
+		expect(entries["dist/mf-manifest.json"]).toBeDefined();
+		expect(entries["dist/remoteEntry.js"]).toBeDefined();
+	});
+
+	it.each(["release/custom.567plugin", "other/vetta-plugin.vettapkg", "release/../release/567-plugin.567plugin"])(
+		"rejects nonstandard npm output paths before writing files: %s",
+		async (archive) => {
+			const rootDir = await createNpmFixture(archive);
+			await expect(createVettaPluginPackage({ rootDir, npmArchive: true })).rejects.toThrow("npm");
+			await expect(readdir(join(rootDir, "release"))).rejects.toMatchObject({ code: "ENOENT" });
+		},
+	);
+
+	it("keeps the npm archive opt-in", async () => {
+		const rootDir = await createNpmFixture("release/567-plugin.567plugin");
+		const result = await createVettaPluginPackage({ rootDir });
+		expect(result.npmOutputPath).toBeUndefined();
+		expect(await readdir(join(rootDir, "release"))).toEqual(["npm-pack-test-0.2.0.567plugin"]);
 	});
 
 	it("rejects npm package identity drift", async () => {
@@ -140,7 +169,7 @@ describe("createVettaPluginPackage", () => {
 					schemaVersion: 1,
 					type: "desktop-plugin",
 					pluginId: "identity-test",
-					archive: "release/vetta-plugin.vettapkg",
+					archive: "release/567-plugin.567plugin",
 				},
 			}),
 		);

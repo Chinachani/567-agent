@@ -21,7 +21,7 @@ import { recordAppMonitorEvent } from "../app-monitor/app-monitor-service.js";
 import { validateMcpConfig } from "../mcp-config-validation.js";
 import { ensureMcpFileMigrations } from "./migrations/index.js";
 
-/** 配置落在哪个文件：全局 `agent/mcp.json`，或项目根下的 `.vetta/mcp.json`。 */
+/** 配置落在哪个文件：全局 `agent/mcp.json`，或项目根下的 `.567agent/mcp.json`。 */
 export type McpConfigTarget = { readonly scope: "global" } | { readonly scope: "project"; readonly cwd: string };
 
 /** 调用方传入的目标：什么都不传是全局；只给 `cwd` 表示「也看看这个项目」，读操作按名字自动定位。 */
@@ -90,7 +90,7 @@ export async function writeMcpConfig(config: McpConfigData, target: McpConfigTar
 	await stopUnusedManagedMcpRuntimes(previous, next, stopOpenMarketplaceManagedMcpRuntime);
 }
 
-/** 只取 `.mcp.json` 一侧：把 `.vetta/mcp.json` 指向不存在的路径，加载器就只返回兼容文件的内容。 */
+/** 只取 `.mcp.json` 一侧：把 `.567agent/mcp.json` 指向不存在的路径，加载器就只返回兼容文件的内容。 */
 export async function readCompatMcpConfig(cwd: string): Promise<McpConfigData> {
 	if (isSshProjectUri(cwd) || !isAbsolute(cwd)) return { ...DEFAULT_MCP_CONFIG };
 	const source = new FileMcpConfigSource({
@@ -102,7 +102,7 @@ export async function readCompatMcpConfig(cwd: string): Promise<McpConfigData> {
 	});
 	const servers: McpConfigData["mcpServers"] = {};
 	for (const [name, server] of Object.entries(source.loadProject()?.mcpServers ?? {})) {
-		// 外部文件可能带有 Vetta 不认识的字段：逐个校验，认不出的只影响自己。
+		// 外部文件可能带有 567 Agent 不认识的字段：逐个校验，认不出的只影响自己。
 		try {
 			Object.assign(servers, validateMcpConfig({ mcpServers: { [name]: server } }).mcpServers);
 		} catch {
@@ -248,7 +248,7 @@ function explicitTarget(input: McpTargetInput | undefined): McpConfigTarget | un
 }
 
 const COMPAT_READ_ONLY_MESSAGE = (name: string) =>
-	`MCP server "${name}" is defined in the project's .mcp.json, which Vetta does not modify. Edit that file directly.`;
+	`MCP server "${name}" is defined in the project's .mcp.json, which 567 Agent does not modify. Edit that file directly.`;
 
 export class McpSettingsService {
 	private mutationQueue: Promise<void> = Promise.resolve();

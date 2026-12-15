@@ -1,4 +1,5 @@
 import type { UserMessageClipboardImageSource } from "@/shared/clipboard";
+import { localPathFromFileUrl } from "@/shared/file-protocol";
 
 function blobToDataUrl(blob: Blob): Promise<string> {
 	return new Promise((resolve, reject) => {
@@ -15,21 +16,9 @@ function blobToDataUrl(blob: Blob): Promise<string> {
 	});
 }
 
-function localPathFromVettaFileUrl(source: string): string | null {
-	try {
-		const url = new URL(source);
-		if (url.protocol !== "vetta-file:") return null;
-		let path = decodeURIComponent(url.pathname);
-		if (/^\/[A-Za-z]:\//.test(path)) path = path.slice(1);
-		return path || null;
-	} catch {
-		return null;
-	}
-}
-
 async function resolveImageSource(source: string): Promise<UserMessageClipboardImageSource> {
 	if (source.startsWith("data:image/")) return { kind: "data-url", dataUrl: source };
-	const localPath = localPathFromVettaFileUrl(source);
+	const localPath = localPathFromFileUrl(source);
 	if (localPath) return { kind: "file-path", path: localPath };
 	const response = await fetch(source);
 	if (!response.ok) throw new Error(`Failed to load clipboard image (${response.status})`);

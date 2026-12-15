@@ -14,44 +14,67 @@ import {
 	isConversationBusyAtom,
 	isReloadingMcpAtom,
 	pendingMcpElicitationsAtom,
+	pendingMessageEditAtom,
 	pendingPlanReviewsAtom,
 	pendingQuestionsAtom,
 	pendingScrollToEntryAtom,
+	pendingSessionCreationAtom,
+	pendingSessionOpenAtom,
 	pendingSessionSendAtom,
+	readSessionManagerFn,
 	retryProgressAtom,
 	sandboxPermissionDrawerAtom,
+	sendMessageFnRef,
 } from "@shared/store/atoms";
 import { messageQueueBySessionAtom, messageQueuePausedBySessionAtom } from "@shared/store/message-queue-atoms";
 import { showToast } from "@shared/store/toast-atoms";
-import { useAtomValue, useSetAtom, useStore } from "jotai";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { atom, useAtomValue, useSetAtom, useStore } from "jotai";
+import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { lastConversationMessage, projectTaskProgress } from "../services/task-progress";
+import { continuationExcerpt, lastConversationMessage, projectTaskProgress } from "../services/task-progress";
+
+type RecoveryAction = "continue" | "retry" | "history";
+const pendingRecoveryAtom = atom<ReadonlyMap<string, RecoveryAction>>(new Map());
+
+const taskStateAtom = atom((get) => {
+	const runtimeId = get(activeSessionAtom)?.runtimeId;
+	const messages = get(chatMessagesAtom);
+	const busy = get(isConversationBusyAtom);
+	const goal = runtimeId ? get(goalStateBySessionAtom)[runtimeId] : undefined;
+	const retry = get(retryProgressAtom);
+	const queued = runtimeId && get(messageQueueBySessionAtom).get(runtimeId)?.length;
+	const progress = projectTaskProgress({
+		messages,
+		busy,
+		goal,
+		retry,
+		preparing: get(pendingSessionSendAtom) !== null,
+		compacting: get(isCompactingAtom),
+		connecting: get(isReloadingMcpAtom),
+		question: Boolean(
+			runtimeId && (get(pendingQuestionsAtom)[runtimeId] || get(pendingMcpElicitationsAtom)[runtimeId]),
+		),
+		approval: Boolean(runtimeId && get(pendingPlanReviewsAtom)[runtimeId]),
+		permission: Boolean(runtimeId && get(sandboxPermissionDrawerAtom)?.runtimeId === runtimeId),
+		queuePaused: Boolean(runtimeId && queued && get(messageQueuePausedBySessionAtom).get(runtimeId)),
+		recoveryBlocked:
+			!runtimeId ||
+			Boolean(
+				queued || get(pendingMessageEditAtom) || get(pendingSessionOpenAtom) || get(pendingSessionCreationAtom),
+			),
+	});
+	return { runtimeId, busy, goal, retry, progress, latest: lastConversationMessage(messages) };
+});
 
 export function useTaskProgressModel() {
 	const { t } = useTranslation("chat");
 	const store = useStore();
 	const session = useAtomValue(activeSessionAtom);
-	const messages = useAtomValue(chatMessagesAtom);
-	const busy = useAtomValue(isConversationBusyAtom);
-	const compacting = useAtomValue(isCompactingAtom);
-	const connecting = useAtomValue(isReloadingMcpAtom);
-	const retry = useAtomValue(retryProgressAtom);
-	const preparing = useAtomValue(pendingSessionSendAtom) !== null;
-	const questions = useAtomValue(pendingQuestionsAtom);
-	const elicitations = useAtomValue(pendingMcpElicitationsAtom);
-	const approvals = useAtomValue(pendingPlanReviewsAtom);
-	const permission = useAtomValue(sandboxPermissionDrawerAtom);
-	const goals = useAtomValue(goalStateBySessionAtom);
-	const pausedQueues = useAtomValue(messageQueuePausedBySessionAtom);
-	const queues = useAtomValue(messageQueueBySessionAtom);
+	const { runtimeId, busy, goal, retry, progress, latest } = useAtomValue(taskStateAtom);
 	const deliveries = useAtomValue(conversationDeliveriesAtom);
 	const setConfirm = useSetAtom(confirmDialogAtom);
 	const setGoalOpen = useSetAtom(goalDialogOpenAtom);
-	const [pendingRuntimes, setPendingRuntimes] = useState<ReadonlySet<string>>(new Set());
-	const inFlight = useRef(new Set<string>());
-	const runtimeId = session?.runtimeId;
-	const goal = runtimeId ? goals[runtimeId] : undefined;
+	const pending = useAtomValue(pendingRecoveryAtom).get(runtimeId ?? "");
 	const [now, setNow] = useState(Date.now);
 	useEffect(() => {
 		if (!busy || !runtimeId) return;
@@ -59,97 +82,80 @@ export function useTaskProgressModel() {
 		const timer = setInterval(() => setNow(Date.now()), 1000);
 		return () => clearInterval(timer);
 	}, [busy, runtimeId]);
-	const latest = lastConversationMessage(messages);
 	const elapsedSeconds =
 		busy && latest?.kind === "agent" && latest.startedAt !== undefined
 			? Math.max(0, Math.floor((now - latest.startedAt) / 1000))
 			: undefined;
-	const progress = projectTaskProgress({
-		messages,
-		busy,
-		preparing,
-		compacting,
-		connecting,
-		retry,
-		goal,
-		question: Boolean(runtimeId && (questions[runtimeId] || elicitations[runtimeId])),
-		approval: Boolean(runtimeId && approvals[runtimeId]),
-		permission: Boolean(runtimeId && permission?.runtimeId === runtimeId),
-		queuePaused: Boolean(runtimeId && pausedQueues.get(runtimeId) && queues.get(runtimeId)?.length),
-	});
-	const resume = useCallback(() => {
-		if (!session || !progress?.canContinue || inFlight.current.has(session.runtimeId)) return;
-		const tail = lastConversationMessage(messages);
-		const target = {
-			runtimeId: session.runtimeId,
-			messageId: tail?.id,
-			phase: tail?.kind === "agent" ? tail.phase : undefined,
-			goalId: goal?.goalId,
-			goalStatus: goal?.status,
+	const recover = (action: RecoveryAction) => {
+		if (!runtimeId || !progress?.recovery || latest?.kind !== "agent" || pending || store.get(confirmDialogAtom))
+			return;
+		const valid = (): boolean => {
+			const current = store.get(taskStateAtom);
+			return (
+				current.runtimeId === runtimeId &&
+				current.progress?.recovery === progress.recovery &&
+				current.latest?.kind === "agent" &&
+				current.latest.id === latest.id &&
+				current.latest.turnId === latest.turnId &&
+				current.latest.phase === latest.phase &&
+				current.latest.blocks === latest.blocks &&
+				current.goal?.goalId === goal?.goalId &&
+				current.goal?.status === goal?.status
+			);
 		};
+		const retrying = action === "retry";
+		let confirmed = false;
 		setConfirm({
-			title: t("taskProgress.recoveryTitle"),
-			message: t("taskProgress.recoveryBody"),
-			confirmLabel: t("taskProgress.confirmContinue"),
-			cancelLabel: t("taskProgress.cancel"),
+			title: t(retrying ? "taskProgress.retryTitle" : "taskProgress.recoveryTitle"),
+			message: t(
+				retrying
+					? "taskProgress.retryBody"
+					: action === "continue"
+						? "taskProgress.partialBody"
+						: "taskProgress.recoveryBody",
+			),
+			confirmLabel: t(retrying ? "taskProgress.confirmRetry" : "taskProgress.confirmContinue"),
+			cancelLabel: retrying ? undefined : t("taskProgress.cancel"),
 			onConfirm: () => {
-				if (inFlight.current.has(target.runtimeId)) return;
-				const valid = (): boolean => {
-					const latest = lastConversationMessage(store.get(chatMessagesAtom));
-					return (
-						store.get(activeSessionAtom)?.runtimeId === target.runtimeId &&
-						!store.get(isConversationBusyAtom) &&
-						!store.get(isCompactingAtom) &&
-						!store.get(pendingQuestionsAtom)[target.runtimeId] &&
-						!store.get(pendingMcpElicitationsAtom)[target.runtimeId] &&
-						!store.get(pendingPlanReviewsAtom)[target.runtimeId] &&
-						store.get(sandboxPermissionDrawerAtom)?.runtimeId !== target.runtimeId &&
-						!(
-							store.get(messageQueuePausedBySessionAtom).get(target.runtimeId) &&
-							store.get(messageQueueBySessionAtom).get(target.runtimeId)?.length
-						) &&
-						latest?.id === target.messageId &&
-						latest?.kind === "agent" &&
-						latest.phase === target.phase &&
-						store.get(goalStateBySessionAtom)[target.runtimeId]?.goalId === target.goalId &&
-						store.get(goalStateBySessionAtom)[target.runtimeId]?.status === target.goalStatus &&
-						!latest.blocks.some(
-							(block) => block.type === "error" && block.details?.code?.toLowerCase() === "turn_persistence",
-						)
-					);
-				};
+				if (confirmed || store.get(pendingRecoveryAtom).has(runtimeId)) return;
+				confirmed = true;
 				if (!valid()) {
 					showToast({ variant: "info", message: t("taskProgress.changed") });
 					return;
 				}
-				inFlight.current.add(target.runtimeId);
-				setPendingRuntimes((previous) => new Set(previous).add(target.runtimeId));
+				store.set(pendingRecoveryAtom, (previous) => new Map(previous).set(runtimeId, action));
 				void (async () => {
 					await waitForCommittedPaint();
 					if (!valid()) {
 						showToast({ variant: "info", message: t("taskProgress.changed") });
 						return;
 					}
-					const currentGoal = store.get(goalStateBySessionAtom)[target.runtimeId];
-					if (currentGoal && ["paused", "blocked", "usage_limited"].includes(currentGoal.status))
-						await window.agent567.session.resumeGoal(target.runtimeId, currentGoal.goalId);
-					else await window.agent567.session.continue(target.runtimeId);
+					if (action === "continue") {
+						const excerpt = continuationExcerpt(latest);
+						const prompt = excerpt
+							? t("taskProgress.continueText", { excerpt: JSON.stringify(excerpt) })
+							: t("taskProgress.continueTools");
+						const send = readSessionManagerFn(sendMessageFnRef, "sendMessage");
+						const result = await send?.(prompt, { source: "continuation" });
+						if (!result || result.status === "failed") throw new Error("Continuation failed");
+					} else if (goal && ["paused", "blocked", "usage_limited"].includes(goal.status)) {
+						await window.agent567.session.resumeGoal(runtimeId, goal.goalId);
+					} else await window.agent567.session.continue(runtimeId);
 				})()
 					.catch(() => {
-						if (store.get(activeSessionAtom)?.runtimeId === target.runtimeId)
+						if (store.get(activeSessionAtom)?.runtimeId === runtimeId)
 							showToast({ variant: "error", message: t("taskProgress.recoveryFailed") });
 					})
 					.finally(() => {
-						inFlight.current.delete(target.runtimeId);
-						setPendingRuntimes((previous) => {
-							const next = new Set(previous);
-							next.delete(target.runtimeId);
+						store.set(pendingRecoveryAtom, (previous) => {
+							const next = new Map(previous);
+							next.delete(runtimeId);
 							return next;
 						});
 					});
 			},
 		});
-	}, [session, progress?.canContinue, messages, goal?.goalId, goal?.status, setConfirm, store, t]);
+	};
 	const openDeliveries = useCallback(() => {
 		if (!session) return;
 		const hidden = store.get(hiddenActivityTabsAtom);
@@ -182,8 +188,8 @@ export function useTaskProgressModel() {
 		goal,
 		retry,
 		deliveries: deliveries.length,
-		pending: Boolean(runtimeId && pendingRuntimes.has(runtimeId)),
-		resume,
+		pending,
+		recover,
 		openDeliveries,
 		openError,
 		openGoal: () => setGoalOpen(true),

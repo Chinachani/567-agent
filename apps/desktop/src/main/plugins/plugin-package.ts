@@ -17,15 +17,13 @@ import type {
 	PluginLocales,
 	PluginManifest,
 } from "../../preload/api-types/plugins.js";
+import { PLUGIN_PROTOCOL_SCHEME } from "../../shared/resource-protocols.js";
 import { effectivePluginCommands, effectivePluginPermissions } from "./plugin-permission-policy.js";
 
 interface PluginPackageLogger {
 	warn(message: string, error?: unknown): void;
 }
 
-export const VETTA_PLUGIN_PACKAGE_EXTENSION = ".567plugin";
-export const AGENT567_PLUGIN_PACKAGE_MIME_TYPE = "application/vnd.vetta.plugin+zip";
-export const LEGACY_PLUGIN_PACKAGE_EXTENSION = ".vettapkg";
 const MAX_PLUGIN_MANIFEST_BYTES = 1024 * 1024;
 
 export function resolvePluginIcon(
@@ -65,7 +63,7 @@ export function versionedPluginPath(version: string, relativePath: string): stri
 
 export function toInstalledPluginUrl(pluginId: string, version: string, relativePath: string): string {
 	const normalized = validatePluginRelativePath(relativePath, "path");
-	return `vetta-plugin://${pluginId}/${versionedPluginPath(version, normalized)}?v=${encodeURIComponent(version)}`;
+	return `${PLUGIN_PROTOCOL_SCHEME}://${pluginId}/${versionedPluginPath(version, normalized)}?v=${encodeURIComponent(version)}`;
 }
 
 /**

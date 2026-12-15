@@ -68,7 +68,8 @@ export class ShortcutScopeStack {
 	private listening = false;
 
 	private readonly onKeyDown = (event: KeyboardEvent): void => {
-		if (event.defaultPrevented) return;
+		// Chromium may send the IME confirmation key with keyCode 229 after compositionend.
+		if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
 
 		const ordered = this.scopes
 			.filter((scope) => (scope.enabled ? scope.enabled() : true))

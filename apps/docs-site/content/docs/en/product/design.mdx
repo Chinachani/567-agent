@@ -15,7 +15,7 @@ That makes it a good fit for product screens, landing pages, slides, and posters
 
 ## Entry point: the design gallery
 
-Open **More → Design** in the sidebar, or pin the entry so it stays visible. The gallery collects every `.vetd` design that sits directly in a project root: one card per project, with the last state of that canvas as its cover.
+Open **More → Design** in the sidebar, or pin the entry so it stays visible. The gallery collects every `.567d` design that sits directly in a project root: one card per project, with the last state of that canvas as its cover.
 
 <MediaFrame>
   <img src="/images/product/design-gallery.webp" alt="The 567 Agent design gallery showing existing design cards and available style templates" width="1920" height="1243" />
@@ -120,7 +120,7 @@ Exporting a package runs a build, so it takes a few seconds.
 A design is a directory, and it can live in git:
 
 <Files>
-  <Folder name="social-app.vetd" defaultOpen>
+  <Folder name="social-app.567d" defaultOpen>
     <File name="design.json" />
     <Folder name="frames" defaultOpen>
       <File name="index.tsx" />
@@ -140,14 +140,14 @@ A design is a directory, and it can live in git:
 - `design.json` is generated from the sources on every save; hand edits are overwritten.
 - A design has its own `package.json`. When something like a charting or Markdown library is needed, 567 Agent installs it into that design.
 
-Right-click a `.vetd` directory in the file tree to open it on the design canvas.
+Right-click a `.567d` or legacy `.vetd` directory in the file tree to open it on the design canvas.
 
 ## Troubleshooting
 
 - **The design engine fails to start**: if it reports that the managed Node runtime is unavailable, install Node under **Settings → Environments** and retry. A failed dependency install is usually a network problem.
 - **The style library will not load**: the first load requires a network connection. After a successful load, the catalog is cached locally and remains available offline. If no cache exists yet, create a blank design and refresh the library after reconnecting.
 - **A frame reports a build failure**: the source has an error. Hand that frame to 567 Agent and let it fix the reported line.
-- **A design is missing from the gallery**: confirm the `.vetd` directory sits at the project root and the project is not archived, then click **Refresh**.
+- **A design is missing from the gallery**: confirm the `.567d` or legacy `.vetd` directory sits at the project root and the project is not archived, then click **Refresh**.
 - **A card has no cover**: a design that has never been opened on this machine — freshly cloned or imported — has no cover yet. Open its canvas once.
 
 <Continue>

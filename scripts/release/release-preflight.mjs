@@ -19,6 +19,7 @@ import { candidateMetadataProblems, countSections } from "./candidate-metadata.m
 export { countSections } from "./candidate-metadata.mjs";
 import { requireReleasePreflight } from "./require-release-preflight.mjs";
 
+const repository = "Chinachani/567-agent";
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 /**
  * @param {object} facts
@@ -129,7 +130,7 @@ export function collectFacts({ root = repositoryRoot, tag, allowIrregular = fals
 	const latestReleased = latestReleasedVersion(tags.filter((t) => t !== resolvedTag));
 	let githubReleaseExists = null;
 	try {
-		execFileSync("gh", ["release", "view", resolvedTag, "--json", "tagName"], { cwd: root, stdio: "pipe" });
+		execFileSync("gh", ["release", "view", resolvedTag, "--repo", repository, "--json", "tagName"], { cwd: root, stdio: "pipe" });
 		githubReleaseExists = true;
 	} catch (error) {
 		const stderr = String(error?.stderr ?? "");
@@ -181,7 +182,7 @@ async function main(argv) {
 		process.env.GH_TOKEN ??
 		process.env.GITHUB_TOKEN ??
 		execFileSync("gh", ["auth", "token"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
-	await requireReleasePreflight({ repository: "Chinachani/567-agent", sha: facts.head, token });
+	await requireReleasePreflight({ repository, sha: facts.head, token });
 	console.log("\n版本、远端候选与同 SHA CI 预检通过。");
 }
 

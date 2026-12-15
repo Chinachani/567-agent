@@ -57,7 +57,7 @@ export function PluginI18nBoundary({ pluginId, children }: { pluginId: string; c
 		<__PluginI18nContext.Provider
 			value={{ locales: entry?.locales ?? {}, defaultLocale: entry?.defaultLocale ?? "zh" }}
 		>
-			<div className="contents" data-vetta-plugin-root={pluginId}>
+			<div className="contents" data-agent567-plugin-root={pluginId} data-vetta-plugin-root={pluginId}>
 				{children}
 			</div>
 		</__PluginI18nContext.Provider>
@@ -78,7 +78,7 @@ export function PluginInlineI18nBoundary({
 		<__PluginI18nContext.Provider
 			value={{ locales: entry?.locales ?? {}, defaultLocale: entry?.defaultLocale ?? "zh" }}
 		>
-			<span className="contents" data-vetta-plugin-root={pluginId}>
+			<span className="contents" data-agent567-plugin-root={pluginId} data-vetta-plugin-root={pluginId}>
 				{children}
 			</span>
 		</__PluginI18nContext.Provider>

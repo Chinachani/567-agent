@@ -1,5 +1,5 @@
 import { useSearch } from "@tanstack/react-router";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { LocalUsageRow, LocalUsageSnapshot } from "@/shared/local-usage-log";
 import type {
@@ -82,30 +82,37 @@ export function useUsageLogData() {
 	}, [search?.sessionId, search?.group, search?.model]);
 
 	// 从真实单一数据源加载日志
+	const revision = useRef(0);
 	const loadLogs = useCallback(async () => {
+		const request = ++revision.current;
 		try {
 			setLoadError(null);
 			const getLog = window.agent567?.api567?.getLocalUsageLog;
 			if (typeof getLog === "function") {
 				const snapshot: LocalUsageSnapshot = await getLog();
+				if (request !== revision.current) return;
 				setRawRows(snapshot?.rows || []);
 				setIsPartial(Boolean(snapshot?.partial));
 			} else {
 				throw new Error("Usage log reader unavailable");
 			}
 		} catch (error) {
+			if (request !== revision.current) return;
 			console.error("[useUsageLogData] Failed to load local usage log:", error);
 			setLoadError(error instanceof Error ? error.message : "load_failed");
-			setRawRows([]);
-			setIsPartial(false);
 		} finally {
-			setLoading(false);
-			setRefreshing(false);
+			if (request === revision.current) {
+				setLoading(false);
+				setRefreshing(false);
+			}
 		}
 	}, []);
 
 	useEffect(() => {
 		void loadLogs();
+		return () => {
+			revision.current++;
+		};
 	}, [loadLogs]);
 
 	const handleRefresh = useCallback(async () => {
@@ -223,6 +230,8 @@ export function useUsageLogData() {
 	// 汇总核心指标（完全由 filteredRecords 聚合，分母范围准确）
 	const metrics = useMemo<UsageMetricsSummary>(() => {
 		let totalTokens = 0;
+		let estimatedCostUsd = 0;
+		let estimatedCalls = 0;
 		let successCalls = 0;
 		let errorCalls = 0;
 		let abortedCalls = 0;
@@ -237,6 +246,10 @@ export function useUsageLogData() {
 		for (const r of filteredRecords) {
 			const tokens = tokensIn(r);
 			totalTokens += tokens;
+			if (r.estimatedCostUsd !== undefined) {
+				estimatedCostUsd += r.estimatedCostUsd;
+				estimatedCalls++;
+			}
 
 			const cache = getCacheHitParts(r);
 			if (cache) {
@@ -267,6 +280,8 @@ export function useUsageLogData() {
 		return {
 			totalTokens,
 			totalCalls,
+			estimatedCostUsd: estimatedCalls && Number.isFinite(estimatedCostUsd) ? estimatedCostUsd : undefined,
+			estimatedCalls,
 			successCalls,
 			errorCalls,
 			abortedCalls,

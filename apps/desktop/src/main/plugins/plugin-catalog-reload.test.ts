@@ -30,7 +30,7 @@ vi.mock("../logger.js", () => ({
 	getAppLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
 
-import { reloadPlugin } from "./plugin-catalog.js";
+import { listPlugins, reloadPlugin } from "./plugin-catalog.js";
 
 const PLUGIN_ID = "reload-service-test";
 const originalResourcesPath = Object.getOwnPropertyDescriptor(process, "resourcesPath");
@@ -120,16 +120,22 @@ afterAll(async () => {
 
 describe("reloadPlugin", () => {
 	it("applies updated managed service declarations when activating a pending version", async () => {
+		const registryPath = join(testPaths.home, "plugins-manifest.json");
+		const original = await readFile(registryPath, "utf-8");
+		expect(listPlugins().find((plugin) => plugin.id === PLUGIN_ID)?.entryUrl).toBe(createInstalledPlugin().entryUrl);
+		expect(await readFile(registryPath, "utf-8")).toBe(original);
+
 		const reloaded = reloadPlugin(PLUGIN_ID);
+		expect(reloaded.entryUrl).toContain(
+			`agent567-plugin://${PLUGIN_ID}/versions/2.0.0/dist/mf-manifest.json?v=2.0.0`,
+		);
 
 		expect(reloaded.activeVersion).toBe("2.0.0");
 		expect(reloaded.pendingVersion).toBeUndefined();
 		expect(reloaded.serviceProviders).toEqual([updatedService]);
 
-		const registry = JSON.parse(await readFile(join(testPaths.home, "plugins-manifest.json"), "utf-8")) as Record<
-			string,
-			InstalledPlugin
-		>;
+		const registry = JSON.parse(await readFile(registryPath, "utf-8")) as Record<string, InstalledPlugin>;
+		expect(registry[PLUGIN_ID]?.entryUrl).toBe(reloaded.entryUrl);
 		expect(registry[PLUGIN_ID]?.serviceProviders).toEqual([updatedService]);
 	});
 });

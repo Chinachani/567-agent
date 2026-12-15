@@ -1,5 +1,6 @@
 import type { DefaultConversationFilter } from "@shared/store/atoms";
 import { Button } from "@shared/components/ui/button";
+import { ipcErrorMessage } from "@shared/lib/ipc-error";
 import { confirmDialogAtom } from "@shared/store/atoms";
 import { DefaultSessionListView, DefaultSessionRowView } from "@vetta-org/theme-ui/project";
 import { useSetAtom } from "jotai";
@@ -166,7 +167,7 @@ export const DefaultSessionList = memo(function DefaultSessionList(props: Defaul
 				closeSelection();
 			}
 		} catch (error) {
-			setBatchMessage(error instanceof Error ? error.message : String(error));
+			setBatchMessage(ipcErrorMessage(error));
 		} finally {
 			setBusy(false);
 		}

@@ -9,6 +9,7 @@ import type {
 	PluginOcrProviderInvocationResult,
 } from "../../preload/api-types/plugins.js";
 import { PLUGIN_OCR_CHANNELS } from "../../shared/plugin-ipc.js";
+import { MEDIA_STREAM_URL } from "../../shared/resource-protocols.js";
 import { createEphemeralMediaToken, revokeEphemeralMediaToken } from "../media-token-store.js";
 import type { OcrProviderContext, OcrProviderRegistry } from "../ocr/ocr-provider-registry.js";
 import { isPluginNetworkHostAllowed } from "./plugin-network-service.js";
@@ -145,7 +146,7 @@ export class PluginOcrProviderHost {
 		const path = await invocation.context.getInputPath(requireString(inputIdValue, "OCR input id"));
 		const token = createEphemeralMediaToken(path, "application/octet-stream");
 		invocation.tokens.add(token);
-		return `vetta-media://local/stream?token=${token}`;
+		return `${MEDIA_STREAM_URL}?token=${token}`;
 	}
 
 	async uploadInput(

@@ -1,4 +1,4 @@
-# @vetta-org/plugin-cli
+# 567 Agent plugin manager
 
 Create, document and install 567 Agent plugins from any directory.
 
@@ -7,11 +7,11 @@ Create, document and install 567 Agent plugins from any directory.
 ```bash
 npx @vetta-org/plugin-cli init --id my-plugin --name "My Plugin"
 cd my-plugin && npm install
-npm run install:vetta      # build → pack → install into the running Desktop
+npm run install:567      # build → pack → install into the running Desktop
 ```
 
 The scaffold includes an `AGENTS.md` brief so a coding agent can pick the project up without any
-host-side setup. Inside a marketplace hub (a repository with `.vetta/marketplace.json`), add the new
+host-side setup. Inside a marketplace hub (a repository with `.567agent/marketplace.json`), add the new
 plugin to the index when it is ready for publication; `init` leaves the index unchanged.
 
 ## Update an existing project
@@ -28,7 +28,7 @@ is purely derived and holds no user content — leaving source, manifest and con
 the id and display name from the `plugin.json` already on disk. At a marketplace root it rewrites the
 hub brief instead.
 
-It refuses to overwrite a brief that carries no `vetta-guide-revision` marker — that file is
+It refuses to overwrite a brief that lacks both the `agent567-guide-revision` and legacy `vetta-guide-revision` markers — that file is
 indistinguishable from a hand-written one, and a marketplace root often holds a hand-written spec.
 Use `--dry-run` to print the current template for manual merging, or `--force` to replace the file
 outright.
@@ -57,10 +57,15 @@ npx @vetta-org/plugin-cli init hub \
 Creates the index skeleton, the `abilities/` layout, a repository-level `AGENTS.md`, and a CI
 workflow running `sync --check`. Add abilities with `init` inside `abilities/plugins/<slug>`.
 
+New hubs use `.567agent/marketplace.json`. The scaffold links `.vetta/marketplace.json` to it for
+older CLI releases. Windows can use a local hard link if symlinks require additional privileges.
+Existing hubs with only `.vetta/marketplace.json` keep using that file. If both paths exist,
+this CLI prefers `.567agent/marketplace.json` within the nearest hub.
+
 ## Keep a marketplace repository honest
 
 ```bash
-npx @vetta-org/plugin-cli sync           # reconcile .vetta/marketplace.json with the ability directories
+npx @vetta-org/plugin-cli sync           # reconcile .567agent/marketplace.json with the ability directories
 npx @vetta-org/plugin-cli sync --check   # report only, non-zero exit — for CI
 ```
 
@@ -69,11 +74,11 @@ remotely: the host refuses to sync an entry whose version differs from the packa
 install a plugin whose built entry is missing from the published directory, and clients silently
 skip an update when `marketplaceVersion` did not change. `sync` reconciles all three.
 
-For marketplace schema v3, a plugin may instead list immutable `releases[]` with HTTPS `.vettapkg` URLs
+For marketplace schema v3, a plugin may instead list immutable `releases[]` with HTTPS `.567plugin` URLs
 and SHA-256 digests. Its `source.path` then contains presentation files only. `sync --check`
 checks release metadata and reconciles the catalog version with the highest release; the
 Desktop installation verifies the downloaded package. Before advancing a stable marketplace ref,
-run the publication check from a fixed `open-vetta` checkout as described in
+run the publication check from a fixed `567-agent` checkout as described in
 [`docs/open-marketplace.md`](../../../docs/open-marketplace.md).
 
 ## Find the manual
@@ -98,18 +103,18 @@ the chain that cannot be out of date — when it disagrees with a checked-in bri
 Install an npm-distributed plugin into the running 567 Agent app:
 
 ```bash
-npx @vetta-org/plugin-cli add @example/vetta-plugin-demo
+npx @vetta-org/plugin-cli add @example/demo
 ```
 
 The npm package is fetched with lifecycle scripts disabled. The CLI extracts only the archive declared by
-`package.json#vetta`, then asks the running Desktop host to validate, approve, and install it. It never writes
+`package.json#agent567` (or the legacy `vetta` field), then asks the running Desktop host to validate, approve, and install it. It never writes
 `~/.567agent/plugins` directly.
 
 Local archives and HTTP(S) archives use the same command:
 
 ```bash
-npx @vetta-org/plugin-cli add ./release/demo-1.0.0.vettapkg
-npx @vetta-org/plugin-cli add https://example.com/demo-1.0.0.vettapkg
+npx @vetta-org/plugin-cli add ./release/demo-1.0.0.567plugin
+npx @vetta-org/plugin-cli add https://example.com/demo-1.0.0.567plugin
 ```
 
 When an update is installed as a pending version, apply it through the running Desktop host instead of
@@ -130,17 +135,22 @@ The published plugin package must include a standard Desktop plugin archive and 
 
 ```json
 {
-  "name": "@example/vetta-plugin-demo",
+  "name": "@example/demo",
   "version": "1.0.0",
-  "files": ["release/vetta-plugin.vettapkg"],
-  "vetta": {
+  "files": ["release/567-plugin.567plugin"],
+  "agent567": {
     "schemaVersion": 1,
     "type": "desktop-plugin",
     "pluginId": "demo",
-    "archive": "release/vetta-plugin.vettapkg"
+    "archive": "release/567-plugin.567plugin"
   }
 }
 ```
 
-`@vetta-org/plugin-vite` can create both the versioned archive and this stable npm archive with
-`package: { npmArchive: true }`.
+Set `package: { npmArchive: true }` in `vettaPluginFederation` to write a byte-identical copy of
+the versioned archive at the declared stable path. Projects declaring `release/vetta-plugin.vettapkg`
+can still build with that path. To migrate, update `files` and `agent567.archive` together, rebuild
+and verify the archive with `npm pack --dry-run --ignore-scripts`.
+
+The CLI reads the declared relative path from published packages, including legacy `.vettapkg`
+and `.zip` files. A missing archive fails installation even when the tarball contains another archive.

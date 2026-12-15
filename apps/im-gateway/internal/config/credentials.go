@@ -13,8 +13,8 @@ import (
 
 // Keychain service identifier. The same string is used for every secret the
 // gateway stores so listing the keychain entries is easy for users.
-// Keep the service name stable to continue reading secrets stored by older builds.
-const keychainService = "vetta-im-gateway"
+// Legacy secrets are consulted only when the current entry is absent.
+const keychainService = "567-agent-im-gateway"
 
 // File credentials live alongside config.yaml. Loaded only when keychain is
 // unavailable or empty for a given key.
@@ -196,6 +196,9 @@ func loadCredentialsFile(path string) (credentialsFileShape, bool, error) {
 // Tests inject a fake by reassigning this var.
 var keyringGet = func(key string) (string, error) {
 	v, err := keyring.Get(keychainService, key)
+	if errors.Is(err, keyring.ErrNotFound) {
+		v, err = keyring.Get("vetta-im-gateway", key)
+	}
 	if err != nil {
 		if errors.Is(err, keyring.ErrNotFound) {
 			return "", nil

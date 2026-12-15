@@ -7,7 +7,7 @@ const PACKAGED_SMOKE_PATTERNS = [
 	/^apps\/desktop\/src\/renderer\/(shared\/components\/ModelSelect\/|domains\/conversation\/(components\/(ModelSelector|model-selector-footer)\.tsx|hooks\/useModelSelectorModel\.ts)$)/,
 	/^packages\/theme-ui\/src\/chat\/ModelSelector(Trigger|View)\.tsx$/,
 	/^scripts\/quality\/desktop-packaging-scope\.mjs$/,
-	/^packages\/plugins\/presets\/vetta-ui-design\/(src|engine)\//,
+	/^packages\/plugins\/presets\/agent567-ui-design\/(src|engine)\//,
 	/^apps\/desktop\/scripts\/(test-canvas-gestures\.mjs|fixtures\/canvas-gestures\.jsx)$/,
 	/^packages\/theme-ui\/src\/chat\/TaskProgressView\.tsx$/,
 	/^apps\/desktop\/src\/renderer\/domains\/conversation\/(components\/SessionTaskProgress\.tsx|hooks\/useTaskProgressModel\.ts)$/,

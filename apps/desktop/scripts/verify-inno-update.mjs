@@ -35,10 +35,10 @@ async function runInstaller(installerPath, storeRoot, version) {
 		"/NOCLOSEAPPLICATIONS",
 		"/NORESTARTAPPLICATIONS",
 		"/SP-",
-		"/VETTAUPDATE=true",
-		`/VETTASTOREROOT=${storeRoot}`,
-		`/VETTADATAROOT=${storeRoot}`,
-		`/VETTAPROGRESS=${progressPath}`,
+		"/AGENT567UPDATE=true",
+		`/AGENT567STOREROOT=${storeRoot}`,
+		`/AGENT567DATAROOT=${storeRoot}`,
+		`/AGENT567PROGRESS=${progressPath}`,
 	];
 	await runInnoInstaller({ installerPath, args, logPath });
 	return logPath;

@@ -1,4 +1,13 @@
-import type { Api567BilledSnapshot, LocalUsageCallDetail, LocalUsageSnapshot } from "../../shared/local-usage-log.js";
+import type { CenterAccess, CenterRequest, CenterResult } from "../../shared/account-center.js";
+import type { BillingRate } from "../../shared/billing-rate.js";
+import type { DeviceGrantApi } from "../../shared/device-grant.js";
+import type {
+	Api567BilledSnapshot,
+	Api567SiteUsage,
+	LocalUsageCallDetail,
+	LocalUsageSnapshot,
+	SiteUsageQuery,
+} from "../../shared/local-usage-log.js";
 import type { Api567RouteCatalog, Api567RouteId, Api567RouteProbe } from "../../shared/service-routes.js";
 
 export interface Api567GroupInfo {
@@ -11,7 +20,9 @@ export interface Api567GroupInfo {
 	imageModels?: string[];
 }
 
-export interface Api567Status {
+export interface Api567Status extends CenterAccess {
+	billing?: BillingRate;
+	accountGeneration?: number;
 	serviceRouteError?: boolean;
 	serviceRoute?: Api567RouteId;
 	serviceRoutes?: Api567RouteCatalog;
@@ -44,9 +55,11 @@ export interface Api567ModelSyncResult {
 	groups: "synced" | "failed" | "skipped";
 }
 
-export interface Api567Api {
+export interface Api567Api extends DeviceGrantApi {
+	accountCenter(input: CenterRequest): Promise<CenterResult>;
 	getLocalUsageLog(): Promise<LocalUsageSnapshot>;
 	getLocalUsageCallDetail(id: string): Promise<LocalUsageCallDetail | null>;
+	getSiteUsage(query: SiteUsageQuery): Promise<Api567SiteUsage>;
 	getBilledUsage(): Promise<Api567BilledSnapshot>;
 	refreshServiceRoutes(force?: boolean): Promise<Api567RouteCatalog>;
 	probeServiceRoute(route: Api567RouteId, requestId: string): Promise<Api567RouteProbe>;

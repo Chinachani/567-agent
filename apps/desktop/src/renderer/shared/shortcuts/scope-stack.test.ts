@@ -45,6 +45,26 @@ describe("ShortcutScopeStack", () => {
 		expect(appRun).not.toHaveBeenCalled();
 	});
 
+	test("leaves IME confirmation, candidate navigation and cancellation to the input method", () => {
+		const stack = new ShortcutScopeStack();
+		const run = vi.fn();
+		stack.register({
+			id: "picker",
+			kind: "overlay",
+			getBindings: () => ["enter", "arrowdown", "escape"].map((key) => ({ key, run })),
+		});
+		for (const key of ["Enter", "ArrowDown", "Escape"]) {
+			const event = new KeyboardEvent("keydown", { key, isComposing: true, cancelable: true });
+			stack.handleKeyDownForTests(event);
+			expect(event.defaultPrevented).toBe(false);
+		}
+		stack.handleKeyDownForTests(new KeyboardEvent("keydown", { key: "Enter", keyCode: 229 }));
+		expect(run).not.toHaveBeenCalled();
+		stack.handleKeyDownForTests(fakeKeyEvent("Enter"));
+		expect(run).toHaveBeenCalledOnce();
+		stack.resetForTests();
+	});
+
 	test("later registration wins within same kind", () => {
 		const stack = new ShortcutScopeStack();
 		const first = vi.fn();

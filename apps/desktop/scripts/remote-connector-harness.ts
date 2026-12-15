@@ -1,8 +1,13 @@
 import { RemoteConnection, WebSocketRemoteTransport } from "@567agent/remote-control";
-import { DesktopRemoteConnector, type DesktopRemoteOperations } from "../src/main/remote-control/desktop-remote-connector.js";
+import type { DesktopRemoteOperations } from "../src/main/remote-control/desktop-remote-connector.js";
 
+import "./remote-connector-harness-env.mjs";
+const { DesktopRemoteConnector } = await import("../src/main/remote-control/desktop-remote-connector.js");
+
+const port = Number(process.env.AGENT567_FAKE_RELAY_PORT ?? 8787);
+if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid local relay port");
 const connection = new RemoteConnection(
-	new WebSocketRemoteTransport("ws://127.0.0.1:8787/relay/mobile-desktop-e2e/desktop"),
+	new WebSocketRemoteTransport(`ws://127.0.0.1:${port}/relay/mobile-desktop-e2e/desktop`),
 	{
 		role: "desktop",
 		deviceId: "desktop-harness",
@@ -18,6 +23,7 @@ const operations: DesktopRemoteOperations = {
 	openSession: async (sessionId) => ({ sessionId }),
 	prompt: async function* (_sessionId, text) {
 		yield { type: "delta", text: `desktop:${text}` };
+		yield { type: "state", payload: { state: "completed" } };
 	},
 	abort: async () => undefined,
 	resume: async () => undefined,

@@ -48,7 +48,7 @@ Pi source module
 ## 交付物导航
 
 1. [兼容目标与功能范围](01-compatibility-scope.md)
-2. [Vetta 原生能力先行方案](07-vetta-native-first.md)
+2. [Vetta 原生能力先行方案](07-agent567-native-first.md)
 3. [目标架构与模块划分](02-target-architecture.md)
 4. [TypeBox、Zod 与运行时校验策略](03-schema-and-validation.md)
 5. [加载、生命周期与功能适配](04-runtime-semantics.md)

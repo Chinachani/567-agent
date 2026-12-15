@@ -14,6 +14,7 @@ import org.agent567.android.app.*
 import org.agent567.android.core.auth.InMemoryTokenStore
 import org.agent567.android.core.model.ChatRole
 import org.agent567.android.core.net.NetworkAvailability
+import org.agent567.android.data.session.InMemoryMessageImageFileStore
 import org.agent567.android.data.session.SettingsSessionStore
 import org.agent567.android.domain.session.*
 import org.agent567.android.ui.AppViewModel
@@ -47,7 +48,7 @@ class ImageGenerationFlowHostTest {
                 path.startsWith("/v1/images/") -> """{"choices":[{"message":{"content":"All done: [download](https://example.test/fake.png)"}}]}"""
                 path == "/api/user/models" -> """{"success":true,"data":["test-model","gpt-image-2"]}"""
                 path == "/api/user/self" -> """{"success":true,"data":{"id":7,"username":"test","quota":500000,"group":"default"}}"""
-                path == "/api/user/groups" -> """{"success":true,"data":{"":{"desc":"","ratio":1}}}"""
+                path == "/api/user/self/groups" -> """{"success":true,"data":{"":{"desc":"","ratio":1}}}"""
                 else -> """{"success":true,"data":{}}"""
             }
             val bytes = body.toByteArray()
@@ -62,13 +63,7 @@ class ImageGenerationFlowHostTest {
             activeImageModel = "gpt-image-2"
         }
         val storage = MapSettings()
-        val imageFiles = object : MessageImageFileStore {
-            val files = mutableMapOf<String, ByteArray>()
-            override fun writeBytes(key: String, bytes: ByteArray): Boolean { files[key] = bytes.copyOf(); return true }
-            override fun writeBase64(key: String, base64Data: String): Boolean = writeBytes(key, kotlin.io.encoding.Base64.decode(base64Data))
-            override fun readBytes(key: String): ByteArray? = files[key]?.copyOf()
-            override fun delete(key: String) { files.remove(key) }
-        }
+        val imageFiles = InMemoryMessageImageFileStore()
         val store = SettingsSessionStore(storage, Dispatchers.IO, imageFiles)
         val container = AppContainer(preferences, InMemoryTokenStore("sk-isolated", "sk-isolated"), store,
             networkAvailability = MutableStateFlow(NetworkAvailability.Available), loadServiceRoutes = { emptyList() })

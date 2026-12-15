@@ -20,6 +20,7 @@ class ResultInboxCoordinator(
     private val sessions: SessionStore,
     private val gateway: RemoteConversationGateway,
     private val running: () -> Set<String>,
+    private val userId: () -> Long,
     private val canRefresh: () -> Boolean = { true },
 ) {
     val results = store.results
@@ -41,7 +42,7 @@ class ResultInboxCoordinator(
             try {
                 store.load()
                 val unreadable = mutableSetOf<String>()
-                val local = readLocalTaskResults(sessions, running()) { unreadable += it }
+                val local = readLocalTaskResults(sessions, running(), userId()) { unreadable += it }
                 if (unreadable.isNotEmpty()) notices += Str.resultInboxPartial
                 store.replaceSource(null, local + store.results.value.filter { it.deviceId == null && it.sessionId in unreadable })
                 for (device in gateway.devices.value.filter { it.status == DeviceStatus.Online }) {

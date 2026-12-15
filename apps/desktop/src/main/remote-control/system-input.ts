@@ -12,6 +12,7 @@ export interface RemoteCaptureTarget {
 	readonly y: number;
 	readonly width: number;
 	readonly height: number;
+	readonly soleMonitor?: boolean;
 }
 
 export interface SystemInputAdapter {
@@ -100,13 +101,11 @@ function unsupportedInputAdapter(reason: NonNullable<SystemInputAdapter["unsuppo
 	};
 }
 
-function createWindowsInputAdapter(): SystemInputAdapter {
-	// Loaded lazily so Linux/macOS builds do not resolve the native DLL binding.
-	const koffi = createRequire(import.meta.url)("koffi") as typeof Koffi;
-	const user32 = koffi.load("user32.dll");
+export function windowsInputType(koffi: typeof Koffi) {
+	// Win32 LONG stays 32 bits even on x64 and ARM64.
 	const MOUSEINPUT = koffi.struct({
-		dx: "long",
-		dy: "long",
+		dx: "int32_t",
+		dy: "int32_t",
 		mouseData: "uint32_t",
 		dwFlags: "uint32_t",
 		time: "uint32_t",
@@ -124,13 +123,19 @@ function createWindowsInputAdapter(): SystemInputAdapter {
 		wParamL: "uint16_t",
 		wParamH: "uint16_t",
 	});
-	const INPUT = koffi.struct("INPUT", {
+	// Anonymous types allow a second pairing in the same process to bind user32 again.
+	return koffi.struct({
 		type: "uint32_t",
 		u: koffi.union({ mi: MOUSEINPUT, ki: KEYBDINPUT, hi: HARDWAREINPUT }),
 	});
-	const SendInput = user32.func("uint32 __stdcall SendInput(uint32, _In_ INPUT *, int)");
-	const SetCursorPos = user32.func("int __stdcall SetCursorPos(int, int)");
-	const GetSystemMetrics = user32.func("int __stdcall GetSystemMetrics(int)");
+}
+
+function createWindowsInputAdapter(): SystemInputAdapter {
+	// Loaded lazily so Linux/macOS builds do not resolve the native DLL binding.
+	const koffi = createRequire(import.meta.url)("koffi") as typeof Koffi;
+	const user32 = koffi.load("user32.dll");
+	const INPUT = windowsInputType(koffi);
+	const SendInput = user32.func("__stdcall", "SendInput", "uint32", ["uint32", koffi.pointer(INPUT), "int"]);
 	const MapVirtualKey = user32.func("uint32 __stdcall MapVirtualKeyW(uint32, uint32)");
 
 	const wheel = discreteWheel(120);
@@ -146,20 +151,7 @@ function createWindowsInputAdapter(): SystemInputAdapter {
 		apply(message) {
 			if (!enabled) return;
 			if (message.type === "pointer.move" || message.type === "pointer.button") {
-				const width = GetSystemMetrics(0);
-				const height = GetSystemMetrics(1);
-				SetCursorPos(
-					Math.round(message.x * Math.max(1, width - 1)),
-					Math.round(message.y * Math.max(1, height - 1)),
-				);
-				if (message.type === "pointer.button") {
-					const flags = buttonFlag(message.button, message.action);
-					SendInput(
-						1,
-						{ type: 0, u: { mi: { dx: 0, dy: 0, mouseData: 0, dwFlags: flags, time: 0, dwExtraInfo: 0 } } },
-						koffi.sizeof(INPUT),
-					);
-				}
+				SendInput(1, { type: 0, u: { mi: windowsPointerInput(message) } }, koffi.sizeof(INPUT));
 				return;
 			}
 			if (message.type === "pointer.scroll") {
@@ -411,17 +403,22 @@ function createLinuxX11InputAdapter(): SystemInputAdapter {
 }
 
 /** One Android wheel notch is 40 logical units; tiny touch deltas carry into the next event. */
-function discreteWheel(unitsPerNotch: number) {
+export function discreteWheel(unitsPerNotch: number) {
+	const logicalUnitsPerNotch = 40;
 	let restX = 0,
 		restY = 0;
 	return {
 		take(dx: number, dy: number): [number, number] {
-			restX += (dx * unitsPerNotch) / 40;
-			restY += (dy * unitsPerNotch) / 40;
-			const x = Math.trunc(restX),
-				y = Math.trunc(restY);
-			restX -= x;
-			restY -= y;
+			// A partial notch from the previous direction must not swallow a reverse step.
+			if (dx * restX < 0) restX = 0;
+			if (dy * restY < 0) restY = 0;
+			// Accumulate before dividing. Ten 4-unit reports would otherwise sum to just below one notch.
+			restX += dx * unitsPerNotch;
+			restY += dy * unitsPerNotch;
+			const x = Math.trunc(restX / logicalUnitsPerNotch);
+			const y = Math.trunc(restY / logicalUnitsPerNotch);
+			restX -= x * logicalUnitsPerNotch;
+			restY -= y * logicalUnitsPerNotch;
 			return [x, y];
 		},
 		reset() {
@@ -599,6 +596,20 @@ export function linuxKeySym(code: string): string {
 			} as Record<string, string>
 		)[code] ?? code
 	);
+}
+
+/** Send position and button as a single primary-screen event, independent of logical DPI. */
+export function windowsPointerInput(message: Extract<RemoteInputMessage, { type: "pointer.move" | "pointer.button" }>) {
+	const moveAbsolute = 0x0001 | 0x8000;
+	const button = message.type === "pointer.button" ? buttonFlag(message.button, message.action) : 0;
+	return {
+		dx: Math.round(message.x * 65535),
+		dy: Math.round(message.y * 65535),
+		mouseData: 0,
+		dwFlags: moveAbsolute | button,
+		time: 0,
+		dwExtraInfo: 0,
+	};
 }
 
 function buttonFlag(button: "left" | "middle" | "right", action: "down" | "up"): number {

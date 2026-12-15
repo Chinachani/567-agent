@@ -35,7 +35,7 @@ vi.mock("node:https", async () => {
 						const group = url.searchParams.get("group");
 						let status = 200;
 						let data: unknown;
-						if (url.pathname === "/api/user/groups") {
+						if (url.pathname === "/api/user/self/groups") {
 							data = { 反重力Gemini: { ratio: 1 }, "chat GPT pro": { ratio: 1 } };
 						} else if (url.pathname === "/v1/models") {
 							state.compatibleHeaders.push(options.headers);
@@ -395,4 +395,42 @@ it("keeps drawing aliases in the image catalog and out of conversation defaults"
 		"seedream-v5.5",
 	]);
 	expect(service.getImageModel()).toBe("nano-banana-2.1");
+});
+
+it("routes proxy aliases into the image list while retaining chat and vision in the same group", async () => {
+	state.listedModels = [
+		{ id: "gateway", modelId: "edge/gemini-3-pro-image/hd", output: ["text", "image"] },
+		{ id: "proxy/banana_pro/4k", output: ["text"] },
+		{ id: "alias", display_name: "绘图专用" },
+		{ id: "normal", input: ["image"], output: ["text"] },
+		"gemini-vision-ocr",
+		"gemini-3.8-flash-high",
+	];
+	await api.syncLatestModels();
+	const group = (await api.getStatus()).groups?.find((g) => g.name === "反重力Gemini");
+	expect(group?.models).toEqual(["normal", "gemini-vision-ocr", "gemini-3.8-flash-high"]);
+	expect(group?.imageModels).toEqual(["gateway", "proxy/banana_pro/4k", "alias"]);
+	expect(await api.setActiveGroup("反重力Gemini", "gateway")).toMatchObject({ success: false });
+	expect(await api.setImageGroup("反重力Gemini")).toMatchObject({ success: true });
+	expect(await api.setImageModel("gateway")).toMatchObject({ success: true });
+	expect((await api.getStatus()).imageModel).toBe("gateway");
+});
+
+it("reclassifies old local model records before presenting or reselecting the saved default", async () => {
+	const path = join(state.home, "models.json");
+	const config = JSON.parse(readFileSync(path, "utf8"));
+	config.defaultModel = "567api_gemini_sale/legacy";
+	config.providers["567api_gemini_sale"].models = [
+		{ id: "legacy", modelId: "proxy/gpt-image-2", output: ["text", "image"] },
+		{ id: "chat" },
+	];
+	writeFileSync(path, JSON.stringify(config));
+	const status = await api.getStatus();
+	const group = status.groups?.find((g) => g.name === "反重力Gemini");
+	expect(group?.models).toEqual(["chat"]);
+	expect(group?.imageModels).toEqual(["legacy"]);
+	expect(status.activeModel).toBeUndefined();
+	expect(await api.setActiveGroup("反重力Gemini", "legacy")).toMatchObject({ success: false });
+	expect(await api.setActiveGroup("反重力Gemini")).toMatchObject({ success: true });
+	expect((await api.getStatus()).activeModel).toBe("chat");
 });

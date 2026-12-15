@@ -20,6 +20,9 @@ data class RemoteSessionModelCatalog(
     val models: List<LlmModel>,
     val lastUserMessageId: String? = null,
     val serviceRoute: String? = null,
+    val currentModelUnavailable: Boolean = false,
+    val currentReasoningLevel: String? = null,
+    val supportsReasoningSelection: Boolean = false,
 )
 
 data class RemoteDesktopSessionSummary(
@@ -85,7 +88,15 @@ data class RemotePromptFileAttachment(
     val bytes: ByteArray,
 )
 
+data class DesktopQuestionUpdate(
+    val pending: ChatStreamEvent.UserInputRequired? = null,
+    val resolvedRequestId: String? = null,
+)
+
 interface RemoteConversationGateway {
+    fun observeDesktopQuestions(localSessionId: String, remoteSessionId: String): Flow<DesktopQuestionUpdate> =
+        kotlinx.coroutines.flow.emptyFlow()
+
     suspend fun uploadDesktopFile(deviceId: String, remoteSessionId: String, file: RemotePromptFileAttachment, onProgress: (Int, Int) -> Unit): String = throw org.agent567.android.domain.session.RemoteFilesUnsupportedException()
     suspend fun readTaskResults(deviceId: String): org.agent567.android.domain.followup.TaskResultSnapshot? = null
     suspend fun listDesktopFiles(localSessionId: String, remoteSessionId: String, path: String, offset: Int = 0): org.agent567.android.domain.session.RemoteSessionFilePage? = null
@@ -105,6 +116,8 @@ interface RemoteConversationGateway {
     suspend fun setDesktopAutoCompaction(localSessionId: String, remoteSessionId: String, enabled: Boolean): org.agent567.android.domain.session.ChatContextSnapshot? = null
 
     val devices: StateFlow<List<DesktopDevice>>
+
+    fun deviceIdForPairing(mobileDeviceId: String): String? = devices.value.singleOrNull()?.id
 
     suspend fun connect(target: String): Boolean
 
@@ -171,6 +184,14 @@ interface RemoteConversationGateway {
         localSessionId: String,
         remoteSessionId: String,
         modelId: String,
+    ): RemoteSessionModelCatalog? = null
+
+    /** A null level explicitly restores the model default. Model-only selection omits the level. */
+    suspend fun selectDesktopReasoning(
+        localSessionId: String,
+        remoteSessionId: String,
+        modelKey: String,
+        reasoningLevel: String?,
     ): RemoteSessionModelCatalog? = null
 
     suspend fun readDesktopPromptSuggestions(localSessionId: String, remoteSessionId: String): List<String>? = null

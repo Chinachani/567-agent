@@ -1,4 +1,5 @@
-import { Api567AccountDialog, useApi567, useApi567BilledUsage } from "@domains/api567";
+import { AccountCenterDialog, Api567AccountDialog, useApi567, useApi567BilledUsage } from "@domains/api567";
+import { accountBalance } from "@domains/api567/format-balance";
 import { Button } from "@shared/components/ui/button";
 import {
 	DropdownMenu,
@@ -23,7 +24,7 @@ import {
 	useSyncUpdateOnOpen,
 } from "./settings-menu/useSettingsMenuModel";
 
-type Panel = "account" | null;
+type Panel = "account" | "center" | null;
 
 function SidebarAccountSummary({
 	status,
@@ -38,6 +39,11 @@ function SidebarAccountSummary({
 	const { snapshot, loading, locked, refresh } = useApi567BilledUsage(status.isLoggedIn);
 	const locale = i18n.resolvedLanguage || undefined;
 	const state = loading ? "loading" : (snapshot?.status ?? "unavailable");
+	const spend = snapshot?.quota == null && snapshot?.usd == null ? undefined : accountBalance({
+		quota: snapshot?.billing || status.billing || snapshot?.usd == null ? snapshot?.quota : undefined,
+		quotaUsd: snapshot?.usd,
+		billing: snapshot?.billing ?? status.billing,
+	});
 	const asOf = snapshot?.checkedAt == null
 		? ""
 		: t("usageBill.asOf", { time: new Date(snapshot.checkedAt).toLocaleString(locale) });
@@ -51,12 +57,7 @@ function SidebarAccountSummary({
 			balanceLabel={t("api567Account.quota")}
 			balanceValue={quota}
 			spendLabel={t("usageBill.today")}
-			spendValue={snapshot?.usd == null ? undefined : new Intl.NumberFormat(locale, {
-				style: "currency",
-				currency: "USD",
-				maximumFractionDigits: 6,
-			}).format(snapshot.usd)}
-			spendDetail={snapshot?.quota == null ? undefined : t("usageBill.units", { amount: snapshot.quota.toLocaleString(locale) })}
+			spendValue={spend}
 			statusText={[t(`usageBill.${state}`), asOf].filter(Boolean).join(" ")}
 			loading={loading}
 			canRefresh={!loading && !locked}
@@ -104,7 +105,7 @@ export function SidebarAccountMenu({ className }: { className?: string }): JSX.E
 	const setConfirm = useSetAtom(confirmDialogAtom);
 	const ThemedSettingsMenuItem = useThemeComponent("sidebar.settingsTrigger", SettingsMenuItem);
 	const name = status.isLoggedIn ? status.username || t("api567Account.fallbackName") : t("sidebarAccount.guest");
-	const quota = `$${(status.quotaUsd ?? 0).toFixed(2)}`;
+	const quota = accountBalance(status);
 	const balance = status.isLoggedIn ? t("sidebarAccount.balance", { amount: quota }) : t("sidebarAccount.notSignedIn");
 
 	const closeFocus = (event: Event) => {
@@ -199,6 +200,10 @@ export function SidebarAccountMenu({ className }: { className?: string }): JSX.E
 								<span aria-hidden="true" className="icon-[solar--user-circle-linear] h-4 w-4" />
 								{t("sidebarAccount.details")}
 							</DropdownMenuItem>
+							<DropdownMenuItem onSelect={() => select(() => setPanel("center"))}>
+								<span aria-hidden="true" className="icon-[solar--widget-linear] h-4 w-4" />
+								{t("accountCenter.title")}
+							</DropdownMenuItem>
 							<DropdownMenuItem onSelect={() => select(() => setTopupModalOpen(true))}>
 								<span aria-hidden="true" className="icon-[solar--wallet-linear] h-4 w-4" />
 								{t("api567Account.topup")}
@@ -274,6 +279,9 @@ export function SidebarAccountMenu({ className }: { className?: string }): JSX.E
 					)}
 				</DropdownMenuContent>
 			</DropdownMenu>
+			{panel === "center" && status.isLoggedIn && (
+				<AccountCenterDialog key={status.accountGeneration} status={status} onClose={() => setPanel(null)} />
+			)}
 			<Api567AccountDialog
 				api={api}
 				open={panel === "account"}

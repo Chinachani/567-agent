@@ -204,6 +204,9 @@ describe("plugin development links", () => {
 
 		expect(linked).toMatchObject({
 			id: EPHEMERAL_PLUGIN_ID,
+			entryUrl: expect.stringContaining(
+				`agent567-plugin://${EPHEMERAL_PLUGIN_ID}/dist/mf-manifest.json?v=dev&reload=`,
+			),
 			source: "archive",
 			trustLevel: "local",
 			enabled: false,

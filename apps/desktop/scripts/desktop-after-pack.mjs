@@ -4,6 +4,7 @@ import { stringify } from "yaml";
 import { checkAppIconResources } from "./app-icon-resources.mjs";
 import windowsVersionLayout from "./windows-version-layout.mjs";
 import { UPDATER_CACHE_DIR_NAME } from "./updater-cache-dir.mjs";
+import { installLinuxCliLauncher } from "./linux-cli-launcher.mjs";
 
 export async function writeAppUpdateConfig(appRootDir, publish, resourcesDirectory = "resources") {
 	const publishConfig = Array.isArray(publish) ? publish[0] : publish;
@@ -33,6 +34,10 @@ export default async function desktopAfterPack(context) {
 	if (missing.length) throw new Error(missing.join("\n"));
 	await writeAppUpdateConfig(root, context.packager?.config?.publish, resources);
 	if (context.electronPlatformName === "linux") {
+		const electronArch = context.arch ?? (process.arch === "arm64" ? 3 : 1);
+		const cliPlatformTag = electronArch === 1 ? "linux-x64" : electronArch === 3 ? "linux-arm64" : null;
+		if (!cliPlatformTag) throw new Error(`Unsupported Linux architecture for CLI launcher: ${String(context.arch)}`);
+		await installLinuxCliLauncher({ appOutDir: context.appOutDir, cliPlatformTag });
 		// FPM writes the marker after this hook. A fresh AppImage must have none.
 		await rm(join(context.appOutDir, "resources/package-type"), { force: true });
 	}

@@ -6,6 +6,43 @@ private val visibleConversationTags = setOf("output", "message")
 internal fun normalizeReleaseNotesMarkdown(raw: String): String =
     raw.replace("\r\n", "\n").replace('\r', '\n').trim()
 
+// The Android parser needs a paragraph boundary before a table, including after a lazy quote.
+// Keep source offsets intact for tool placement by doing this only on the final display fragment.
+internal fun normalizeReplyBlocks(raw: String): String {
+    val source = if ('\r' in raw) raw.replace("\r\n", "\n").replace('\r', '\n') else raw
+    if ('|' !in source || '-' !in source) return source
+    var fence = ""
+    var lastHeader = -1
+    var previousLineHasText = false
+    var copied = 0
+    var offset = 0
+    val result = StringBuilder()
+    for (line in source.lineSequence()) {
+        val trimmed = line.trimStart()
+        val marker = trimmed.firstOrNull()
+        val inFence = fence.isNotEmpty()
+        if (inFence) {
+            if (trimmed.startsWith(fence) && trimmed.drop(fence.length).dropWhile { it == fence.first() }.isBlank()) fence = ""
+        } else if (marker == '`' || marker == '~') {
+            val run = trimmed.takeWhile { it == marker }
+            if (run.length >= 3) fence = run
+        }
+        if (lastHeader >= 0 && '|' in line && '-' in line &&
+            line.all { it == '|' || it == ':' || it == '-' || it.isWhitespace() } &&
+            line.trim().trim('|').split('|').all { it.trim().trim(':').let { part -> part.isNotEmpty() && part.all { c -> c == '-' } } }
+        ) {
+            result.append(source, copied, lastHeader).append('\n')
+            copied = lastHeader
+        }
+        lastHeader = if (!inFence && fence.isEmpty() && previousLineHasText && '|' in line &&
+            marker != '>' && line.length - trimmed.length <= 3
+        ) offset else -1
+        previousLineHasText = trimmed.isNotEmpty()
+        offset += line.length + 1
+    }
+    return if (copied == 0) source else result.append(source, copied, source.length).toString()
+}
+
 /**
  * The desktop conversation can intentionally show protocol wrappers such as `<output>`.
  * CommonMark treats those wrappers as raw HTML and removes them from the rendered text, so

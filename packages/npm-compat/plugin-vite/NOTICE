@@ -117,7 +117,7 @@ Cowart
 --------------------------------------------------------------------------------
 Source: https://github.com/zhongerxin/Cowart
 
-The plugin at `packages/plugins/externals/cowart-vetta` is adapted from Cowart.
+The plugin at `packages/plugins/presets/cowart-agent567` is adapted from Cowart.
 It resides under `externals/` and is NOT bundled with the application; it
 exists in this repository as a source example only.
 

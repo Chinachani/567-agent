@@ -104,7 +104,7 @@ describe("brand tray lifecycle", () => {
 		theme.shouldUseDarkColors = true;
 		theme.emit("updated");
 		expect(tray.image.path).toBe("tray-dark.png");
-		const quit = tray.menu.find((item) => item.label === "tray.quitVetta");
+		const quit = tray.menu.find((item) => item.label === "tray.quitAgent567");
 		if (typeof quit?.click !== "function") throw new Error("Quit action is missing");
 		quit.click({} as Electron.MenuItem, undefined, {} as Electron.KeyboardEvent);
 		expect(state.quit).toHaveBeenCalledOnce();

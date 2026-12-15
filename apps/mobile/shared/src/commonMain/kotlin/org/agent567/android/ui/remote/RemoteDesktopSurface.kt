@@ -9,6 +9,7 @@ internal expect fun rememberResetRemoteOverlayPositions(): () -> Unit
 @Composable
 expect fun RemoteDesktopSurface(
     target: String,
+    deviceId: String,
     modifier: Modifier = Modifier,
     onExit: () -> Unit = {},
     onStateChange: (RemotePreviewPhase) -> Unit = {},

@@ -65,7 +65,7 @@ describe("installed plugin presentation", () => {
 		const presentation = loadInstalledPluginPackagePresentation(installed);
 
 		expect(resolveInstalledPluginPresentationIcon(installed, presentation)).toBe(
-			"vetta-plugin://feishu/versions/1.2.3/assets/icon.png?v=1.2.3",
+			"agent567-plugin://feishu/versions/1.2.3/assets/icon.png?v=1.2.3",
 		);
 	});
 

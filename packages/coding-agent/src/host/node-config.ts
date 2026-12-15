@@ -3,7 +3,14 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getAgent567HomePath } from "@567agent/action-rpc";
-import { APP_NAME, ENV_AGENT_DIR, ENV_PACKAGE_DIR, ENV_SHARE_VIEWER_URL, PACKAGE_NAME } from "../identity.js";
+import {
+	APP_NAME,
+	ENV_AGENT_DIR,
+	ENV_PACKAGE_DIR,
+	ENV_SHARE_VIEWER_URL,
+	PACKAGE_NAME,
+	PROJECT_SKILL_CONFIG_DIRS,
+} from "../identity.js";
 
 export { getAgent567HomePath } from "@567agent/action-rpc";
 
@@ -193,6 +200,14 @@ export function getDebugLogPath(): string {
 
 export function getUserSkillsDir(): string {
 	return join(getAgent567HomePath(), "skills");
+}
+
+export function getProtectedSkillDirectories(cwd: string, agentDir: string): string[] {
+	return [
+		resolve(agentDir, "skills"),
+		resolve(getUserSkillsDir()),
+		...PROJECT_SKILL_CONFIG_DIRS.map((directory) => resolve(cwd, directory, "skills")),
+	];
 }
 
 export function getKnowledgeDir(): string {

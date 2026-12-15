@@ -48,6 +48,7 @@ describe("路径运算认得远程项目的 URI", () => {
 	});
 
 	it("resolve 遇到后面的本机绝对路径时以它为准，与 path.resolve 同义", () => {
+		expect(paths.resolve("ssh://h1/srv/app", "/Users/me/.567agent/skills")).toBe("/Users/me/.567agent/skills");
 		expect(paths.resolve("ssh://h1/srv/app", "/Users/me/.vetta/skills")).toBe("/Users/me/.vetta/skills");
 	});
 
@@ -59,7 +60,7 @@ describe("路径运算认得远程项目的 URI", () => {
 
 describe("文件读取按路径归属分发（远端经回环 SSH）", () => {
 	function createRemoteProject(): string {
-		const root = realpathSync(mkdtempSync(join(tmpdir(), "vetta-remote-resources-")));
+		const root = realpathSync(mkdtempSync(join(tmpdir(), "567-remote-resources-")));
 		mkdirSync(join(root, ".agents/skills/deploy"), { recursive: true });
 		writeFileSync(join(root, "AGENTS.md"), "# 远端项目规则\n");
 		writeFileSync(join(root, ".agents/skills/deploy/SKILL.md"), "---\nname: deploy\n---\n");

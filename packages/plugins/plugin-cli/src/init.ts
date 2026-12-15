@@ -1,7 +1,8 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { readAgentsGuideRevision, renderAgentsGuide } from "./agents-template.js";
 import { renderHubAgentsGuide, renderHubReadme, renderHubWorkflow } from "./hub-template.js";
+import { HUB_MANIFEST, hubManifestAt, LEGACY_HUB_MANIFEST } from "./workspace.js";
 
 /** 与脚手架一同落地的依赖范围；两个包各自独立发布，不要合成一个版本。 */
 export const DEFAULT_SDK_RANGE = "^0.3.2";
@@ -69,8 +70,8 @@ export function initPluginProject(input: InitPluginInput): InitPluginResult {
 				pack: "vetta-plugin pack",
 				validate: "vetta-plugin validate",
 				docs: "vetta-plugin-cli docs",
-				// 一条命令走完「构建 → 打包 → 装进正在运行的 Vetta」。
-				"install:vetta": "vite build && vetta-plugin pack && vetta-plugin-cli add .",
+				// 保留已发布的 CLI 命令名和工作台调用的脚本名。
+				"install:567": "vite build && vetta-plugin pack && vetta-plugin-cli add .",
 			},
 			devDependencies: {
 				"@tailwindcss/vite": "^4.1.12",
@@ -178,7 +179,7 @@ export function refreshAgentsGuide(targetDir: string, options: RefreshGuideOptio
 	const root = resolve(targetDir);
 	const file = join(root, "AGENTS.md");
 	const manifestPath = join(root, "plugin.json");
-	const hubManifestPath = join(root, ".vetta", "marketplace.json");
+	const hubManifestPath = hubManifestAt(root);
 
 	let kind: "plugin" | "hub";
 	let content: string;
@@ -193,11 +194,12 @@ export function refreshAgentsGuide(targetDir: string, options: RefreshGuideOptio
 			displayName: resolveManifestText(manifest.name, root, pluginId),
 			scripts: readPackageScripts(root),
 		});
-	} else if (existsSync(hubManifestPath)) {
+	} else if (hubManifestPath) {
 		const manifest = JSON.parse(readFileSync(hubManifestPath, "utf8")) as { name?: unknown };
 		kind = "hub";
 		content = renderHubAgentsGuide({
 			name: typeof manifest.name === "string" && manifest.name.length > 0 ? manifest.name : "marketplace",
+			manifestPath: hubManifestPath === join(root, HUB_MANIFEST) ? HUB_MANIFEST : LEGACY_HUB_MANIFEST,
 		});
 	} else {
 		throw new Error(`Not a plugin project or marketplace repository: ${root}`);
@@ -214,7 +216,7 @@ function assertSafeToOverwrite(file: string, force: boolean): void {
 	if (force || !existsSync(file)) return;
 	if (readAgentsGuideRevision(readFileSync(file, "utf8")) !== undefined) return;
 	throw new Error(
-		`${file} has no vetta-guide-revision marker, so it looks hand-written rather than scaffolded. ` +
+		`${file} has no agent567-guide-revision marker, so it looks hand-written rather than scaffolded. ` +
 			"Refusing to overwrite it. Review the new template with `--dry-run`, merge what you want by hand, " +
 			"or pass `--force` to replace the file.",
 	);
@@ -268,7 +270,7 @@ export interface InitHubInput {
 	/** 市场名（slug）。 */
 	readonly name: string;
 	readonly repository: string;
-	/** 本市场的能力所支持的最老 Vetta 版本。 */
+	/** 本市场的能力所支持的最低 567 Agent 版本。 */
 	readonly minAppVersion: string;
 }
 
@@ -280,6 +282,21 @@ export interface InitHubResult {
 
 /** 能力按类型分目录；空目录留 .gitkeep，否则 git 不会带上它们，作者得自己猜该放哪。 */
 const HUB_ABILITY_DIRS = ["plugins", "mcp", "skills"] as const;
+
+/** 已发布的 CLI 只读写 .vetta。相对链接能随仓库移动，也能跟随编辑器替换清单文件。 */
+function linkLegacyManifest(root: string): "symlink" | "hardlink" {
+	const legacy = join(root, LEGACY_HUB_MANIFEST);
+	mkdirSync(dirname(legacy), { recursive: true });
+	try {
+		symlinkSync(`../${HUB_MANIFEST}`, legacy, "file");
+		return "symlink";
+	} catch (error) {
+		// Windows 上创建符号链接可能需要开发者模式。硬链接仅供本地使用，Git 会把它存成副本。
+		if (!(error instanceof Error && "code" in error && error.code === "EPERM")) throw error;
+		linkSync(join(root, HUB_MANIFEST), legacy);
+		return "hardlink";
+	}
+}
 
 export function initHubRepository(input: InitHubInput): InitHubResult {
 	if (!HUB_NAME_PATTERN.test(input.name)) {
@@ -297,20 +314,11 @@ export function initHubRepository(input: InitHubInput): InitHubResult {
 	}
 
 	const root = resolve(input.targetDir);
-	const manifestRelativePath = join(".vetta", "marketplace.json");
-	if (existsSync(join(root, manifestRelativePath))) {
+	if (hubManifestAt(root)) {
 		throw new Error(`Refusing to overwrite an existing marketplace at ${root}`);
 	}
 
 	const files: Record<string, string> = {
-		[manifestRelativePath]: json({
-			schemaVersion: 2,
-			name: input.name,
-			marketplaceVersion: "1.0.0",
-			repository: repository.toString().replace(/\/$/, ""),
-			minAppVersion: input.minAppVersion,
-			abilities: [],
-		}),
 		"AGENTS.md": renderHubAgentsGuide({ name: input.name }),
 		"README.md": renderHubReadme({ name: input.name, repository: repository.toString().replace(/\/$/, "") }),
 		[join(".github", "workflows", "marketplace.yml")]: renderHubWorkflow(),
@@ -319,11 +327,29 @@ export function initHubRepository(input: InitHubInput): InitHubResult {
 	};
 	for (const dir of HUB_ABILITY_DIRS) files[join("abilities", dir, ".gitkeep")] = "";
 
+	const manifest = json({
+		schemaVersion: 2,
+		name: input.name,
+		marketplaceVersion: "1.0.0",
+		repository: repository.toString().replace(/\/$/, ""),
+		minAppVersion: input.minAppVersion,
+		abilities: [],
+	});
+	const manifestPath = join(root, HUB_MANIFEST);
+	mkdirSync(dirname(manifestPath), { recursive: true });
+	writeFileSync(manifestPath, manifest, { flag: "wx" });
+	try {
+		if (linkLegacyManifest(root) === "hardlink") files[".gitignore"] += `/${LEGACY_HUB_MANIFEST}\n`;
+	} catch (error) {
+		unlinkSync(manifestPath);
+		throw error;
+	}
+
 	for (const [relativePath, content] of Object.entries(files)) {
 		const target = join(root, relativePath);
 		mkdirSync(dirname(target), { recursive: true });
 		writeFileSync(target, content, "utf8");
 	}
 
-	return { root, name: input.name, files: Object.keys(files).sort() };
+	return { root, name: input.name, files: [join(HUB_MANIFEST), join(LEGACY_HUB_MANIFEST), ...Object.keys(files)].sort() };
 }

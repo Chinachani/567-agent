@@ -83,7 +83,7 @@ Runtime Host 不再有任何模式推送通道。
 
 误调引导由以下三层提示词约束承担，不动能力集合（原工具首调确认已于 2026-08-30 移除，见 ADR-0071 修订）：
 
-1. **工具描述反向触发**：重量级工具（`vetta-ui-design` / `image-gen` / `content-creation` /
+1. **工具描述反向触发**：重量级工具（`agent567-ui-design` / `image-gen` / `content-creation` /
    `remotion-renderer`）在 description 里显式写出「什么情况下不要用我」。
 2. **工作区事实注入**：`packages/coding-agent/src/model-context/workspace-facts.ts` 在会话创建时探测 `cwd`
    的工程性质，把「当前工作区是一个已有的 X 仓库、沿用既有技术栈、不要另起工程」写进 `core.context`。

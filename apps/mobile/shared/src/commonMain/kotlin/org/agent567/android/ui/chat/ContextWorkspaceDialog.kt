@@ -1,15 +1,14 @@
 package org.agent567.android.ui.chat
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -137,51 +136,48 @@ internal fun WorkbenchStatusBadge(
 }
 
 @Composable
+internal fun ContextWorkspaceStatus(readOnly: Boolean, dirty: Boolean) {
+    if (readOnly || dirty) {
+        WorkbenchStatusBadge(
+            if (readOnly) Str.workbenchReadOnly else Str.contextUnsavedBadge,
+            MaterialTheme.agent567Extra.amberContainer,
+            MaterialTheme.colorScheme.onTertiaryContainer,
+        )
+    } else {
+        WorkbenchStatusBadge(
+            Str.contextSyncedBadge,
+            MaterialTheme.agent567Extra.success.copy(alpha = 0.14f),
+            MaterialTheme.agent567Extra.success,
+        )
+    }
+}
+
+@Composable
 internal fun ContextWorkspaceBody(
     snapshot: ContextWorkspaceSnapshot,
-    busy: Boolean,
+    readOnly: Boolean,
     pinned: String,
     excluded: List<String>,
     pendingAttachmentCount: Int = 0,
+    onShowSummary: () -> Unit,
     onPinnedChange: (String) -> Unit,
     onToggleVisible: (List<String>, Boolean) -> Unit,
 ) {
-    var compare by remember { mutableStateOf(false) }
-    var query by remember(snapshot.sessionId) { mutableStateOf("") }
-    var filter by remember(snapshot.sessionId) { mutableStateOf(ContextTurnFilter.All) }
-    var pinnedExpanded by remember(snapshot.sessionId) { mutableStateOf(pinned.isNotBlank()) }
+    var query by rememberSaveable(snapshot.sessionId) { mutableStateOf("") }
+    var filter by rememberSaveable(snapshot.sessionId) { mutableStateOf(ContextTurnFilter.All) }
+    var pinnedExpanded by rememberSaveable(snapshot.sessionId) { mutableStateOf(pinned.isNotBlank()) }
     LaunchedEffect(pinned.isNotEmpty()) {
         if (pinned.isNotEmpty()) pinnedExpanded = true
     }
-    val expandedTurns = remember(snapshot.sessionId) { mutableStateMapOf<String, Boolean>() }
+    var expandedTurns by rememberSaveable(snapshot.sessionId) { mutableStateOf(emptyList<String>()) }
     val summary = remember(snapshot, pinned, excluded) { summarizeContextWorkspace(snapshot, pinned, excluded) }
     val filteredTurns = remember(summary, filter, query) { filterEvaluatedContextTurns(summary.evaluatedTurns, filter, query) }
     val selectableIds = remember(filteredTurns) { filteredTurns.filterNot { it.isReadOnly }.map { it.turn.id } }
-    val readOnly = busy || snapshot.busy
     val dirty = summary.changeCount > 0
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Agent567Card(accentBorder = dirty, contentPadding = PaddingValues(14.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text(Str.contextNextSendTitle, style = MaterialTheme.typography.titleSmall)
-                when {
-                    readOnly -> WorkbenchStatusBadge(
-                        Str.workbenchReadOnly,
-                        MaterialTheme.agent567Extra.amberContainer,
-                        MaterialTheme.agent567Extra.amberAccent,
-                    )
-                    dirty -> WorkbenchStatusBadge(
-                        Str.contextUnsavedBadge,
-                        MaterialTheme.agent567Extra.amberContainer,
-                        MaterialTheme.agent567Extra.amberAccent,
-                    )
-                    else -> WorkbenchStatusBadge(
-                        Str.contextSyncedBadge,
-                        MaterialTheme.agent567Extra.success.copy(alpha = 0.14f),
-                        MaterialTheme.agent567Extra.success,
-                    )
-                }
-            }
+            Text(Str.contextNextSendTitle, style = MaterialTheme.typography.titleSmall)
             if (readOnly) {
                 Spacer(Modifier.height(6.dp))
                 Text(Str.contextReadOnlyRunning, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.agent567Extra.amberAccent)
@@ -258,12 +254,12 @@ internal fun ContextWorkspaceBody(
 
         if (snapshot.summary.isNotBlank() || snapshot.previousSummary.isNotBlank()) {
             Agent567Card(contentPadding = PaddingValues(14.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, itemVerticalAlignment = Alignment.CenterVertically) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
                         Text(Str.contextCompareSummary, style = MaterialTheme.typography.titleSmall)
-                        WorkbenchStatusBadge(Str.workbenchReadOnly)
+                        if (!readOnly) WorkbenchStatusBadge(Str.workbenchReadOnly)
                     }
-                    TextButton(onClick = { compare = true }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+                    TextButton(onClick = onShowSummary, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
                         Text(Str.contextShowSummary)
                     }
                 }
@@ -294,7 +290,7 @@ internal fun ContextWorkspaceBody(
             },
             modifier = Modifier.fillMaxWidth(),
         )
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             val filters = buildList {
                 add(ContextTurnFilter.All to "${Str.contextFilterAll} (${summary.evaluatedTurns.size})")
                 add(ContextTurnFilter.Included to "${Str.contextFilterIncluded} (${summary.includedCount})")
@@ -310,7 +306,7 @@ internal fun ContextWorkspaceBody(
                 )
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TextButton(
                 onClick = { onToggleVisible(selectableIds, true) },
                 enabled = !readOnly && selectableIds.any { it in excluded },
@@ -337,7 +333,7 @@ internal fun ContextWorkspaceBody(
         }
         filteredTurns.forEach { item ->
             val turn = item.turn
-            val expanded = expandedTurns[turn.id] == true
+            val expanded = turn.id in expandedTurns
             Surface(
                 shape = MaterialTheme.shapes.medium,
                 color = if (item.isExcluded) MaterialTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.surface,
@@ -383,7 +379,7 @@ internal fun ContextWorkspaceBody(
                             }
                         }
                         TextButton(
-                            onClick = { expandedTurns[turn.id] = !expanded },
+                            onClick = { expandedTurns = if (expanded) expandedTurns - turn.id else expandedTurns + turn.id },
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                         ) { Text(if (expanded) Str.collapse else Str.expand) }
                     }
@@ -424,12 +420,16 @@ internal fun ContextWorkspaceBody(
             }
         }
     }
-    if (compare) ScrollableDetailDialog(Str.contextCompareSummary, { compare = false }) {
+}
+
+@Composable
+internal fun ContextSummaryDialog(snapshot: ContextWorkspaceSnapshot?, onDismiss: () -> Unit) {
+    ScrollableDetailDialog(Str.contextCompareSummary, onDismiss) {
         Text(Str.contextShowSummary, style = MaterialTheme.typography.titleMedium)
-        SelectionContainer { Text(snapshot.summary.ifBlank { Str.contextNoSummary }) }
+        SelectionContainer { Text(snapshot?.summary.orEmpty().ifBlank { Str.contextNoSummary }) }
         HorizontalDivider()
         Text(Str.contextPreviousSummary, style = MaterialTheme.typography.titleMedium)
-        SelectionContainer { Text(snapshot.previousSummary.ifBlank { Str.contextNoSummary }) }
+        SelectionContainer { Text(snapshot?.previousSummary.orEmpty().ifBlank { Str.contextNoSummary }) }
     }
 }
 

@@ -32,15 +32,33 @@ fun presentTool(toolName: String, arguments: String?): ToolPresentation {
             toolName == "bash" || toolName == "shell" -> Str.toolRunCommand
             toolName == "ask_user_question" -> Str.toolAskQuestion
             toolName == "generate_image" -> Str.toolGenerateImage
+            toolName == "workspace_list_files" -> "读取项目文件列表"
+            toolName == "workspace_read_file" -> "读取项目文件"
+            toolName == "workspace_write_file" -> "写入项目文件"
+            toolName == "workspace_project_info" -> "查看项目状态"
+            toolName == "workspace_search" -> "搜索项目文件"
+            toolName == "workspace_edit_file" -> "编辑项目文件"
+            toolName == "workspace_check_environment" -> "检查开发环境"
+            toolName == "workspace_run_command" -> "执行项目命令"
+            toolName == "workspace_install_tool" -> "安装开发工具"
+            toolName == "workspace_read_execution_log" -> "读取执行输出"
+            toolName == "web_search" -> "联网搜索"
+            toolName == "mobile_ability_search" -> "查找手机能力"
+            toolName == "mobile_ability_install" -> "安装手机能力"
+            toolName == "mobile_skill_read" -> "读取技能说明"
+            toolName == "mobile_mcp_tools" -> "查看 MCP 工具"
+            toolName == "mobile_mcp_call" -> "调用 MCP 服务"
             toolName == "grep" || toolName == "find" || toolName == "ls" || toolName == "dir_tree" || toolName == "tree" ->
                 Str.toolSearchFiles
             else -> Str.toolAction
         }
     val summary =
         when {
+            toolName.startsWith("mobile_") -> args.firstString("tool", "id", "query")
             toolName == "read" || toolName == "read_file" ||
                 toolName == "write" || toolName == "write_file" ||
-                toolName == "edit" || toolName == "edit_file" ->
+                toolName == "edit" || toolName == "edit_file" ||
+                toolName.startsWith("workspace_") ->
                 args.firstString("file_path", "path", "uri")
             toolName == "bash" || toolName == "shell" -> args.string("command")?.let(::firstLine)
             toolName == "grep" -> args.string("pattern")?.let { "/${shorten(it, 56)}/" }
@@ -78,7 +96,8 @@ fun parseToolQuestionResolution(toolName: String, result: String?): ToolQuestion
 private fun parseArguments(value: String): JsonObject? =
     runCatching { toolArgumentsJson.parseToJsonElement(value).jsonObject }.getOrNull()
 
-private fun JsonObject?.string(key: String): String? = this?.get(key)?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+private fun JsonObject?.string(key: String): String? =
+    (this?.get(key) as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
 
 private fun JsonObject?.firstString(vararg keys: String): String? = keys.firstNotNullOfOrNull { string(it) }
 

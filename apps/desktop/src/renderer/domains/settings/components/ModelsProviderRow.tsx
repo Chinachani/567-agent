@@ -1,6 +1,8 @@
 import { useTranslation } from "react-i18next";
 import { ModelsProviderFormView } from "@vetta-org/theme-ui/settings";
 import { Button, cn } from "@vetta-org/ui";
+import { isDrawingProvider } from "@shared/lib/chat-model";
+import { modelOutputKind } from "../../../../shared/model-output-kind";
 import { ModelsFetchedModelsPanel } from "./ModelsFetchedModelsPanel";
 import { ModelsModelForm } from "./ModelsModelForm";
 import { ModelsProviderForm } from "./ModelsProviderForm";
@@ -18,6 +20,7 @@ export function ModelsProviderRow({ name, model }: { name: string; model: Models
 	const isExpanded = model.expandedProvider === name;
 	const isEditing = model.editingProvider === name;
 	const models = provider.models || [];
+	const drawingGroup = isDrawingProvider(name, provider);
 
 	return (
 		<div className="border-b border-border last:border-b-0">
@@ -111,7 +114,8 @@ export function ModelsProviderRow({ name, model }: { name: string; model: Models
 
 					{models.map((item) => {
 						const modelKey = `${name}/${item.id}`;
-						const isDefault = model.config?.defaultModel === modelKey;
+						const drawing = drawingGroup || modelOutputKind(item.id, item) === "image-only";
+						const isDefault = !drawing && model.config?.defaultModel === modelKey;
 						const isModelEditing =
 							model.editingModel?.provider === name && model.editingModel?.modelId === item.id;
 
@@ -169,6 +173,7 @@ export function ModelsProviderRow({ name, model }: { name: string; model: Models
 									<Button
 										variant="ghost"
 										size="icon-xs"
+										disabled={drawing}
 										onClick={() => void model.onSetDefaultModel(name, item.id)}
 										className={isDefault ? "text-primary" : "text-muted-foreground hover:text-primary"}
 										title={isDefault ? t("unsetDefault") : t("setDefault")}

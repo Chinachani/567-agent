@@ -2,6 +2,7 @@ import { stat } from "node:fs/promises";
 import { extname, isAbsolute, resolve } from "node:path";
 import type { AgentTeamDocument } from "@567agent/agent-team";
 import { collectTextSources, type TextSource } from "@567agent/ai/protocol";
+import { getModelReasoningPreset } from "@567agent/ai/reasoning-presets";
 import type { CodingAgentPinnedModelContextBinder } from "@567agent/coding-agent/runtime";
 import {
 	CODING_AGENT_NEXT_PROMPT_SUGGESTIONS,
@@ -19,7 +20,11 @@ import {
 	runtimeFailureFromAIErrorDetails,
 	type SessionEvent,
 } from "@567agent/runtime-core";
-import { resolveProjectExecutionMode, sanitizeRuntimeErrorMessage } from "@567agent/runtime-desktop";
+import {
+	isUnavailableModel,
+	resolveProjectExecutionMode,
+	sanitizeRuntimeErrorMessage,
+} from "@567agent/runtime-desktop";
 import { isSshProjectUri, normalizeProjectCwd } from "@567agent/ssh-transport";
 import { resolveModelContext } from "../../shared/model-context.js";
 import { type Api567RouteId, getBuiltinApi567Route } from "../../shared/service-routes.js";
@@ -30,7 +35,7 @@ import { ensureLegacyAgentTeamOwnershipCatalog } from "../agent-teams/team-owner
 import { monitorRuntimeSession } from "../app-monitor/app-monitor-service.js";
 import { allowProjectRoot, readDesktopConfig } from "../ipc/fs.js";
 import { getAppLogger } from "../logger.js";
-import { readModelsConfigSync } from "../models/model-settings-service.js";
+import { type ModelsConfig, readModelsConfigSync } from "../models/model-settings-service.js";
 import { getProjectCollaborationService, type ProjectCollaborationService } from "../project-collaboration/service.js";
 import { createProjectCollaborationTools } from "../project-collaboration/tools.js";
 import { ensureMobileImportProject } from "../projects/mobile-import-project.js";
@@ -38,6 +43,11 @@ import { getSharedRuntime } from "../runtime.js";
 import { assertSandboxAvailableForMode } from "../sandbox/capability.js";
 import { notifyAutomationSessionsDeleted } from "../scheduler/session-deletion.js";
 import { emitConversationListChanged } from "./conversation-list-events.js";
+import {
+	assertConversationModelAllowed,
+	conversationModelGroup,
+	unavailableConversationModel,
+} from "./conversation-model.js";
 import {
 	type ConversationOwnershipCatalogPort,
 	conversationOwnershipCatalog,
@@ -116,10 +126,12 @@ export interface DesktopConversationRemoteModel {
 	readonly modelId: string;
 	readonly name: string;
 	readonly providerName: string;
+	readonly groupName: string;
 	readonly reasoning: boolean;
+	readonly tools?: boolean;
 	readonly input: readonly string[];
 	readonly contextWindow: number | null;
-	readonly contextWindowSource?: ReturnType<typeof resolveModelContext>["source"];
+	readonly contextWindowSource: ReturnType<typeof resolveModelContext>["source"];
 	readonly maxTokens?: number;
 	readonly reasoningLevels?: readonly string[];
 	readonly defaultReasoningLevel?: string;
@@ -128,6 +140,9 @@ export interface DesktopConversationRemoteModel {
 export interface DesktopConversationRemoteModelCatalog {
 	readonly serviceRoute?: Api567RouteId;
 	readonly currentModelId: string | null;
+	readonly currentModelUnavailable: boolean;
+	readonly currentReasoningLevel: string | null;
+	readonly supportsReasoningSelection: true;
 	readonly lastUserMessageId: string | null;
 	readonly models: readonly DesktopConversationRemoteModel[];
 }
@@ -202,6 +217,7 @@ export class DesktopConversationService {
 	private readonly turnFiles = new Map<string, TurnFileCheckpoints>();
 	private readonly managedSessionPlacements = new Map<string, { cwd: string; root: string; projectCwd: string }>();
 	private readonly contextWorkspaces = new Map<string, SessionContextWorkspace>();
+	private readonly remoteModelSelections = new Map<string, Promise<void>>();
 	private readonly autoTitleScheduledSessions = new Set<string>();
 	private readonly sessionOpened = new Set<(session: DesktopConversationSession) => void>();
 	onSessionOpened(listener: (session: DesktopConversationSession) => void): () => void {
@@ -216,7 +232,9 @@ export class DesktopConversationService {
 		private readonly ensureOwnershipReady?: () => Promise<void>,
 		/** Agent 目录读取口，仅为单测可注入而外露；缺省走主进程共享的 agentTeamStore。 */
 		private readonly readAgentTeamDocument: () => Promise<AgentTeamDocument> = () => agentTeamStore.read(),
-		private readonly readContextLimits?: () => ReadonlyMap<string, ReturnType<typeof resolveModelContext>>,
+		private readonly readContextLimits?: (
+			config: ModelsConfig,
+		) => ReadonlyMap<string, ReturnType<typeof resolveModelContext>>,
 		private readonly collaboration?: ProjectCollaborationService,
 	) {}
 
@@ -623,7 +641,7 @@ export class DesktopConversationService {
 
 	readRemoteContext(sessionId: string): RemoteSessionContext {
 		const state = this.runtime.getState(sessionId);
-		const limits = this.readContextLimits?.();
+		const limits = this.readContextLimits?.(readModelsConfigSync());
 		const model = limits ? this.runtime.readSessionCurrentModel(sessionId) : undefined;
 		const capacity = model ? limits?.get(`${model.provider}/${model.id}`) : undefined;
 		const compaction = this.runtime.readSessionContextCompactionState(sessionId);
@@ -648,30 +666,51 @@ export class DesktopConversationService {
 	}
 
 	readRemoteModelCatalog(sessionId: string): DesktopConversationRemoteModelCatalog {
-		const limits = this.readContextLimits?.();
+		const config = readModelsConfigSync();
+		const limits = this.readContextLimits?.(config);
 		const current = this.runtime.readSessionCurrentModel(sessionId);
 		const lastUserMessageId = [...this.runtime.getFullHistory(sessionId)]
 			.reverse()
 			.find((entry) => entry.type === "message" && entry.message.role === "user");
-		const models = this.runtime.readSessionAvailableModels(sessionId).map((model) => ({
-			id: `${model.provider}/${model.id}`,
-			modelId: model.id,
-			name: model.name,
-			providerName: model.provider,
-			reasoning: model.reasoning,
-			input: model.input,
-			contextWindow: limits ? (limits.get(`${model.provider}/${model.id}`)?.capacity ?? null) : model.contextWindow,
-			...(limits ? { contextWindowSource: limits.get(`${model.provider}/${model.id}`)?.source ?? "unknown" } : {}),
-			...(model.maxTokens !== undefined ? { maxTokens: model.maxTokens } : {}),
-			...(model.reasoningLevels ? { reasoningLevels: model.reasoningLevels } : {}),
-			...(model.defaultReasoningLevel ? { defaultReasoningLevel: model.defaultReasoningLevel } : {}),
-		}));
+		let currentKey =
+			current && !isUnavailableModel(current) && conversationModelGroup(current, config.providers[current.provider])
+				? `${current.provider}/${current.id}`
+				: null;
+		const models: DesktopConversationRemoteModel[] = [];
+		for (const model of this.runtime.readSessionAvailableModels(sessionId)) {
+			const groupName = conversationModelGroup(model, config.providers[model.provider]);
+			const id = `${model.provider}/${model.id}`;
+			if (!groupName) {
+				if (id === currentKey) currentKey = null;
+				continue;
+			}
+			const limit = limits?.get(id);
+			const preset = getModelReasoningPreset(model);
+			models.push({
+				id,
+				modelId: model.id,
+				name: model.name,
+				providerName: model.provider,
+				groupName,
+				reasoning: model.reasoning,
+				input: model.input,
+				...(typeof model.capabilities?.tools === "boolean" ? { tools: model.capabilities.tools } : {}),
+				contextWindow: limits ? (limit?.capacity ?? null) : model.contextWindow,
+				contextWindowSource: limit?.source ?? "unknown",
+				...(model.maxTokens !== undefined ? { maxTokens: model.maxTokens } : {}),
+				...(preset ? { reasoningLevels: preset.levels, defaultReasoningLevel: preset.default } : {}),
+			});
+		}
 		return {
 			...((current?.provider === "567api" || current?.provider.startsWith("567api_")) &&
 			getBuiltinApi567Route(current?.baseUrl, getApi567RouteStore().trustedOrigins)
 				? { serviceRoute: getApi567RouteStore().route }
 				: {}),
-			currentModelId: current ? `${current.provider}/${current.id}` : null,
+			currentModelId: currentKey,
+			currentModelUnavailable: Boolean(current && currentKey === null),
+			currentReasoningLevel:
+				currentKey && current?.reasoning ? (this.runtime.getState(sessionId).thinkingLevel ?? null) : null,
+			supportsReasoningSelection: true,
 			lastUserMessageId: lastUserMessageId?.type === "message" ? (lastUserMessageId.entryId ?? null) : null,
 			models,
 		};
@@ -740,16 +779,37 @@ export class DesktopConversationService {
 		);
 	}
 
-	async selectRemoteSessionModel(sessionId: string, modelKey: string): Promise<void> {
-		const exists = this.runtime
+	assertPromptModel(sessionId: string, modelKey?: string): void {
+		assertConversationModelAllowed(this.runtime, sessionId, modelKey);
+	}
+
+	async selectRemoteSessionModel(sessionId: string, modelKey: string, reasoningLevel?: string | null): Promise<void> {
+		const model = this.runtime
 			.readSessionAvailableModels(sessionId)
-			.some((model) => `${model.provider}/${model.id}` === modelKey);
-		if (!exists) {
-			throw Object.assign(new Error("The selected model is not available in this desktop session."), {
-				code: "MODEL_UNAVAILABLE",
-			});
+			.find((model) => `${model.provider}/${model.id}` === modelKey);
+		if (!model || !conversationModelGroup(model, readModelsConfigSync().providers[model.provider])) {
+			throw unavailableConversationModel();
 		}
-		await this.runtime.updateSettings(sessionId, { modelKey });
+		const preset = getModelReasoningPreset(model);
+		if (reasoningLevel != null && (!preset?.levels.includes(reasoningLevel) || !reasoningLevel.trim())) {
+			throw unavailableConversationModel();
+		}
+		// Runtime may discard a superseded selection during credential resolution. A later
+		// request can target the same model with a different effort, so also track its identity.
+		const selection = this.runtime.updateSettings(sessionId, { modelKey });
+		this.remoteModelSelections.set(sessionId, selection);
+		try {
+			await selection;
+			if (this.remoteModelSelections.get(sessionId) !== selection) {
+				throw new DesktopConversationError("SESSION_BUSY", "Model selection was superseded.");
+			}
+			if (reasoningLevel === undefined) return;
+			const selected = this.runtime.readSessionCurrentModel(sessionId);
+			if (selected?.provider !== model.provider || selected.id !== model.id) throw unavailableConversationModel();
+			this.runtime.setSessionThinkingLevel(sessionId, reasoningLevel ?? preset?.default ?? "off");
+		} finally {
+			if (this.remoteModelSelections.get(sessionId) === selection) this.remoteModelSelections.delete(sessionId);
+		}
 	}
 
 	async replaceRemoteLastUserTurn(sessionId: string, expectedEntryId: string): Promise<void> {
@@ -764,6 +824,7 @@ export class DesktopConversationService {
 				code: "STALE_RETRY_TARGET",
 			});
 		}
+		this.assertPromptModel(sessionId);
 		await this.runtime.replaceLastUserMessage(sessionId, lastUser.entryId);
 	}
 
@@ -928,9 +989,7 @@ export class DesktopConversationService {
 				},
 				prompt,
 			);
-		return this.withManagedSessionOperation(sessionId, () =>
-			this.collaboration ? this.collaboration.withManual(sessionId, run) : run(),
-		);
+		return this.runInteractiveOperation(sessionId, run, prompt.modelKey);
 	}
 
 	private async promptWithAutoTitle(
@@ -986,9 +1045,13 @@ export class DesktopConversationService {
 				: run(),
 		);
 	}
-	async runInteractiveOperation<T>(sessionId: string, run: () => Promise<T>): Promise<T> {
+	async runInteractiveOperation<T>(sessionId: string, run: () => Promise<T>, modelKey?: string): Promise<T> {
+		const checked = () => {
+			this.assertPromptModel(sessionId, modelKey);
+			return run();
+		};
 		return this.withManagedSessionOperation(sessionId, () =>
-			this.collaboration ? this.collaboration.withManual(sessionId, run) : run(),
+			this.collaboration ? this.collaboration.withManual(sessionId, checked) : checked(),
 		);
 	}
 	async continueInteractiveSession(sessionId: string): Promise<void> {
@@ -1003,6 +1066,7 @@ export class DesktopConversationService {
 		if (options.signal?.aborted) {
 			throw new DesktopConversationError("TURN_ABORTED", "Conversation turn was aborted before it started.");
 		}
+		this.assertPromptModel(options.session.sessionId, options.prompt.modelKey);
 		const initialMessageCount = this.runtime.getMessages(options.session.sessionId).length;
 		emitConversationListChanged({
 			cwd: options.session.listCwd,
@@ -1138,9 +1202,9 @@ export function getDesktopConversationService(): DesktopConversationService {
 			conversationOwnershipCatalog,
 			() => ensureLegacyAgentTeamOwnershipCatalog(),
 			undefined,
-			() =>
+			(config) =>
 				new Map(
-					Object.entries(readModelsConfigSync().providers).flatMap(([providerId, provider]) =>
+					Object.entries(config.providers).flatMap(([providerId, provider]) =>
 						(provider.models ?? []).map(
 							(model) =>
 								[

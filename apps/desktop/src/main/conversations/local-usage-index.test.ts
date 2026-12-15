@@ -91,6 +91,15 @@ function expectFullProjection(rows: Awaited<ReturnType<typeof refresh>>["snapsho
 }
 
 describe("local usage index", () => {
+	it("keeps recorded model estimates separate from default zero costs and private message text", async () => {
+		const priced = assistant("private reply");
+		priced.usage.cost = { input: 0.001, output: 0.002, cacheRead: 0, cacheWrite: 0, total: 0.003 };
+		await repository.append(sessionId, 0, [messageEvent(priced), messageEvent(assistant("private", timestamp + 1))]);
+		const { snapshot } = await refresh();
+		expect(snapshot.rows.map((row) => row.estimatedCostUsd)).toEqual([undefined, 0.003]);
+		expect(JSON.stringify(snapshot)).not.toContain("private");
+	});
+
 	it("reuses unchanged summaries and decodes just complete appended records, keeping call detail and provider-error deduplication", async () => {
 		const reader = new FileConversationRuntimeSessionFileHistoryReader();
 		await repository.append(sessionId, 0, [

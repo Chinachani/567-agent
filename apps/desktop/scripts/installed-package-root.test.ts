@@ -8,7 +8,7 @@ describe("resolveInstalledPackageRoot", () => {
 	let fixtureRoot: string;
 
 	beforeEach(() => {
-		fixtureRoot = mkdtempSync(join(tmpdir(), "vetta-installed-package-"));
+		fixtureRoot = mkdtempSync(join(tmpdir(), "567-agent-installed-package-"));
 	});
 
 	afterEach(() => {

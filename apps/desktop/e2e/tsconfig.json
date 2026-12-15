@@ -1,7 +1,9 @@
 {
 	"extends": "../tsconfig.json",
 	"compilerOptions": {
-		"types": ["node", "@wdio/globals/types", "@wdio/mocha-framework", "expect-webdriverio"]
+		"allowJs": true,
+		"types": ["node", "@wdio/globals/types", "@wdio/mocha-framework", "@wdio/electron-service", "expect-webdriverio"]
 	},
-	"include": ["./**/*.ts", "../wdio.conf.ts"]
+	"include": ["./**/*.ts", "../wdio.conf.ts"],
+	"exclude": []
 }

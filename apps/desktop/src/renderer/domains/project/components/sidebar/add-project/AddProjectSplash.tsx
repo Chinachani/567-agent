@@ -14,7 +14,7 @@ interface AddProjectSplashProps {
 	onClose: () => void;
 	onBack: () => void;
 	isProjectNameTaken: (name: string) => boolean;
-	onCreateProject: (name: string) => void;
+	onCreateProject: (name: string) => Promise<string>;
 	onCloned: (path: string) => void;
 	onRemoteConfirm: (hostId: string, remotePath: string) => void;
 }
@@ -41,7 +41,12 @@ export function AddProjectSplash({
 			<SplashStep stepKey={step}>
 				{step === "root" && <AddProjectRootStep items={items} onClose={onClose} />}
 				{step === "newProject" && (
-					<AddProjectNameStep onConfirm={onCreateProject} onBack={onBack} isNameTaken={isProjectNameTaken} />
+					<AddProjectNameStep
+						onConfirm={onCreateProject}
+						onCreated={onClose}
+						onBack={onBack}
+						isNameTaken={isProjectNameTaken}
+					/>
 				)}
 				{step === "cloneFromGit" && <AddProjectGitStep onCloned={onCloned} onBack={onBack} />}
 				{step === "remoteHost" && <AddProjectRemoteStep onConfirm={onRemoteConfirm} onBack={onBack} />}

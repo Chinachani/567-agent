@@ -1,6 +1,6 @@
 # Global Slot Demo Plugin
 
-This example demonstrates a trusted desktop UI plugin that renders through Vetta's global slot.
+This example demonstrates a trusted desktop UI plugin that renders through 567 Agent's global slot.
 It also shows a TypeScript system prompt provider, skill paths, tool policies,
 a JS-registered agent tool, and an opt-in continuation provider.
 
@@ -8,14 +8,14 @@ a JS-registered agent tool, and an opt-in continuation provider.
 
 ```bash
 cd packages/plugins/externals/global-slot-demo
-bun install --cwd ../..
+bun install --cwd ../../../..
 bun run build
 ```
 
 The installable archive is written to:
 
 ```text
-packages/plugins/externals/global-slot-demo/release/global-slot-demo-0.1.0.vettapkg
+packages/plugins/externals/global-slot-demo/release/global-slot-demo-0.1.1.567plugin
 ```
 
 The archive contains only runtime files required by the desktop host. Module Federation build metadata remains in `dist/` for diagnostics, but is not included in the zip.
@@ -27,10 +27,10 @@ After opening the desktop app, run:
 
 ```js
 const file = await window.showOpenFilePicker({
-  types: [{ description: "Vetta plugin", accept: { "application/vnd.vetta.plugin+zip": [".vettapkg"] } }]
+  types: [{ description: "567 Agent plugin", accept: { "application/vnd.567agent.plugin+zip": [".567plugin"] } }]
 });
 const buffer = await (await file[0].getFile()).arrayBuffer();
-await window.vetta.plugins.installFromArchive(buffer, {
+await window.agent567.plugins.installFromArchive(buffer, {
   grantedPermissions: [
     "ui.slot.global",
     "agent.systemPrompt.write",
@@ -43,7 +43,7 @@ await window.vetta.plugins.installFromArchive(buffer, {
     "fs.write"
   ]
 });
-await window.vetta.plugins.setEnabled("global-slot-demo", true);
+await window.agent567.plugins.setEnabled("global-slot-demo", true);
 ```
 
 The settings page can also install and enable the generated zip from the plugin management UI.
@@ -51,7 +51,7 @@ The settings page can also install and enable the generated zip from the plugin 
 ## Notes
 
 - The plugin is built as a Module Federation remote and exposes `./plugin`.
-- `@vetta-org/plugin-vite` supplies the default Vite Module Federation and Rollup configuration for Vetta plugins.
+- `@vetta-org/plugin-vite` supplies the default Vite Module Federation and Rollup configuration for 567 Agent plugins.
 - `src/index.tsx` registers `fiction-system-prompt` with `ctx.agent.registerSystemPromptProvider(...)`.
   - The provider runs before every Agent run and receives current plugin settings, session, model, conversation, runtime tool, and trigger snapshots.
   - It demonstrates all five prompt operations: add, replace, update, disable, and remove.
@@ -65,4 +65,4 @@ The settings page can also install and enable the generated zip from the plugin 
 - React is shared by the desktop host through Module Federation, so it is a plugin development dependency only.
 - `@vetta-org/plugin-sdk` is provided by the host and remains external.
 - The plugin declares `ui.slot.global`, `agent.systemPrompt.write`, `agent.skills.control`, `agent.tools.control`, `agent.tools.register`, `agent.toolHandler.execute`, `agent.continuation.register`, `fs.read`, and `fs.write`; without these grants, the corresponding UI, agent contribution, tool registration, continuation provider, or file operation is ignored.
-- Tailwind classes reference Vetta CSS variables such as `--primary` and `--popover`, so the plugin follows the active host theme.
+- Tailwind classes reference 567 Agent CSS variables such as `--primary` and `--popover`, so the plugin follows the active host theme.

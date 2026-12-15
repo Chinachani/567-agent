@@ -1,5 +1,5 @@
 import { type InputSegment, isImagePath, parseInputSegments } from "@shared/lib/input-tokens";
-import { pathBasename, toVettaFileUrl } from "@shared/lib/utils";
+import { pathBasename, toAgent567FileUrl } from "@shared/lib/utils";
 import { filePreviewAtom } from "@shared/store/file-preview-atoms";
 import { pluginConversationOverrideAtom, promptAttachmentAtom } from "@shared/store/atoms";
 import { useAtom, useSetAtom } from "jotai";
@@ -20,7 +20,7 @@ import { useExecutionModeSelectorModel } from "../../hooks/useExecutionModeSelec
 import type { TeamAttachmentViewModel, TeamChatActions, TeamComposerViewModel } from "./teamChatModel";
 import { agentAvatarUrl } from "@shared/agent-teams/agent-avatar";
 
-const VETTA_PATH_MIME = "application/vetta-path";
+const AGENT567_PATH_MIME = "application/agent567-path";
 
 function attachmentFromPath(path: string): TeamAttachmentViewModel {
 	return {
@@ -217,7 +217,7 @@ export function TeamComposerConnector({
 				.map((attachment, index) => ({
 					path: attachment.path,
 					name: attachment.name,
-					url: toVettaFileUrl(attachment.path),
+					url: toAgent567FileUrl(attachment.path),
 					label: t("inputBar.capsule.imageBadge", { index: index + 1 }),
 				})),
 		[model.attachments, t],
@@ -238,7 +238,7 @@ export function TeamComposerConnector({
 
 	const detectDragKind = useCallback((event: DragEvent): "files" | "internal" | null => {
 		const types = Array.from(event.dataTransfer.types);
-		if (types.includes(VETTA_PATH_MIME)) return "internal";
+		if (types.includes(AGENT567_PATH_MIME)) return "internal";
 		if (types.includes("Files")) return "files";
 		return null;
 	}, []);
@@ -276,7 +276,7 @@ export function TeamComposerConnector({
 			event.preventDefault();
 			event.stopPropagation();
 			if (kind === "internal") {
-				const path = event.dataTransfer.getData(VETTA_PATH_MIME);
+				const path = event.dataTransfer.getData(AGENT567_PATH_MIME);
 				if (path) actions.addAttachments([attachmentFromPath(path)]);
 				return;
 			}

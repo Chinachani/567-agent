@@ -8,6 +8,7 @@ const MAX_DEPTH = 12;
 /** Redact before serializing so JSON escaping cannot hide credentials from matching. */
 export function redactDiagnosticValue(value: unknown, depth = 0): unknown {
 	if (depth >= MAX_DEPTH) return "[redacted nested data]";
+	if (typeof value === "bigint") return value.toString();
 	if (typeof value === "string") return redactText(value, depth + 1);
 	if (Array.isArray(value)) return value.map((item) => redactDiagnosticValue(item, depth + 1));
 	if (value !== null && typeof value === "object") {

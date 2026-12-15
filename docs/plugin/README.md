@@ -7,7 +7,8 @@
 公开入口、CSS 和 CLI 由 `scripts/generate-npm-compat.mjs` 生成并验证；不要复制 SDK 代码。
 
 新工具导出 `.567plugin` 文件，Desktop 和 CLI 仍可导入 `.vettapkg` 与旧 `.zip`。
-稳定 npm 信封路径 `release/vetta-plugin.vettapkg` 保留兼容。
+新 npm 包在 `package.json#agent567.archive` 声明 `release/567-plugin.567plugin`，旧包按 `package.json#vetta.archive` 声明的路径装载。
+构建配置与迁移步骤见[通过 npm 分发](./getting-started.md#通过-npm-分发)。
 
 面向第三方开发者的 567 Agent 桌面端插件**对接与开发**完整手册。读完本目录你应当能从零写出、打包、安装、调试一个插件，并用上所有可用扩展点。
 

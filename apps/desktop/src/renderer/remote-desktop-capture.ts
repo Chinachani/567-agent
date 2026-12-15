@@ -6,7 +6,10 @@ export class RemoteDesktopCapture {
 	private closed = false;
 	private retain = false;
 
-	constructor(private readonly request: () => Promise<MediaStream>) {}
+	constructor(
+		private readonly request: () => Promise<MediaStream>,
+		private readonly disposeSource?: (source: MediaStream) => void,
+	) {}
 
 	setRetained(retain: boolean): void {
 		this.retain = retain;
@@ -20,13 +23,19 @@ export class RemoteDesktopCapture {
 			const pending = this.pending;
 			try {
 				const stream = await pending;
-				if (this.closed) {
+				if (this.closed || !stream.getVideoTracks().some((track) => track.readyState === "live")) {
+					this.disposeSource?.(stream);
 					stream.getTracks().forEach((track) => {
 						track.stop();
 					});
 					throw new Error("Screen capture was revoked");
 				}
-				this.stream = stream;
+				if (this.stream !== stream) {
+					this.stream = stream;
+					for (const track of stream.getVideoTracks()) {
+						track.addEventListener?.("ended", () => this.sourceEnded(stream), { once: true });
+					}
+				}
 			} finally {
 				if (this.pending === pending) this.pending = undefined;
 			}
@@ -51,17 +60,32 @@ export class RemoteDesktopCapture {
 				track.stop();
 			});
 		this.leases.clear();
-		this.stream?.getTracks().forEach((track) => {
-			track.stop();
-		});
+		this.stopSource();
+	}
+
+	private sourceEnded(stream: MediaStream): void {
+		if (this.stream !== stream) return;
+		this.stopSource();
+		const revoked = [...this.leases];
+		this.leases.clear();
+		for (const lease of revoked) {
+			for (const track of lease.getTracks()) {
+				track.stop();
+				track.dispatchEvent?.(new Event("ended"));
+			}
+		}
+	}
+
+	private stopSource(): void {
+		const stream = this.stream;
 		this.stream = undefined;
+		if (!stream) return;
+		this.disposeSource?.(stream);
+		for (const track of stream.getTracks()) track.stop();
 	}
 
 	private releaseIdle(): void {
 		if (this.retain || this.leases.size > 0) return;
-		this.stream?.getTracks().forEach((track) => {
-			track.stop();
-		});
-		this.stream = undefined;
+		this.stopSource();
 	}
 }

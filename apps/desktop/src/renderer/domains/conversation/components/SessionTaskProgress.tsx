@@ -46,7 +46,7 @@ export function SessionTaskProgress() {
 	)
 		return null;
 	if (["replyComplete", "goalComplete"].includes(progress.phase))
-		return model.deliveries > 0 || progress.canContinue ? (
+		return model.deliveries > 0 || progress.recovery ? (
 			<div className="w-full px-2 pb-1 sm:px-4">
 				<div className="mx-auto flex w-full max-w-2xl flex-wrap items-center justify-between gap-2">
 					{model.deliveries > 0 ? (
@@ -55,8 +55,14 @@ export function SessionTaskProgress() {
 							{t("taskProgress.deliveries", { count: model.deliveries })}
 						</Button>
 					) : null}
-					{progress.canContinue ? (
-						<Button variant="ghost" size="xs" className="ml-auto" disabled={model.pending} onClick={model.resume}>
+					{progress.recovery ? (
+						<Button
+							variant="ghost"
+							size="xs"
+							className="ml-auto"
+							disabled={Boolean(model.pending)}
+							onClick={() => model.recover("history")}
+						>
 							{t(model.pending ? "taskProgress.resuming" : "taskProgress.continue")}
 						</Button>
 					) : null}
@@ -83,15 +89,22 @@ export function SessionTaskProgress() {
 				attention={["failed", "blocked", "limited"].includes(progress.phase)}
 			/>
 			<TaskProgressActions>
-				{progress.canContinue ? (
+				{progress.recovery === "partial" || progress.recovery === "history" ? (
 					<Button
 						variant="outline"
 						size="sm"
 						className="h-8 text-[12px]"
-						disabled={model.pending}
-						onClick={model.resume}
+						disabled={Boolean(model.pending)}
+						onClick={() => model.recover(progress.recovery === "partial" ? "continue" : "history")}
 					>
-						{t(model.pending ? "taskProgress.resuming" : "taskProgress.continue")}
+						{model.pending && model.pending !== "retry"
+							? t("taskProgress.resuming")
+							: t(progress.recovery === "partial" ? "taskProgress.resumeAction" : "taskProgress.continue")}
+					</Button>
+				) : null}
+				{progress.recovery === "retry" || progress.recovery === "partial" ? (
+					<Button variant="ghost" size="sm" disabled={Boolean(model.pending)} onClick={() => model.recover("retry")}>
+						{t(model.pending === "retry" ? "taskProgress.retryPending" : "taskProgress.retryAction")}
 					</Button>
 				) : null}
 			</TaskProgressActions>

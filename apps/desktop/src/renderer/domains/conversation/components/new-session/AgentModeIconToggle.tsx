@@ -47,8 +47,8 @@ export function AgentModeIconToggle({ className }: { className?: string }): JSX.
 	}, []);
 
 	return (
-		<div
-			role="group"
+		<fieldset
+			data-tour={orderedModes.length ? "new-session-mode" : undefined}
 			aria-label={t("agentMode.title")}
 			className={cn(
 				// 经典 segmented control：实色凹槽轨道 + 浮起的选中段。与同一行的项目选择器、
@@ -86,6 +86,6 @@ export function AgentModeIconToggle({ className }: { className?: string }): JSX.
 					</button>
 				);
 			})}
-		</div>
+		</fieldset>
 	);
 }

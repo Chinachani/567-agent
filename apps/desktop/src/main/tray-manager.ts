@@ -50,7 +50,7 @@ function buildTrayMenu(): Electron.Menu {
 			toggleItem,
 			{ type: "separator" },
 			{
-				label: mainT("tray.quitVetta"),
+				label: mainT("tray.quitAgent567"),
 				click: () => {
 					(app as typeof app & { isQuitting?: boolean }).isQuitting = true;
 					destroyTray();
@@ -75,7 +75,7 @@ function buildTrayMenu(): Electron.Menu {
 		},
 		{ type: "separator" },
 		{
-			label: mainT("tray.quitVetta"),
+			label: mainT("tray.quitAgent567"),
 			click: () => {
 				(app as typeof app & { isQuitting?: boolean }).isQuitting = true;
 				destroyTray();

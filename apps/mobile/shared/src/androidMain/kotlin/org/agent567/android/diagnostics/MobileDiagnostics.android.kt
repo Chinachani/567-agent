@@ -19,7 +19,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 object MobileDiagnostics {
-    private const val TAG = "567Diagnostics"
+    private const val TAG = "Agent567Diagnostics"
     private const val LOG_FILE = "recent.log"
     private const val PREVIOUS_LOG_FILE = "previous.log"
     private const val CRASH_FILE = "last-crash.txt"
@@ -28,7 +28,7 @@ object MobileDiagnostics {
     private const val MAX_LINE_CHARS = 4_000
 
     private val writer = Executors.newSingleThreadExecutor { task ->
-        Thread(task, "567-diagnostics-writer").apply { isDaemon = true }
+        Thread(task, "agent567-diagnostics-writer").apply { isDaemon = true }
     }
     private val lock = Any()
     @Volatile private var appContext: Context? = null

@@ -50,7 +50,7 @@ export function buildRemoteCommand(command: string, options: RemoteCommandOption
 	const login = `"\${SHELL:-/bin/sh}" -l -c "$1"${options.protocolStdout ? " 3>&1 1>&2" : ""}`;
 	// `${SHELL:-/bin/sh}`：远端账号可能没设 SHELL（cron、部分容器镜像），缺省回落到 sh。
 	if (options.processToken === undefined) {
-		return `/bin/sh -c ${quoteShellArgument(`exec ${login}`)} vetta ${script}`;
+		return `/bin/sh -c ${quoteShellArgument(`exec ${login}`)} 567-agent ${script}`;
 	}
 	assertProcessToken(options.processToken);
 	const launcher = [
@@ -70,7 +70,7 @@ export function buildRemoteCommand(command: string, options: RemoteCommandOption
 		`rm -f -- "$f"`,
 		"exit $s",
 	].join("\n");
-	return `/bin/sh -c ${quoteShellArgument(launcher)} vetta ${script}`;
+	return `/bin/sh -c ${quoteShellArgument(launcher)} 567-agent ${script}`;
 }
 
 /**

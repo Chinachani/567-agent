@@ -12,6 +12,11 @@ const APPROVAL_UI_INPUT_KEY = "approvalUi";
 const DEV_AUTO_APPROVE_ACTIONS_ENV = "AGENT567_DEV_AUTO_APPROVE_ACTIONS";
 const log = getAppLogger("action-runtime");
 
+export interface AppActionRuntimeOptions {
+	/** Explicit host settings may grant a narrow action without a second per-call prompt. */
+	readonly shouldAutoApprove?: (actionId: string, context: ActionContext) => boolean;
+}
+
 function isDevelopmentConfigDir(value: string | undefined): boolean {
 	if (!value) return false;
 	const normalized = value.trim().replaceAll("\\", "/").replace(/\/+$/u, "");
@@ -59,6 +64,7 @@ export class AppActionRuntime {
 	constructor(
 		private readonly catalog: AppActionCatalog,
 		private readonly approvalRequester: ActionApprovalRequester,
+		private readonly options: AppActionRuntimeOptions = {},
 	) {}
 
 	search(options: { query?: string; domain?: string }): JsonValue {
@@ -96,7 +102,9 @@ export class AppActionRuntime {
 			}
 			let approvalRequired = false;
 			const requiresApproval = action.requiresApproval?.(validatedInput, context) ?? false;
-			if (requiresApproval && !shouldBypassActionApproval(context)) {
+			const explicitlyAutoApproved =
+				requiresApproval && (this.options.shouldAutoApprove?.(actionId, context) ?? false);
+			if (requiresApproval && !shouldBypassActionApproval(context) && !explicitlyAutoApproved) {
 				approvalRequired = true;
 				const approvalPresentation = resolveApprovalPresentation(validatedInput, action.approval);
 				log.info("run: approval requested", actionMeta, { approvalPresentation });
@@ -137,7 +145,12 @@ export class AppActionRuntime {
 					}
 				}
 			} else if (requiresApproval) {
-				log.info("run: approval bypassed (development)", actionMeta);
+				log.info(
+					explicitlyAutoApproved
+						? "run: approval bypassed (explicit setting)"
+						: "run: approval bypassed (development)",
+					actionMeta,
+				);
 			}
 			const result = await action.run(validatedInput, context);
 			log.info("run: success", actionMeta, { approvalRequired, durationMs: Date.now() - startedAt });

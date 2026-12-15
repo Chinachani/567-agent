@@ -13,7 +13,7 @@ import {
 } from "./testing.js";
 
 function createRemoteDirectory(): string {
-	return realpathSync(mkdtempSync(join(tmpdir(), "vetta-remote-")));
+	return realpathSync(mkdtempSync(join(tmpdir(), "567-remote-")));
 }
 
 // Local fixtures use the client OS paths; SSH methods always receive the POSIX

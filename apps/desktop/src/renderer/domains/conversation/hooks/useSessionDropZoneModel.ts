@@ -10,14 +10,14 @@ import { useTranslation } from "react-i18next";
 import { insertFileToken, insertImageToken } from "../components/input-bar/editor/inputEditorHandle";
 import { persistImageFiles } from "../components/input-bar/editor/persistImages";
 
-const VETTA_PATH_MIME = "application/vetta-path";
-const VETTA_PATH_META_MIME = "application/vetta-path-meta";
+const AGENT567_PATH_MIME = "application/agent567-path";
+const AGENT567_PATH_META_MIME = "application/agent567-path-meta";
 
 type DragKind = "files" | "internal";
 
 function detectKind(e: React.DragEvent): DragKind | null {
 	const types = Array.from(e.dataTransfer.types);
-	if (types.includes(VETTA_PATH_MIME)) return "internal";
+	if (types.includes(AGENT567_PATH_MIME)) return "internal";
 	if (types.includes("Files")) return "files";
 	return null;
 }
@@ -103,11 +103,11 @@ export function useSessionDropZoneModel(cwdOverride?: string): SessionDropZoneMo
 			e.stopPropagation();
 
 			if (kind === "internal") {
-				const path = e.dataTransfer.getData(VETTA_PATH_MIME);
+				const path = e.dataTransfer.getData(AGENT567_PATH_MIME);
 				if (!path) return;
 				let isDirectory = false;
 				let name = pathBasename(path);
-				const metaRaw = e.dataTransfer.getData(VETTA_PATH_META_MIME);
+				const metaRaw = e.dataTransfer.getData(AGENT567_PATH_META_MIME);
 				if (metaRaw) {
 					try {
 						const meta = JSON.parse(metaRaw) as { isDirectory?: boolean; name?: string };

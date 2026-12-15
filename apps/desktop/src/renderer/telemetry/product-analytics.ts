@@ -1,8 +1,9 @@
+import { readPreference, writePreference } from "@shared/lib/local-preferences";
 import posthog from "posthog-js";
 import type { TelemetryContext } from "../../shared/telemetry";
 import { setRendererTelemetryContext } from "./error-monitoring";
 
-const ANONYMOUS_ID_STORAGE_KEY = "vetta-telemetry-anonymous-id";
+const ANONYMOUS_ID_STORAGE_KEY = "agent567-telemetry-anonymous-id";
 const DEFAULT_POSTHOG_HOST = "https://us.i.posthog.com";
 let anonymousId: string | undefined;
 let appSessionId: string | undefined;
@@ -63,7 +64,7 @@ export function setProductAnalyticsUser(userId: number | null): void {
 			} else {
 				posthog.reset(true);
 				anonymousId = posthog.get_distinct_id();
-				localStorage.setItem(ANONYMOUS_ID_STORAGE_KEY, anonymousId);
+				writePreference(ANONYMOUS_ID_STORAGE_KEY, anonymousId);
 			}
 		} catch {
 			posthogEnabled = false;
@@ -108,19 +109,10 @@ function readPostHogValue(read: () => string): string | undefined {
 }
 
 function readAnonymousId(): string {
-	let stored: string | undefined;
-	try {
-		stored = localStorage.getItem(ANONYMOUS_ID_STORAGE_KEY)?.trim();
-	} catch {
-		stored = undefined;
-	}
-	if (stored) return stored;
+	const stored = readPreference(ANONYMOUS_ID_STORAGE_KEY);
+	if (stored?.trim()) return stored.trim();
 	const created = crypto.randomUUID();
-	try {
-		localStorage.setItem(ANONYMOUS_ID_STORAGE_KEY, created);
-	} catch {
-		// The in-memory identifier is sufficient when storage is unavailable.
-	}
+	if (stored !== undefined) writePreference(ANONYMOUS_ID_STORAGE_KEY, created);
 	return created;
 }
 

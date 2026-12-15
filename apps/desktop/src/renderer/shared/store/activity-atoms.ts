@@ -1,3 +1,4 @@
+import { readPreference, writePreference } from "@shared/lib/local-preferences";
 import type { ActivityTabKey } from "@shared/lib/project-profile";
 import { atom, type Getter, type Setter } from "jotai";
 
@@ -34,7 +35,7 @@ export const ACTIVITY_PANEL_MIN_CHAT_AREA = 384;
  */
 export const ACTIVITY_PANEL_PREVIEW_MIN_WIDTH = 520;
 
-export const ACTIVITY_PANEL_WIDTH_STORAGE_KEY = "vetta-activity-panel-width";
+export const ACTIVITY_PANEL_WIDTH_STORAGE_KEY = "agent567-activity-panel-width";
 
 /** 当前窗口宽度下，活动面板的最大宽度。 */
 export function activityPanelMaxWidth(windowWidth: number): number {
@@ -52,27 +53,16 @@ export type ActivityPanelWidthMode = { kind: "fixed"; px: number } | { kind: "ma
 const PERSISTED_MAX_WIDTH = "max";
 
 function readPersistedWidthMode(): ActivityPanelWidthMode {
-	try {
-		const raw = localStorage.getItem(ACTIVITY_PANEL_WIDTH_STORAGE_KEY);
-		if (raw == null) return { kind: "fixed", px: ACTIVITY_PANEL_DEFAULT_WIDTH };
-		if (raw === PERSISTED_MAX_WIDTH) return { kind: "max" };
-		const value = Number(raw);
-		if (!Number.isFinite(value)) return { kind: "fixed", px: ACTIVITY_PANEL_DEFAULT_WIDTH };
-		return { kind: "fixed", px: Math.max(ACTIVITY_PANEL_MIN_WIDTH, value) };
-	} catch {
-		return { kind: "fixed", px: ACTIVITY_PANEL_DEFAULT_WIDTH };
-	}
+	const raw = readPreference(ACTIVITY_PANEL_WIDTH_STORAGE_KEY);
+	if (raw == null) return { kind: "fixed", px: ACTIVITY_PANEL_DEFAULT_WIDTH };
+	if (raw === PERSISTED_MAX_WIDTH) return { kind: "max" };
+	const value = Number(raw);
+	if (!Number.isFinite(value)) return { kind: "fixed", px: ACTIVITY_PANEL_DEFAULT_WIDTH };
+	return { kind: "fixed", px: Math.max(ACTIVITY_PANEL_MIN_WIDTH, value) };
 }
 
 function persistWidthMode(mode: ActivityPanelWidthMode): void {
-	try {
-		localStorage.setItem(
-			ACTIVITY_PANEL_WIDTH_STORAGE_KEY,
-			mode.kind === "max" ? PERSISTED_MAX_WIDTH : String(mode.px),
-		);
-	} catch {
-		// ignore quota / private mode
-	}
+	writePreference(ACTIVITY_PANEL_WIDTH_STORAGE_KEY, mode.kind === "max" ? PERSISTED_MAX_WIDTH : String(mode.px));
 }
 
 /** 把意图落到当前窗口下的实际像素宽度。 */
@@ -216,7 +206,7 @@ export const activityPanelTabByProjectAtom = atom<Map<string, ActivityTabKey>>(n
 /** 从 localStorage 读取 cwd → string[] 形态的持久化记录，解析失败返回空 Map。 */
 function readCwdStringListMap(storageKey: string): Map<string, string[]> {
 	try {
-		const raw = localStorage.getItem(storageKey);
+		const raw = readPreference(storageKey);
 		if (!raw) return new Map();
 		const parsed: unknown = JSON.parse(raw);
 		if (parsed == null || typeof parsed !== "object") return new Map();
@@ -242,12 +232,12 @@ function createPersistedCwdStringListAtom(storageKey: string) {
 		(get) => get(base),
 		(_get, set, next: Map<string, string[]>) => {
 			set(base, next);
-			localStorage.setItem(storageKey, JSON.stringify(Object.fromEntries(next)));
+			writePreference(storageKey, JSON.stringify(Object.fromEntries(next)));
 		},
 	);
 }
 
-export const ATTACHED_PLUGIN_TABS_STORAGE_KEY = "vetta-activity-plugin-tabs";
+export const ATTACHED_PLUGIN_TABS_STORAGE_KEY = "agent567-activity-plugin-tabs";
 
 /**
  * 活动面板插件 tab 的 attach 记录：会话 cwd → ["pluginId:tabId"]（见 ADR-0026）。
@@ -256,7 +246,7 @@ export const ATTACHED_PLUGIN_TABS_STORAGE_KEY = "vetta-activity-plugin-tabs";
  */
 export const attachedPluginTabsAtom = createPersistedCwdStringListAtom(ATTACHED_PLUGIN_TABS_STORAGE_KEY);
 
-export const HIDDEN_ACTIVITY_TABS_STORAGE_KEY = "vetta-activity-hidden-tabs";
+export const HIDDEN_ACTIVITY_TABS_STORAGE_KEY = "agent567-activity-hidden-tabs";
 
 /**
  * 用户手动隐藏（收回到"+"下拉）的活动面板 tab：会话 cwd → [tabKey]。
@@ -265,7 +255,7 @@ export const HIDDEN_ACTIVITY_TABS_STORAGE_KEY = "vetta-activity-hidden-tabs";
  */
 export const hiddenActivityTabsAtom = createPersistedCwdStringListAtom(HIDDEN_ACTIVITY_TABS_STORAGE_KEY);
 
-export const ACTIVITY_TAB_ORDER_STORAGE_KEY = "vetta-activity-tab-order";
+export const ACTIVITY_TAB_ORDER_STORAGE_KEY = "agent567-activity-tab-order";
 
 /**
  * 活动面板 tab 的用户拖拽排序：会话 cwd → [tabKey...]。

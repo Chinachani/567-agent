@@ -1,16 +1,29 @@
-import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm } from "node:fs/promises";
 import { basename, join } from "node:path";
 import type { SessionExecutionMode } from "@567agent/runtime-core";
+import { atomicWriteJSONAsync } from "@567agent/toolkit/atomic-write";
 import {
 	type DesktopConfig,
 	type ProjectEntry,
 	readDesktopConfig,
 	updateDesktopConfig,
 } from "../config/desktop-config-store.js";
-import { existingProjectStatePath } from "../config/project-state-paths.js";
+import {
+	existingProjectStatePath,
+	LEGACY_PROJECT_STATE_DIRECTORY,
+	PROJECT_STATE_DIRECTORY,
+	projectStatePath,
+} from "../config/project-state-paths.js";
 import { type ExecutionModeOverride, normalizeExecutionModeOverride } from "../execution-mode.js";
 import { getAppLogger } from "../logger.js";
-import { type BatchTaskState, type BatchTaskStatus, loadProjectTaskStates } from "./batch-task-state";
+import {
+	type BatchTaskState,
+	type BatchTaskStatus,
+	loadProjectTaskStates,
+	releaseProjectTaskStates,
+} from "./batch-task-state";
+
+import { serializeProjectOperation } from "./queue.js";
 
 export type { BatchTaskStatus } from "./batch-task-state";
 
@@ -84,8 +97,16 @@ const log = getAppLogger("batch-storage");
 
 // ─── Internal helpers ───
 
-function metaPath(projectDir: string): string {
-	return join(projectDir, ".567agent", "meta.json");
+function isStateDirectory(name: string): boolean {
+	const normalized = name.toLowerCase();
+	return normalized === PROJECT_STATE_DIRECTORY || normalized === LEGACY_PROJECT_STATE_DIRECTORY;
+}
+
+function taskDirectory(projectDir: string, name: string): string {
+	if (!name || name === "." || name === ".." || basename(name) !== name || isStateDirectory(name)) {
+		throw new Error("任务目录名称无效或与项目配置目录冲突");
+	}
+	return join(projectDir, name);
 }
 
 async function readProjectMeta(projectDir: string): Promise<BatchProjectMeta | null> {
@@ -105,26 +126,34 @@ async function readProjectMeta(projectDir: string): Promise<BatchProjectMeta | n
 }
 
 async function writeProjectMeta(projectDir: string, meta: BatchProjectMeta): Promise<void> {
-	const dir = join(projectDir, ".567agent");
-	await mkdir(dir, { recursive: true });
-	await writeFile(metaPath(projectDir), JSON.stringify(meta, null, 2), "utf-8");
+	await atomicWriteJSONAsync(projectStatePath(projectDir, "meta.json"), meta);
 }
 
-async function uniqueItemName(projectDir: string, baseName: string): Promise<string> {
-	let name = baseName;
-	let counter = 2;
-	const existing = new Set<string>();
-	try {
-		const entries = await readdir(projectDir);
-		for (const e of entries) existing.add(e);
-	} catch {
-		// directory may not exist yet
+async function createItem(projectDir: string, sourcePath: string, reserved: Set<string>): Promise<BatchItemMeta> {
+	const baseName = basename(sourcePath);
+	for (let counter = 1; ; counter++) {
+		const name = counter === 1 ? baseName : `${baseName}-${counter}`;
+		if (isStateDirectory(name) || reserved.has(name)) continue;
+		try {
+			// Reserve the name atomically. A directory on disk may belong to an unrelated task or user.
+			await mkdir(taskDirectory(projectDir, name));
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === "EEXIST") continue;
+			throw error;
+		}
+		reserved.add(name);
+		return { id: generateTaskId(), name, sourcePath, createdAt: Date.now() };
 	}
-	while (existing.has(name)) {
-		name = `${baseName}-${counter}`;
-		counter++;
+}
+
+async function appendFolders(projectDir: string, items: BatchItemMeta[], folders: string[]): Promise<void> {
+	const sources = new Set(items.map((item) => item.sourcePath));
+	const reserved = new Set(items.map((item) => item.name));
+	for (const sourcePath of folders) {
+		if (sources.has(sourcePath)) continue;
+		items.push(await createItem(projectDir, sourcePath, reserved));
+		sources.add(sourcePath);
 	}
-	return name;
 }
 
 function assembleProject(
@@ -198,7 +227,7 @@ async function unregisterProjectFromConfig(projectPath: string): Promise<void> {
 }
 
 /**
- * Backfill desktop-config.json with any batch project whose `.vetta/meta.json`
+ * Backfill desktop-config.json with any batch project whose metadata
  * exists under `workspacePath` but isn't registered yet (active or archived).
  * Idempotent: safe to call on every discover.
  */
@@ -252,11 +281,12 @@ export async function loadProjects(): Promise<BatchProject[]> {
 		const projectDirs = await discoverBatchProjects();
 		const projects: BatchProject[] = [];
 		for (const projectDir of projectDirs) {
-			const meta = await readProjectMeta(projectDir);
-			if (!meta) continue;
-			if (!meta.concurrency) meta.concurrency = 1;
-			const states = await loadProjectTaskStates(projectDir);
-			projects.push(assembleProject(projectDir, meta, states));
+			try {
+				const project = await getProject(projectDir);
+				if (project) projects.push(project);
+			} catch {
+				log.warn(`Cannot load batch project in ${projectDir}`);
+			}
 		}
 		return projects;
 	} catch (error) {
@@ -279,23 +309,14 @@ export async function createProject(
 ): Promise<BatchProject> {
 	const config = await readDesktopConfig();
 	const projectDir = join(config.workspacePath, name);
-	await mkdir(projectDir, { recursive: true });
+	await mkdir(config.workspacePath, { recursive: true });
+	// An exclusive mkdir also covers simultaneous submissions and existing links.
+	await mkdir(projectDir);
 
 	const now = Date.now();
 	const items: BatchItemMeta[] = [];
 
-	for (const sourcePath of folders) {
-		const baseName = basename(sourcePath);
-		const itemName = await uniqueItemName(projectDir, baseName);
-		const itemDir = join(projectDir, itemName);
-		await mkdir(itemDir, { recursive: true });
-		items.push({
-			id: `batch-task-${now}-${items.length}-${Math.random().toString(36).slice(2, 11)}`,
-			name: itemName,
-			sourcePath,
-			createdAt: now,
-		});
-	}
+	await appendFolders(projectDir, items, folders);
 
 	const meta: BatchProjectMeta = {
 		type: "batch",
@@ -317,7 +338,7 @@ export async function createProject(
 
 	await writeProjectMeta(projectDir, meta);
 	// Ensure sessions directory exists
-	await mkdir(join(projectDir, ".567agent", "sessions"), { recursive: true });
+	await mkdir(projectStatePath(projectDir, "sessions"), { recursive: true });
 
 	// Register in desktop-config so the sidebar picks it up. Best-effort: if
 	// the config write fails, the next discoverBatchProjects call will
@@ -335,68 +356,55 @@ export async function createProject(
 	return assembleProject(projectDir, meta, {});
 }
 
-export async function updateProject(
-	projectDir: string,
-	data: Partial<{
-		name: string;
-		prompt: string;
-		modelKey: string;
-		concurrency: number;
-		executionMode: ExecutionModeOverride;
-		artifactPatterns: string[];
-		notifyEnabled: boolean;
-		timeoutMinutes: number;
-		newFolders: string[];
-		skill: BatchSkillRef | null;
-	}>,
-): Promise<void> {
-	const meta = await readProjectMeta(projectDir);
-	if (!meta) return;
+export const updateProject = serializeProjectOperation(
+	async (
+		projectDir: string,
+		data: Partial<{
+			name: string;
+			prompt: string;
+			modelKey: string;
+			concurrency: number;
+			executionMode: ExecutionModeOverride;
+			artifactPatterns: string[];
+			notifyEnabled: boolean;
+			timeoutMinutes: number;
+			newFolders: string[];
+			skill: BatchSkillRef | null;
+		}>,
+	): Promise<void> => {
+		const meta = await readProjectMeta(projectDir);
+		if (!meta) return;
 
-	if (data.prompt !== undefined) meta.prompt = data.prompt;
-	if (data.modelKey !== undefined) meta.modelKey = data.modelKey;
-	if (data.concurrency !== undefined) meta.concurrency = data.concurrency;
-	if (data.executionMode !== undefined) meta.executionMode = normalizeExecutionModeOverride(data.executionMode);
-	if (data.artifactPatterns !== undefined) {
-		meta.artifactPatterns = data.artifactPatterns.length > 0 ? data.artifactPatterns : undefined;
-	}
-	if (data.notifyEnabled !== undefined) {
-		meta.notifyEnabled = data.notifyEnabled || undefined;
-	}
-	if (data.timeoutMinutes !== undefined) {
-		meta.timeoutMinutes =
-			data.timeoutMinutes > 0 && data.timeoutMinutes !== DEFAULT_BATCH_TIMEOUT_MINUTES
-				? data.timeoutMinutes
-				: undefined;
-	}
-	if (data.skill !== undefined) {
-		meta.skill = data.skill ?? undefined;
-	}
-
-	if (data.newFolders) {
-		const now = Date.now();
-		const existingSources = new Set(meta.items.map((item) => item.sourcePath));
-		for (const sourcePath of data.newFolders) {
-			if (existingSources.has(sourcePath)) continue;
-			const baseName = basename(sourcePath);
-			const itemName = await uniqueItemName(projectDir, baseName);
-			const itemDir = join(projectDir, itemName);
-			await mkdir(itemDir, { recursive: true });
-			meta.items.push({
-				id: `batch-task-${now}-${meta.items.length}-${Math.random().toString(36).slice(2, 11)}`,
-				name: itemName,
-				sourcePath,
-				createdAt: now,
-			});
+		if (data.prompt !== undefined) meta.prompt = data.prompt;
+		if (data.modelKey !== undefined) meta.modelKey = data.modelKey;
+		if (data.concurrency !== undefined) meta.concurrency = data.concurrency;
+		if (data.executionMode !== undefined) meta.executionMode = normalizeExecutionModeOverride(data.executionMode);
+		if (data.artifactPatterns !== undefined) {
+			meta.artifactPatterns = data.artifactPatterns.length > 0 ? data.artifactPatterns : undefined;
 		}
-	}
+		if (data.notifyEnabled !== undefined) {
+			meta.notifyEnabled = data.notifyEnabled || undefined;
+		}
+		if (data.timeoutMinutes !== undefined) {
+			meta.timeoutMinutes =
+				data.timeoutMinutes > 0 && data.timeoutMinutes !== DEFAULT_BATCH_TIMEOUT_MINUTES
+					? data.timeoutMinutes
+					: undefined;
+		}
+		if (data.skill !== undefined) {
+			meta.skill = data.skill ?? undefined;
+		}
 
-	meta.updatedAt = Date.now();
-	await writeProjectMeta(projectDir, meta);
-}
+		if (data.newFolders) await appendFolders(projectDir, meta.items, data.newFolders);
 
-export async function deleteProject(projectDir: string): Promise<void> {
+		meta.updatedAt = Date.now();
+		await writeProjectMeta(projectDir, meta);
+	},
+);
+
+export const deleteProject = serializeProjectOperation(async (projectDir: string): Promise<void> => {
 	log.info(`deleteProject: ${projectDir}`);
+	releaseProjectTaskStates(projectDir);
 	// Unregister first so the sidebar drops it even if disk removal fails
 	// (e.g. external file lock). On a partial failure, the user can retry.
 	try {
@@ -407,7 +415,7 @@ export async function deleteProject(projectDir: string): Promise<void> {
 		);
 	}
 	await rm(projectDir, { recursive: true, force: true });
-}
+});
 
 export async function getProject(projectDir: string): Promise<BatchProject | undefined> {
 	const meta = await readProjectMeta(projectDir);
@@ -417,77 +425,72 @@ export async function getProject(projectDir: string): Promise<BatchProject | und
 	return assembleProject(projectDir, meta, states);
 }
 
-export async function addTaskToProject(projectDir: string, sourcePath: string): Promise<BatchTask | undefined> {
-	const meta = await readProjectMeta(projectDir);
-	if (!meta) return undefined;
+export const addTaskToProject = serializeProjectOperation(
+	async (projectDir: string, sourcePath: string): Promise<BatchTask | undefined> => {
+		const meta = await readProjectMeta(projectDir);
+		if (!meta) return undefined;
 
-	const now = Date.now();
-	const baseName = basename(sourcePath);
-	const itemName = await uniqueItemName(projectDir, baseName);
-	const itemDir = join(projectDir, itemName);
-	await mkdir(itemDir, { recursive: true });
+		const item = await createItem(projectDir, sourcePath, new Set(meta.items.map((entry) => entry.name)));
+		meta.items.push(item);
+		meta.updatedAt = item.createdAt;
+		await writeProjectMeta(projectDir, meta);
 
-	const item: BatchItemMeta = {
-		id: `batch-task-${now}-${Math.random().toString(36).slice(2, 11)}`,
-		name: itemName,
-		sourcePath,
-		createdAt: now,
-	};
-	meta.items.push(item);
-	meta.updatedAt = now;
-	await writeProjectMeta(projectDir, meta);
+		return {
+			id: item.id,
+			name: item.name,
+			cwd: taskDirectory(projectDir, item.name),
+			sourcePath: item.sourcePath,
+			status: "pending",
+			createdAt: item.createdAt,
+			updatedAt: item.createdAt,
+		};
+	},
+);
 
-	return {
-		id: item.id,
-		name: item.name,
-		cwd: itemDir,
-		sourcePath: item.sourcePath,
-		status: "pending",
-		createdAt: now,
-		updatedAt: now,
-	};
-}
+export const removeTaskFromProject = serializeProjectOperation(
+	async (projectDir: string, taskId: string): Promise<void> => {
+		const meta = await readProjectMeta(projectDir);
+		if (!meta) return;
 
-export async function removeTaskFromProject(projectDir: string, taskId: string): Promise<void> {
-	const meta = await readProjectMeta(projectDir);
-	if (!meta) return;
+		const item = meta.items.find((i) => i.id === taskId);
+		if (item) {
+			// Remove item subdirectory
+			const itemDir = taskDirectory(projectDir, item.name);
+			await rm(itemDir, { recursive: true, force: true }).catch(() => {});
+		}
 
-	const item = meta.items.find((i) => i.id === taskId);
-	if (item) {
-		// Remove item subdirectory
-		const itemDir = join(projectDir, item.name);
-		await rm(itemDir, { recursive: true, force: true }).catch(() => {});
-	}
+		meta.items = meta.items.filter((i) => i.id !== taskId);
+		meta.updatedAt = Date.now();
+		await writeProjectMeta(projectDir, meta);
+	},
+);
 
-	meta.items = meta.items.filter((i) => i.id !== taskId);
-	meta.updatedAt = Date.now();
-	await writeProjectMeta(projectDir, meta);
-}
-
-export async function resetTaskFiles(projectDir: string, taskId: string): Promise<void> {
+export const resetTaskFiles = serializeProjectOperation(async (projectDir: string, taskId: string): Promise<void> => {
 	const meta = await readProjectMeta(projectDir);
 	if (!meta) return;
 	const item = meta.items.find((i) => i.id === taskId);
 	if (!item) return;
-	const itemDir = join(projectDir, item.name);
+	const itemDir = taskDirectory(projectDir, item.name);
 	await rm(itemDir, { recursive: true, force: true });
 	await mkdir(itemDir, { recursive: true });
-}
+});
 
-export async function resetProjectFiles(projectDir: string): Promise<void> {
+export const resetProjectFiles = serializeProjectOperation(async (projectDir: string): Promise<void> => {
 	const meta = await readProjectMeta(projectDir);
 	if (!meta) return;
 
-	// Delete everything in projectDir except .vetta/meta.json
+	const directories = meta.items.map((item) => taskDirectory(projectDir, item.name));
 	const entries = await readdir(projectDir, { withFileTypes: true });
+	if (entries.some((entry) => isStateDirectory(entry.name) && !entry.isDirectory())) {
+		throw new Error("项目配置目录异常，已停止重置");
+	}
+	releaseProjectTaskStates(projectDir);
 	for (const entry of entries) {
 		const fullPath = join(projectDir, entry.name);
-		if (entry.name === ".567agent" || entry.name === ".vetta") {
-			// Inside .vetta, delete everything except meta.json
-			const vettaEntries = await readdir(fullPath);
-			for (const ve of vettaEntries) {
-				if (ve === "meta.json") continue;
-				await rm(join(fullPath, ve), { recursive: true, force: true });
+		if (isStateDirectory(entry.name)) {
+			for (const stateFile of await readdir(fullPath)) {
+				if (stateFile === "meta.json") continue;
+				await rm(join(fullPath, stateFile), { recursive: true, force: true });
 			}
 		} else {
 			await rm(fullPath, { recursive: true, force: true });
@@ -495,11 +498,11 @@ export async function resetProjectFiles(projectDir: string): Promise<void> {
 	}
 
 	// Rebuild empty item directories and sessions directory
-	for (const item of meta.items) {
-		await mkdir(join(projectDir, item.name), { recursive: true });
+	for (const directory of directories) {
+		await mkdir(directory, { recursive: true });
 	}
-	await mkdir(join(projectDir, ".567agent", "sessions"), { recursive: true });
-}
+	await mkdir(projectStatePath(projectDir, "sessions"), { recursive: true });
+});
 
 export function generateTaskId(): string {
 	return `batch-task-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`;

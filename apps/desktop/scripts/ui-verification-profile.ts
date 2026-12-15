@@ -91,7 +91,7 @@ export function resolveProfileLayout(
 ): UiVerificationProfileLayout {
   const homeDirectory = resolve(options.homeDirectory ?? homedir());
   const runtimeRoot = resolve(
-    options.runtimeRoot ?? join(tmpdir(), "vetta-ui-verification", options.workspaceId),
+    options.runtimeRoot ?? join(tmpdir(), "567-agent-ui-verification", options.workspaceId),
   );
   const profileRuntimeDir = join(runtimeRoot, options.profile);
 
@@ -123,7 +123,7 @@ export function resolveProfileLayout(
   return {
     profile: options.profile,
     workspaceId: options.workspaceId,
-    sessionName: `vetta-${options.profile}-${options.workspaceId}`,
+    sessionName: `567-agent-${options.profile}-${options.workspaceId}`,
     configDir,
     agent567Home,
     userDataDir: join(agent567Home, "electron-user-data"),

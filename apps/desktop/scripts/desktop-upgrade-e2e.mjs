@@ -171,7 +171,7 @@ async function main() {
 
 	const requestedWorkdir = process.env.AGENT567_DESKTOP_UPGRADE_WORKDIR?.trim();
 	const root = await import("node:fs/promises").then(({ mkdtemp }) =>
-		mkdtemp(join(requestedWorkdir || tmpdir(), "vetta-upgrade-e2e-")),
+		mkdtemp(join(requestedWorkdir || tmpdir(), "567-agent-upgrade-e2e-")),
 	);
 	const home = join(root, "home");
 	const installRoot = join(root, "installed");
@@ -198,7 +198,7 @@ async function main() {
 		AGENT567_E2E_UPDATE_URL: baseUrl,
 		AGENT567_E2E_UPGRADE_STATE: state,
 		AGENT567_HOME: home,
-		AGENT567_CONFIG_DIR: ".vetta-upgrade-e2e",
+		AGENT567_CONFIG_DIR: ".567agent-upgrade-e2e",
 		AGENT567_SPEECH_INPUT_ENABLED: "false",
 	};
 	if (platform === "linux") {

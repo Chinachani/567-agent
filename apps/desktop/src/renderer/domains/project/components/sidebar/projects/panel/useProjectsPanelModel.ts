@@ -1,7 +1,7 @@
 import { useBatchTasks } from "@domains/batch-tasks/hooks/useBatchTasks";
 import { notifyTeamSessionsChanged } from "@shared/agent-teams/team-session-events";
 import { pathBasename } from "@shared/lib/utils";
-import type { SessionInfo } from "@shared/store/atoms";
+import type { SessionContextMenuSession, SessionInfo } from "@shared/store/atoms";
 import {
 	activeSessionAtom,
 	batchProjectsAtom,
@@ -13,7 +13,9 @@ import {
 	expandedBatchProjectsAtom,
 	inlineFilePreviewAtom,
 	pendingSessionOpenAtom,
+	runningSessionPathsAtom,
 } from "@shared/store/atoms";
+import { showToast } from "@shared/store/toast-atoms";
 import { useMatches, useNavigate } from "@tanstack/react-router";
 import { useAtom, useAtomValue, useSetAtom, useStore } from "jotai";
 import { selectAtom } from "jotai/utils";
@@ -64,8 +66,6 @@ export function useProjectsPanelModel({
 	} = useProjects();
 	const teamSidebar = useTeamSidebarConversations(projects.map((project) => project.cwd));
 	const activeSessionPathValue = useAtomValue(activeSessionPathAtom);
-	const activeSessionPathRef = useRef(activeSessionPathValue);
-	activeSessionPathRef.current = activeSessionPathValue;
 	const pendingSessionPath = useAtomValue(pendingSessionPathAtom);
 	const activeSessionCwd = useAtomValue(activeSessionCwdAtom);
 	const store = useStore();
@@ -105,7 +105,7 @@ export function useProjectsPanelModel({
 					?.teamSessionId ?? "");
 	const batchProjects = useAtomValue(batchProjectsAtom);
 	const [expandedBatchProjects, setExpandedBatchProjects] = useAtom(expandedBatchProjectsAtom);
-	const { deleteTask: deleteBatchTask, deleteProject: deleteBatchProject } = useBatchTasks();
+	const { deleteProject: deleteBatchProject } = useBatchTasks();
 	const defaultConversationFilter = useAtomValue(defaultConversationFilterAtom);
 	// 标签档只是「对话」的一个子集视图，会话来源仍取普通对话目录。
 	const defaultConversationSource = conversationFilterSource(defaultConversationFilter);
@@ -251,88 +251,67 @@ export function useProjectsPanelModel({
 	);
 
 	const selectBatchSession = useCallback(
-		(_cwd: string, session: SidebarConversationInfo) => {
-			const task = visibleBatchProjects
-				.flatMap((project) => project.tasks)
-				.find((item) => item.sessionPath === session.path);
-			if (!task) return;
-			selectAfterPaint({ kind: "conversation", path: session.path }, () =>
-				openInteractiveSession(task.cwd, session.path, task.executionMode),
-			);
+		(projectId: string, session: SidebarConversationInfo) => {
+			selectAfterPaint({ kind: "conversation", path: session.path }, async () => {
+				const project = store.get(batchProjectsAtom).find((item) => item.id === projectId);
+				const task = project?.tasks.find((item) => item.id === session.id && item.sessionPath === session.path);
+				if (!task) {
+					showToast({ variant: "error", message: t("manageSessions.operationFailed") });
+					return false;
+				}
+				return openInteractiveSession(task.cwd, session.path, task.executionMode);
+			});
 		},
-		[openInteractiveSession, selectAfterPaint, visibleBatchProjects],
+		[openInteractiveSession, selectAfterPaint, store, t],
 	);
 
 	// 默认区（含 claw）与项目区共用同一套判定；cwd 由 defaultSessionsCwd 逐层传下，
 	// 保证查 access 用的是会话真正所属的 cwd。
 	const defaultSelectSession = selectSidebarSession;
 
+	const activeTeamSessionIdRef = useRef(activeTeamSessionId);
+	activeTeamSessionIdRef.current = activeTeamSessionId;
 	const deletePanelSession = useCallback(
-		(session: SidebarConversationInfo) => {
-			if (session.kind === "agent-team") {
-				const wasActive = activeTeamSessionId === session.teamSessionId;
-				void window.agent567.agentTeams
-					.deleteSession({ id: session.teamSessionId, coordinationSessionPath: session.path })
-					.then(() => {
-						notifyTeamSessionsChanged(session.teamId);
-						if (wasActive) void navigate({ to: "/" });
-					});
+		async (session: SessionContextMenuSession): Promise<void> => {
+			if (session.access?.delete === false || store.get(runningSessionPathsAtom).has(session.path)) {
+				throw new Error(t("manageSessions.operationFailed"));
+			}
+			if ("kind" in session && session.kind === "agent-team") {
+				await window.agent567.agentTeams.deleteSession({
+					id: session.teamSessionId,
+					coordinationSessionPath: session.path,
+				});
+				notifyTeamSessionsChanged(session.teamId);
+				if (activeTeamSessionIdRef.current === session.teamSessionId) void navigate({ to: "/" });
 				return;
 			}
-			const wasActive = activeSessionPathValue === session.path;
-			const goToProjectDetail = (projectCwd: string): void => {
-				if (!wasActive) return;
-				setActiveSession(null);
-				if (currentPath === "/") {
-					void navigate({ to: "/new-session/$cwd", params: { cwd: encodeURIComponent(projectCwd) } });
-				}
-			};
-			const batchMatch = batchProjects.find((project) =>
-				project.tasks.some((task) => task.sessionPath === session.path),
-			);
-			if (batchMatch) {
-				const task = batchMatch.tasks.find((item) => item.sessionPath === session.path);
-				if (task) {
-					void deleteBatchTask(batchMatch.id, task.id);
-					goToProjectDetail(batchMatch.id);
-					return;
-				}
+			// 普通会话也可能与任务引用同一路径。确认删除会话不能授权删除任务或破坏任务引用。
+			const belongsToBatch = store
+				.get(batchProjectsAtom)
+				.some((project) => project.tasks.some((task) => task.sessionPath === session.path));
+			if (belongsToBatch) {
+				throw new Error(t("manageSessions.operationFailed"));
 			}
-			void deleteSession(session.cwd, session.path);
-			goToProjectDetail(session.cwd);
+			await deleteSession(session.cwd, session.path);
+
+			// 删除期间可能已经切换了会话，只有原会话仍处于前台时才返回项目。
+			if (store.get(activeSessionAtom)?.sessionPath !== session.path) return;
+			setActiveSession(null);
+			if (currentPathRef.current === "/") {
+				void navigate({
+					to: "/new-session/$cwd",
+					params: { cwd: encodeURIComponent(session.cwd) },
+				});
+			}
 		},
-		[
-			activeSessionPathValue,
-			activeTeamSessionId,
-			batchProjects,
-			deleteBatchTask,
-			deleteSession,
-			setActiveSession,
-			currentPath,
-			navigate,
-		],
+		[deleteSession, navigate, setActiveSession, store, t],
 	);
 
 	const deletePanelConversation = useCallback(
 		async (session: SidebarConversationInfo): Promise<void> => {
-			if (session.kind !== "conversation") return;
-			const batchMatch = batchProjects.find((project) =>
-				project.tasks.some((task) => task.sessionPath === session.path),
-			);
-			const task = batchMatch?.tasks.find((item) => item.sessionPath === session.path);
-			if (batchMatch && task) await deleteBatchTask(batchMatch.id, task.id);
-			else await deleteSession(session.cwd, session.path);
-
-			// The delete can take long enough for the user to open another session.
-			// Read the latest state after the await so completion only clears the
-			// session that was actually deleted.
-			if (activeSessionPathRef.current !== session.path) return;
-			setActiveSession(null);
-			if (currentPathRef.current === "/") {
-				void navigate({ to: "/new-session/$cwd", params: { cwd: encodeURIComponent(session.cwd) } });
-			}
+			if (session.kind === "conversation") await deletePanelSession(session);
 		},
-		[batchProjects, deleteBatchTask, deleteSession, navigate, setActiveSession],
+		[deletePanelSession],
 	);
 
 	const renamePanelSession = useCallback(
@@ -454,78 +433,52 @@ export function useProjectsPanelModel({
 		],
 	);
 
-	const clearConversation = useCallback(
-		(cwd: string) => {
-			const allSessions = sessionsMap.get(cwd) ?? [];
+	const clearDefaultSessions = useCallback(
+		(scope: "conversation" | "claw", cwd: string) => {
+			const claw = scope === "claw";
+			const bucket = claw ? imCwd : cwd;
+			const paths = new Set(sessionsMapRef.current.get(bucket)?.map((session) => session.path));
+			if (!bucket || !paths.size) return;
 			setConfirm({
-				title: t("sidebar.dialogs.clearConversationTitle"),
-				message: t("sidebar.dialogs.clearConversationMessage", { count: allSessions.length }),
+				title: t(claw ? "sidebar.dialogs.clearClawTitle" : "sidebar.dialogs.clearConversationTitle"),
+				message: t(claw ? "sidebar.dialogs.clearClawMessage" : "sidebar.dialogs.clearConversationMessage", {
+					count: paths.size,
+				}),
 				confirmLabel: t("sidebar.dialogs.clearConfirm"),
 				variant: "danger",
 				onConfirm: async () => {
-					await window.agent567.session.clearDefaultConversation("conversation");
-					forgetPendingSessions(cwd);
-					const removedPaths = new Set(allSessions.map((session) => session.path));
-					removePinnedSessions(removedPaths);
-					if (removedPaths.has(activeSessionPathValue) || (activeSessionCwd === cwd && !removedPaths.size)) {
-						setActiveSession(null);
-						void navigate({
-							to: "/new-session/$cwd",
-							params: { cwd: encodeURIComponent(cwd) },
-						});
+					// 宿主会清空整个目录。确认时若列表变动，让用户按实际范围重新确认。
+					const current = sessionsMapRef.current.get(bucket) ?? [];
+					if (current.length !== paths.size || current.some((session) => !paths.has(session.path))) {
+						showToast({ variant: "error", message: t("manageSessions.listChanged") });
+						return;
 					}
-					await loadSessions(cwd);
+					const running = store.get(runningSessionPathsAtom);
+					if (current.some((session) => running.has(session.path))) {
+						showToast({
+							variant: "error",
+							message: t(claw ? "contextMenu.clearClawDisabled" : "contextMenu.clearConversationDisabled"),
+						});
+						return;
+					}
+					try {
+						await window.agent567.session.clearDefaultConversation(scope);
+						forgetPendingSessions(bucket);
+						removePinnedSessions(paths);
+						const active = store.get(activeSessionAtom);
+						if (active && paths.has(active.sessionPath)) {
+							setActiveSession(null);
+							if (currentPathRef.current === "/")
+								void navigate({ to: "/new-session/$cwd", params: { cwd: encodeURIComponent(cwd) } });
+						}
+						await loadSessions(bucket);
+					} catch {
+						showToast({ variant: "error", message: t("manageSessions.operationFailed") });
+					}
 				},
 			});
 		},
-		[
-			setConfirm,
-			sessionsMap,
-			activeSessionPathValue,
-			activeSessionCwd,
-			setActiveSession,
-			navigate,
-			loadSessions,
-			removePinnedSessions,
-			t,
-		],
-	);
-
-	const clearClaw = useCallback(
-		(cwd: string) => {
-			const imSessions = sessionsMap.get(imCwd) ?? [];
-			setConfirm({
-				title: t("sidebar.dialogs.clearClawTitle"),
-				message: t("sidebar.dialogs.clearClawMessage", { count: imSessions.length }),
-				confirmLabel: t("sidebar.dialogs.clearConfirm"),
-				variant: "danger",
-				onConfirm: async () => {
-					await window.agent567.session.clearDefaultConversation("claw");
-					forgetPendingSessions(imCwd);
-					const removedPaths = new Set(imSessions.map((session) => session.path));
-					removePinnedSessions(removedPaths);
-					if (removedPaths.has(activeSessionPathValue)) {
-						setActiveSession(null);
-						void navigate({
-							to: "/new-session/$cwd",
-							params: { cwd: encodeURIComponent(cwd) },
-						});
-					}
-					if (imCwd) await loadSessions(imCwd);
-				},
-			});
-		},
-		[
-			setConfirm,
-			sessionsMap,
-			imCwd,
-			activeSessionPathValue,
-			setActiveSession,
-			navigate,
-			loadSessions,
-			removePinnedSessions,
-			t,
-		],
+		[imCwd, setConfirm, store, setActiveSession, navigate, loadSessions, removePinnedSessions, t],
 	);
 
 	const activeProjectCandidates = useMemo(() => {
@@ -623,8 +576,8 @@ export function useProjectsPanelModel({
 				void archiveProject(cwd);
 			},
 			batchNewSession: newSession,
-			clearClaw,
-			clearConversation,
+			clearClaw: (cwd) => clearDefaultSessions("claw", cwd),
+			clearConversation: (cwd) => clearDefaultSessions("conversation", cwd),
 			collapseBatchProject,
 			collapseProject,
 			deleteProject: deletePanelProject,

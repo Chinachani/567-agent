@@ -16,7 +16,7 @@ if (process.versions.bun) throw new Error("Use bun run test:canvas-gestures (the
 const phase = (name) => console.log(`[canvas-e2e] ${name}`);
 phase("prepare isolated engine");
 const desktop = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const plugin = resolve(desktop, "../../packages/plugins/presets/vetta-ui-design");
+const plugin = resolve(desktop, "../../packages/plugins/presets/agent567-ui-design");
 const artifacts = process.env.AGENT567_CANVAS_ARTIFACT_DIR;
 const root = await mkdtemp(join(tmpdir(), "agent567-canvas-e2e-"));
 let display;

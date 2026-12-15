@@ -2,6 +2,7 @@ import "./providers/register-builtins.js";
 import "./utils/http-proxy.js";
 
 import { getApiProvider, getApiProviderSource } from "./api-registry.js";
+import { AI_ERROR_CODES, AIError } from "./protocol/index.js";
 import {
 	projectLanguageModelAdapter,
 	projectLanguageModelSimpleAdapter,
@@ -21,10 +22,17 @@ import type { AssistantMessageEventStream } from "./utils/event-stream.js";
 
 export { getEnvApiKey } from "./env-api-keys.js";
 
-function resolveApiProvider(api: Api) {
+function resolveApiProvider(model: Model<Api>) {
+	const { api } = model;
 	const provider = getApiProvider(api);
 	if (!provider) {
-		throw new Error(`No API provider registered for api: ${api}`);
+		throw new AIError(AI_ERROR_CODES.UNSUPPORTED_CAPABILITY, `No API provider registered for api: ${api}`, {
+			phase: "resolve",
+			retryable: false,
+			provider: model.provider,
+			modelId: model.id,
+			metadata: { api },
+		});
 	}
 	return provider;
 }
@@ -56,7 +64,7 @@ export function stream<TApi extends Api>(
 	if (nativeAdapter && shouldUseNativeAdapter(model.api)) {
 		return projectLanguageModelAdapter(nativeAdapter, model, context, options as StreamOptions);
 	}
-	const provider = resolveApiProvider(model.api);
+	const provider = resolveApiProvider(model);
 	return projectLegacyProviderStream(model, context, options, (signal, projectedContext) =>
 		provider.stream(model, projectedContext, { ...options, signal }),
 	);
@@ -80,7 +88,7 @@ export function streamSimple<TApi extends Api>(
 	if (nativeAdapter?.streamSimple && shouldUseNativeSimpleAdapter(model.api)) {
 		return projectLanguageModelSimpleAdapter(nativeAdapter, model, context, options);
 	}
-	const provider = resolveApiProvider(model.api);
+	const provider = resolveApiProvider(model);
 	return projectLegacyProviderStream(model, context, options, (signal, projectedContext) =>
 		provider.streamSimple(model, projectedContext, { ...options, signal }),
 	);

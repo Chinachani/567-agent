@@ -6,7 +6,7 @@
 
 import { realpathSync } from "node:fs";
 
-const EXPECTED_CONFIG_DIR = process.env.AGENT567_CONFIG_DIR ?? ".vetta-e2e";
+const EXPECTED_CONFIG_DIR = process.env.AGENT567_CONFIG_DIR ?? ".567agent-e2e";
 const EXPECTED_AGENT567_HOME = process.env.AGENT567_HOME;
 
 function normalizePath(p: string): string {
@@ -97,20 +97,20 @@ describe("567 Agent smoke — config isolation", () => {
 	it("E2E env vars are injected into the main process", async () => {
 		const env = await browser.electron.execute(() => {
 			return {
-				vettaE2e: process.env.AGENT567_E2E,
+				agent567E2e: process.env.AGENT567_E2E,
 				configDir: process.env.AGENT567_CONFIG_DIR,
-				vettaHome: process.env.AGENT567_HOME,
+				agent567Home: process.env.AGENT567_HOME,
 			};
 		});
 
-		expect(env.vettaE2e).toBe("1");
+		expect(env.agent567E2e).toBe("1");
 		expect(env.configDir).toBe(EXPECTED_CONFIG_DIR);
-		expect(env.vettaHome).toBeTruthy();
+		expect(env.agent567Home).toBeTruthy();
 		if (EXPECTED_AGENT567_HOME) {
-			expect(normalizePath(env.vettaHome ?? "")).toBe(normalizePath(EXPECTED_AGENT567_HOME));
+			expect(normalizePath(env.agent567Home ?? "")).toBe(normalizePath(EXPECTED_AGENT567_HOME));
 		} else {
 			// Without an explicit override, home must still use the isolated config dir name.
-			expect(normalizePath(env.vettaHome ?? "")).toContain(normalizePath(EXPECTED_CONFIG_DIR));
+			expect(normalizePath(env.agent567Home ?? "")).toContain(normalizePath(EXPECTED_CONFIG_DIR));
 		}
 	});
 
@@ -133,7 +133,7 @@ describe("567 Agent smoke — config isolation", () => {
 describe("567 Agent smoke — main-process mock probe", () => {
 	it("can mock dialog.showOpenDialogSync and intercept the call", async () => {
 		const mockShowOpenDialog = await browser.electron.mock("dialog", "showOpenDialogSync");
-		await mockShowOpenDialog.mockReturnValue(["vetta-e2e-selection"]);
+		await mockShowOpenDialog.mockReturnValue(["agent567-e2e-selection"]);
 
 		await browser.electron.execute((electron) => {
 			// Call tracking is the contract here. Do not also serialize the mocked array

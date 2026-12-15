@@ -1,10 +1,7 @@
 import { resolveReasoning } from "@shared/components/ModelSelect/resolveReasoning";
 import { type ModelOption, useModelOptions } from "@shared/components/ModelSelect/useModelOptions";
-import {
-	fallbackOptionFromKey,
-	isValidReasoningLevel,
-	useModelPickerModel,
-} from "@shared/components/ModelSelect/useModelPickerModel";
+import { isValidReasoningLevel, useModelPickerModel } from "@shared/components/ModelSelect/useModelPickerModel";
+import { isDrawingModelKey } from "@shared/lib/chat-model";
 import {
 	activeSessionAtom,
 	modelSupportsImagesAtom,
@@ -14,7 +11,7 @@ import {
 import type { ModelSelectorViewProps } from "@vetta-org/theme-ui/chat";
 import { useAtom, useAtomValue, useSetAtom } from "jotai";
 import { useCallback, useEffect, useMemo } from "react";
-import { modelOutputKind } from "../../../../shared/model-output-kind";
+import { isImageOnlyGroup, modelOutputKind } from "../../../../shared/model-output-kind";
 
 export interface ModelSelectorModel {
 	empty: boolean;
@@ -29,7 +26,11 @@ export interface ModelSelectorScope {
 }
 
 export function isImageGenerationModel(option: ModelOption): boolean {
-	return option.imageOnly ?? modelOutputKind(option.modelId, option) === "image-only";
+	return (
+		option.imageOnly === true ||
+		isImageOnlyGroup(option.provider) ||
+		modelOutputKind(option.modelId, option) === "image-only"
+	);
 }
 
 const isChatModel = (option: ModelOption): boolean => !isImageGenerationModel(option);
@@ -54,13 +55,9 @@ export function useModelSelectorModel({
 	const selectedModel = scope ? scope.modelKey : globalSelectedModel;
 	const activeSession = useAtomValue(activeSessionAtom);
 	const setModelSupportsImages = useSetAtom(modelSupportsImagesAtom);
-	const { options: allOptions, imageOnlyKeys } = useModelOptions();
+	const { config, imageOnlyKeys } = useModelOptions();
 	const selectedIsImageOnly =
-		selectedModel !== null &&
-		(imageOnlyKeys.has(selectedModel) ||
-			isImageGenerationModel(
-				allOptions.find((option) => option.key === selectedModel) ?? fallbackOptionFromKey(selectedModel),
-			));
+		selectedModel !== null && (imageOnlyKeys.has(selectedModel) || isDrawingModelKey(selectedModel, config));
 
 	const handleModelSelect = useCallback(
 		(key: string | null, option: ModelOption | null) => {

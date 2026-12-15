@@ -1,5 +1,11 @@
 import { openSetupWizard } from "@domains/setup-wizard";
 import {
+	DEBUG_MODE_STORAGE_KEY,
+	EXECUTION_MODE_STORAGE_KEY,
+	WORKSPACE_PATH_STORAGE_KEY,
+	writePreference,
+} from "@shared/lib/local-preferences";
+import {
 	confirmDialogAtom,
 	debugModeAtom,
 	type SessionExecutionMode,
@@ -95,9 +101,10 @@ export function useGeneralSettingsModel(): GeneralSettingsModel {
 			setNotificationsEnabled(config.notificationsEnabled !== false);
 			setUpdateSourceState(config.updateSource ?? "github");
 			setUpdateProxyUrlState(config.updateProxyUrl ?? "");
-			const mode = config.defaultExecutionMode ?? "full-access";
-			setExecutionMode(mode);
-			localStorage.setItem("vetta-session-execution-mode", mode);
+			if (config.defaultExecutionMode) {
+				setExecutionMode(config.defaultExecutionMode);
+				writePreference(EXECUTION_MODE_STORAGE_KEY, config.defaultExecutionMode);
+			}
 			const capability = config.sandbox ?? config.linuxSandbox;
 			if (capability?.status === "unavailable") {
 				const reason = capability.reason ?? "unknown_error";
@@ -113,7 +120,7 @@ export function useGeneralSettingsModel(): GeneralSettingsModel {
 		const selected = await window.agent567.dialog.selectFolder();
 		if (!selected) return;
 		setWorkspacePath(selected);
-		localStorage.setItem("vetta-workspace-path", selected);
+		writePreference(WORKSPACE_PATH_STORAGE_KEY, selected);
 		await window.agent567.config.set({ workspacePath: selected });
 		recordSettingsUsage({ tab: "general", action: "selected", target: "workspace" });
 	}, [setWorkspacePath]);
@@ -121,7 +128,7 @@ export function useGeneralSettingsModel(): GeneralSettingsModel {
 	const resetWorkspace = useCallback(async () => {
 		const defaultPath = "~/.567agent/workspace";
 		setWorkspacePath(defaultPath);
-		localStorage.setItem("vetta-workspace-path", defaultPath);
+		writePreference(WORKSPACE_PATH_STORAGE_KEY, defaultPath);
 		await window.agent567.config.set({ workspacePath: defaultPath });
 		recordSettingsUsage({ tab: "general", action: "reset", target: "workspace" });
 	}, [setWorkspacePath]);
@@ -137,7 +144,7 @@ export function useGeneralSettingsModel(): GeneralSettingsModel {
 					onConfirm: () => {
 						void window.agent567.debug.clearDebugDir();
 						setDebugMode(false);
-						localStorage.setItem("vetta-debug-mode", "false");
+						writePreference(DEBUG_MODE_STORAGE_KEY, "false");
 						void window.agent567.config.set({ debugMode: false });
 						recordSettingsUsage({ tab: "general", action: "disabled", target: "debug-mode" });
 					},
@@ -145,7 +152,7 @@ export function useGeneralSettingsModel(): GeneralSettingsModel {
 				return;
 			}
 			setDebugMode(true);
-			localStorage.setItem("vetta-debug-mode", "true");
+			writePreference(DEBUG_MODE_STORAGE_KEY, "true");
 			void window.agent567.config.set({ debugMode: true });
 			recordSettingsUsage({ tab: "general", action: "enabled", target: "debug-mode" });
 		},
@@ -208,13 +215,12 @@ export function useGeneralSettingsModel(): GeneralSettingsModel {
 			if (nextMode === "sandbox" && sandboxUnavailableReason) return;
 			const previousMode = executionMode;
 			setExecutionMode(nextMode);
-			localStorage.setItem("vetta-session-execution-mode", nextMode);
 			try {
 				await window.agent567.config.set({ defaultExecutionMode: nextMode });
+				writePreference(EXECUTION_MODE_STORAGE_KEY, nextMode);
 				recordSettingsUsage({ tab: "general", action: "changed", target: "execution-mode", value: nextMode });
 			} catch (error) {
 				setExecutionMode(previousMode);
-				localStorage.setItem("vetta-session-execution-mode", previousMode);
 				console.error("[GeneralSettings] failed to switch execution mode:", error);
 			}
 		},

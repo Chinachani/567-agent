@@ -20,7 +20,6 @@ interface Turn {
 	sources: readonly TextSource[];
 	state: string;
 	tools: Map<string, Record<string, unknown>>;
-	input: unknown;
 	usage: unknown;
 	error: RemoteError | null;
 }
@@ -82,7 +81,6 @@ export class RemotePromptRecovery {
 			sources: [],
 			state: "waiting_response",
 			tools: new Map(),
-			input: null,
 			usage: null,
 			error: null,
 		});
@@ -94,7 +92,6 @@ export class RemotePromptRecovery {
 		if (event.type === "delta") {
 			turn.text = (turn.text + (event.text ?? "")).slice(0, 1_000_000);
 			if (event.sources?.length) turn.sources = mergeTextSources(turn.sources, event.sources);
-			if (event.text) turn.input = null;
 		}
 		const payload = event.payload;
 		if (!payload || typeof payload !== "object" || Array.isArray(payload)) return;
@@ -107,26 +104,10 @@ export class RemotePromptRecovery {
 				turn.tools.set(value.toolCallId, { ...turn.tools.get(value.toolCallId), ...bounded });
 				if (turn.tools.size > 32) turn.tools.delete(turn.tools.keys().next().value ?? "");
 			}
-			turn.input = null;
-		} else if (event.type === "input") turn.input = payload;
-		else if (event.type === "state") {
+		} else if (event.type === "state") {
 			if (value.state === "usage") turn.usage = payload;
 			else if (typeof value.state === "string") turn.state = value.state;
 			if (isRemotePromptTerminal(turn.state)) this.finish(turnId, turn, turn.state);
-		}
-	}
-
-	answered(sessionId: string, requestId: string): void {
-		for (const turn of this.turns.values()) {
-			const input = turn.input;
-			if (
-				turn.sessionId === sessionId &&
-				input &&
-				typeof input === "object" &&
-				"requestId" in input &&
-				input.requestId === requestId
-			)
-				turn.input = null;
 		}
 	}
 
@@ -140,7 +121,6 @@ export class RemotePromptRecovery {
 
 	private finish(turnId: string, turn: Turn, state: RemotePromptTerminalState): void {
 		turn.state = state;
-		turn.input = null;
 		try {
 			this.ledger?.write(turnId, {
 				sessionId: turn.sessionId,
@@ -157,7 +137,7 @@ export class RemotePromptRecovery {
 		for (const [id] of finished.slice(0, Math.max(0, finished.length - 16))) this.turns.delete(id);
 	}
 
-	read(turnId: string, sessionId: string, owner?: string) {
+	read(turnId: string, sessionId: string, owner?: string, readPending?: () => unknown) {
 		const turn = this.turns.get(turnId);
 		if (!turn) {
 			const receipt = this.ledger?.read(turnId);
@@ -187,7 +167,8 @@ export class RemotePromptRecovery {
 			...(turn.sources.length ? { sources: turn.sources } : {}),
 			state: turn.state,
 			tools: [...turn.tools.values()],
-			input: turn.input,
+			// Only the live broker can authorize a pending question. A receipt must never revive one.
+			input: isRemotePromptTerminal(turn.state) ? null : (readPending?.() ?? null),
 			usage: turn.usage,
 			error: turn.error,
 		};

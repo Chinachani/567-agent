@@ -28,6 +28,8 @@ const state = vi.hoisted(() => ({
 		username: "Nickname",
 		loginUsername: "夜雨寄北",
 		quotaUsd: 21.41,
+		quota: undefined as number | undefined,
+		billing: undefined as Api567BilledSnapshot["billing"],
 		activeGroup: "反重力Gemini",
 		groups: [{ name: "other", modelsCount: 1 }],
 	},
@@ -48,6 +50,8 @@ beforeEach(() => {
 	state.groupsLoadState = { loading: false, error: false, loaded: true, request: 0 };
 	vi.clearAllMocks();
 	state.status.isLoggedIn = true;
+	state.status.quota = undefined;
+	state.status.billing = undefined;
 	state.status.loginUsername = "夜雨寄北";
 	getBilledUsage.mockReset().mockResolvedValue({ status: "unavailable" });
 	publishImStatus = undefined;
@@ -85,6 +89,27 @@ it("shows the account username initial while retaining the display name", () => 
 	render(<SidebarAccountMenu />);
 	expect(screen.getByRole("button", { name: "打开 Nickname 的账号菜单" }).textContent).toContain("夜");
 	expect(screen.queryByText("N")).toBeNull();
+});
+
+it("uses the same site rate for the balance, daily charges, and account dialog", async () => {
+	const user = userEvent.setup();
+	state.status.quota = -500000;
+	state.status.billing = { perUsd: 1000000, symbol: "¥", exchange: 7 };
+	getBilledUsage.mockResolvedValue({ status: "ready", quota: 1, usd: 0.000001 });
+	render(<SidebarAccountMenu />);
+	const trigger = screen.getByRole("button", { name: "打开 Nickname 的账号菜单" });
+	expect(trigger.textContent).toContain("−¥3.50");
+	await user.click(trigger);
+	await screen.findByText("¥0.000007");
+	await user.click(screen.getByRole("menuitem", { name: "账号与模型分组" }));
+	await screen.findByText("−¥3.50");
+});
+
+it("labels raw quota when the site does not use currency, ignoring a saved USD approximation", () => {
+	state.status.quota = 0;
+	state.status.billing = { perUsd: 500000 };
+	render(<SidebarAccountMenu />);
+	expect(screen.getByRole("button", { name: "打开 Nickname 的账号菜单" }).textContent).toContain("0 额度单位");
 });
 
 it("reads today's spend on open and refreshes it without closing the account menu", async () => {

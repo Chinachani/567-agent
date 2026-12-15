@@ -1,7 +1,7 @@
 import type { TeamSessionDocument, TeamSessionStateRecord } from "@567agent/agent-team";
 import type { RuntimeHost } from "@567agent/runtime-core";
 import type { ConversationOwnershipCatalogPort } from "../conversations/conversation-ownership-catalog.js";
-import { TeamOperationQueue } from "./team-operation-queue.js";
+import { KeyedOperationQueue } from "../keyed-operation-queue.js";
 import { registerAgentTeamSessionOwnership } from "./team-ownership-backfill.js";
 
 export interface TeamSessionStateRepositoryOptions {
@@ -13,7 +13,7 @@ export interface TeamSessionStateRepositoryOptions {
 export class TeamSessionStateRepository {
 	private readonly sessions = new Map<string, TeamSessionDocument>();
 	private readonly coordinationPaths = new Map<string, string>();
-	private readonly transactions = new TeamOperationQueue();
+	private readonly transactions = new KeyedOperationQueue();
 
 	constructor(private readonly options: TeamSessionStateRepositoryOptions) {}
 

@@ -39,7 +39,21 @@ jobs:
       - name: Assemble Android app, compile device tests and run host tests
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon :androidApp:assembleDebug :shared:compileAndroidDeviceTest :shared:testAndroidHostTest
+          ./gradlew --no-daemon :androidApp:assembleDebug :androidApp:assembleDebugTest :shared:compileAndroidDeviceTest :shared:testAndroidHostTest
+
+      - name: Verify Android debug and test package identities
+        run: |
+          check_apk_package() {
+            local variant="$1" expected="$2" actual
+            local apk="androidApp/build/outputs/apk/$variant/androidApp-$variant.apk"
+            actual=$("$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" manifest application-id "$apk")
+            if [ "$actual" != "$expected" ]; then
+              echo "::error::$variant APK has package $actual, expected $expected"
+              exit 1
+            fi
+          }
+          check_apk_package debug com.api567.agent.debug
+          check_apk_package debugTest com.api567.agent.test
 
       - name: Upload Android test reports
         if: always()

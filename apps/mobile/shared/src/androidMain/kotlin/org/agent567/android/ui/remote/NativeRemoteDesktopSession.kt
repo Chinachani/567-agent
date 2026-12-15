@@ -339,12 +339,14 @@ class NativeRemoteDesktopSession(private val context: Context, private val targe
                 val wasTracked = synchronized(inputStateLock) {
                     activeKeys.remove(code) || pendingKeyReleases.contains(code)
                 }
+                // A focus change can dispose the editor after the session already released its chord.
+                if (!wasTracked) return
                 val sent = sendKeyEvent(code, "up")
                 synchronized(inputStateLock) {
                     if (sent) {
                         activeKeys.remove(code)
                         pendingKeyReleases.remove(code)
-                    } else if (wasTracked) {
+                    } else {
                         pendingKeyReleases += code
                     }
                 }
@@ -366,7 +368,7 @@ class NativeRemoteDesktopSession(private val context: Context, private val targe
         synchronized(inputStateLock) {
             activeMouseButtons.forEach { (button, pos) -> pendingMouseReleases[button] = pos }
             activeMouseButtons.clear()
-            pendingKeyReleases += activeKeys
+            pendingKeyReleases += activeKeys.toList().asReversed()
             activeKeys.clear()
         }
         flushPendingReleases()

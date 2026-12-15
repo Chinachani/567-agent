@@ -27,7 +27,7 @@ import { withApi567InferenceOptions } from "../567api/inference.js";
 import { getOrCreateSharedModelRuntime } from "../agent-runtime/host-services.js";
 import { getDesktopModelSettingsService } from "../models/model-settings-host.js";
 
-const DOMAIN_AI_PROVIDER_OWNER = "vetta.domain.ai";
+const DOMAIN_AI_PROVIDER_OWNER = "agent567.domain.ai";
 
 function assertNotAborted(signal: AbortSignal): void {
 	if (signal.aborted) {
