@@ -307,7 +307,13 @@ function runProbe({ root, artifacts, pageFilter }) {
                                 const stops = [...body.querySelectorAll("button")].filter(el=>el.title === "停止生成" || el.textContent.trim() === "停止");
                                 const expected = (["taskRunning","taskWaiting"].includes(page) || page.startsWith("taskQueue")) ? 1 : 0;
                                 if (stops.length !== expected) throw Error("Task stop action count: "+JSON.stringify({page,count:stops.length,expected}));
-                                if (["taskFailed","taskStopped","taskComplete"].includes(page) && !controls.some(el=>el.textContent.includes("从历史继续"))) throw Error("Missing explicit continuation on "+page);
+                                const recoveryLabels = page === "taskComplete" ? ["从历史继续"] :
+                                    ["taskFailed", "taskStopped"].includes(page) ? ["继续", "重试"] : [];
+                                for (const label of recoveryLabels) {
+                                    if (!controls.some(el => el.textContent.trim() === label && !el.disabled)) {
+                                        throw Error("Missing recovery action " + label + " on " + page + ": " + controls.map(el => el.textContent));
+                                    }
+                                }
                             }
 
                             if (page.startsWith("taskQueue")) {

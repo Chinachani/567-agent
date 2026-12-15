@@ -6,7 +6,6 @@ import { getAgent567HomePath } from "@567agent/action-rpc";
 import { app, autoUpdater as nativeAutoUpdater, powerMonitor, shell } from "electron";
 import type { AppUpdater } from "electron-updater";
 import electronUpdater from "electron-updater";
-import { parse as parseYaml } from "yaml";
 import { resolveGitHubUpdateProxyPrefix } from "../shared/github-download-source.js";
 import { getApplicationCacheService } from "./cache/application-cache-service.js";
 import { readConfigSync, updateDesktopConfig } from "./config/desktop-config-store.js";
@@ -46,59 +45,22 @@ const { autoUpdater: defaultAutoUpdater } = electronUpdater;
 const autoUpdater: AppUpdater =
 	process.platform === "win32" && app.isPackaged ? new WindowsDataUpdater() : defaultAutoUpdater;
 
-// Only full-file transfers pass through this executor method. Differential range requests,
-// cache promotion, platform signatures and installation continue through electron-updater.
+// The packaged provider owns the release version and hashes. Mirrors only receive public installer requests.
 const fullDownloadExecutor = (autoUpdater as unknown as { httpExecutor: UpdaterDownloadExecutor }).httpExecutor;
 if (app.isPackaged && fullDownloadExecutor) {
+	const { updateSource = "github", updateProxyUrl } = readConfigSync();
+	const fixed = resolveGitHubUpdateProxyPrefix(updateSource, updateProxyUrl);
+	const accelerate = process.env.AGENT567_E2E !== "1" && (updateSource === "auto" || fixed !== null);
+	if (accelerate) autoUpdater.disableDifferentialDownload = true;
 	installUpdateDownloader(
 		fullDownloadExecutor,
-		new UpdateDownloader(getApplicationCacheService().namespace("update-downloads").rootDir, fetchUpdatePackage),
+		new UpdateDownloader(
+			getApplicationCacheService().namespace("update-downloads").rootDir,
+			fetchUpdatePackage,
+			accelerate ? (asset, signal) => discoverGitHubProxyPrefix(asset, signal, fixed ?? undefined) : undefined,
+		),
 	);
 }
-
-/** Opt-in GitHub release acceleration. The official provider remains the default. */
-async function configureUpdateSource(): Promise<void> {
-	if (!app.isPackaged || process.env.AGENT567_E2E === "1") return;
-	const { updateSource = "github", updateProxyUrl } = readConfigSync();
-	if (updateSource === "github") return;
-	try {
-		const config = parseYaml(readFileSync(join(process.resourcesPath, "app-update.yml"), "utf8")) as Record<
-			string,
-			unknown
-		>;
-		if (config.provider !== "github" || typeof config.owner !== "string" || typeof config.repo !== "string") {
-			console.warn("[updater] GitHub acceleration is unavailable for this update provider");
-			return;
-		}
-		const safePart = /^[A-Za-z0-9_.-]+$/;
-		if (!safePart.test(config.owner) || !safePart.test(config.repo)) {
-			console.warn("[updater] ignored invalid GitHub update repository configuration");
-			return;
-		}
-		const feedPath = `https://github.com/${config.owner}/${config.repo}/releases/latest/download/`;
-		const metadataName =
-			process.platform === "win32"
-				? "latest.yml"
-				: process.platform === "darwin"
-					? "latest-mac.yml"
-					: "latest-linux.yml";
-		const prefix =
-			updateSource === "auto"
-				? await discoverGitHubProxyPrefix(`${feedPath}${metadataName}`)
-				: resolveGitHubUpdateProxyPrefix(updateSource, updateProxyUrl);
-		if (!prefix) {
-			console.warn("[updater] GitHub acceleration unavailable; using the packaged update source");
-			return;
-		}
-		const feedUrl = `${prefix}${feedPath}`;
-		autoUpdater.setFeedURL({ provider: "generic", url: feedUrl, useMultipleRangeRequest: true });
-		console.info(`[updater] GitHub release acceleration enabled (${updateSource})`);
-	} catch (error) {
-		console.error("[updater] failed to configure GitHub acceleration; using the packaged update source", error);
-	}
-}
-
-const updateSourceReady = configureUpdateSource();
 
 /**
  * Packaged E2E runs against an explicitly supplied test feed. Keeping this
@@ -225,13 +187,10 @@ const finalizeQuit = async () => {
 		app.exit(0);
 	}
 };
-const updaterEngine = new ElectronUpdaterEngine(
-	autoUpdater,
-	innoWindowsUpdate,
-	nativeMacUpdateEvents,
-	{ prepare: prepareQuit, finalize: finalizeQuit },
-	updateSourceReady,
-);
+const updaterEngine = new ElectronUpdaterEngine(autoUpdater, innoWindowsUpdate, nativeMacUpdateEvents, {
+	prepare: prepareQuit,
+	finalize: finalizeQuit,
+});
 // powerMonitor 只能在 app ready 之后订阅，因此这里只传订阅函数，
 // 由 UpdaterService.onAppReady() 在合适的时机调用。
 const systemEvents = {

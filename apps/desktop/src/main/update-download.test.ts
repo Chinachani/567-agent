@@ -167,6 +167,28 @@ describe("full update download", () => {
 		expect(await readFile(sibling.path("keep"), "utf8")).toBe("preview");
 		expect(await readFile(join(f.root, "user-file"), "utf8")).toBe("user data");
 	});
+	it("falls back to the official URL after a corrupt mirror transfer without sharing request headers", async () => {
+		const f = await fixture();
+		const official = new URL("https://github.com/example/package");
+		const hosts: string[] = [];
+		const downloader = new UpdateDownloader(
+			join(f.root, "auto"),
+			async (url, init) => {
+				const host = new URL(url).host;
+				hosts.push(host);
+				expect(new Headers(init.headers).has("authorization")).toBe(host === "github.com");
+				return new Response(host === "github.com" ? "good" : "oops", { headers: { "content-length": "4" } });
+			},
+			async () => "https://mirror.example/",
+		);
+		await downloader.download(official, f.destination, {
+			cancellationToken: new CancellationToken(),
+			sha512: createHash("sha512").update("good").digest("base64"),
+			headers: { Authorization: "fixture" },
+		});
+		expect(await readFile(f.destination, "utf8")).toBe("good");
+		expect([...new Set(hosts)]).toEqual(["mirror.example", "github.com"]);
+	});
 	it("keeps private mirror headers on that origin while stripping them on CDN redirects", async () => {
 		const f = await fixture();
 		const body = "verified installer";

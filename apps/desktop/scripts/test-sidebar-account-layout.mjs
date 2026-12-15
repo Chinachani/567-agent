@@ -18,7 +18,7 @@ let display;
 try {
 	if (artifactDirectory) await mkdir(artifactDirectory, { recursive: true });
 	await symlink(join(desktop, "node_modules"), join(root, "node_modules"), "dir");
-	await writeFile(join(root, "index.html"), '<div id="providers" style="display:none"></div><div id="account"></div><div id="header"></div><div id="settings" style="display:none"></div><script type="module" src="/entry.tsx"></script>');
+	await writeFile(join(root, "index.html"), '<div id="providers" style="display:none"></div><div id="account"></div><div id="header"></div><div id="settings" style="display:none"></div><div id="welcome" style="display:none"></div><script type="module" src="/entry.tsx"></script>');
 	await writeFile(join(root, "fixture.css"), `@import ${JSON.stringify(join(desktop, "src/renderer/styles.css"))};\n` + [
 		"src/renderer/domains/api567/components/Api567AccountDialog.tsx",
 		"src/renderer/domains/project/components/sidebar/SidebarBottomBar.tsx",
@@ -50,6 +50,8 @@ import {useWindowControlsModel} from ${JSON.stringify(join(desktop, "src/rendere
 import {ModelContextSettings} from ${JSON.stringify(join(desktop, "src/renderer/domains/settings/components/ModelContextSettings.tsx"))};
 import {ModelsProvidersSection} from ${JSON.stringify(join(desktop, "src/renderer/domains/settings/components/ModelsProvidersSection.tsx"))};
 import {useModelsSettingsModel} from ${JSON.stringify(join(desktop, "src/renderer/domains/settings/components/useModelsSettingsModel.ts"))};
+import {FeatureGuide} from ${JSON.stringify(join(desktop, "src/renderer/domains/setup-wizard/components/FeatureGuide.tsx"))};
+import {REPLAY_TOUR_EVENT} from ${JSON.stringify(join(desktop, "src/renderer/shared/tour/constants.ts"))};
 import {GeneralSettings} from ${JSON.stringify(join(desktop, "src/renderer/domains/settings/components/GeneralSettings.tsx"))};
 import {applyTheme} from ${JSON.stringify(join(desktop, "src/renderer/shared/theme/apply.ts"))};
 await i18n.use(initReactI18next).init({lng:"zh",resources:{zh:{settings,common,message,project}}});
@@ -84,7 +86,10 @@ const accountRoot=createRoot(document.getElementById("account")!);
 window.renderLayoutAccount=account=>{window.layoutAccount=account;accountRoot.render(<SidebarFooterFixture/>)};
 window.renderLayoutAccount();
 createRoot(document.getElementById("header")!).render(<ThemeHostProvider host={host}><PageHeader narrow={false} sidebarCollapsed={true} onExpandSidebar={()=>{}} onOverlayOpen={()=>{}} onOverlayClose={()=>{}}/></ThemeHostProvider>);
+window.replayedTours=0;
+window.addEventListener(REPLAY_TOUR_EVENT,()=>window.replayedTours++);
 createRoot(document.getElementById("settings")!).render(<GeneralSettings/>);
+createRoot(document.getElementById("welcome")!).render(<FeatureGuide/>);
 function ProvidersFixture(){const model=useModelsSettingsModel();return <div className="p-4"><ModelsProvidersSection model={model}/>{model.config&&<ModelContextSettings config={model.config}/>}</div>}
 createRoot(document.getElementById("providers")!).render(<ProvidersFixture/>);
 `);
@@ -149,7 +154,16 @@ createRoot(document.getElementById("providers")!).render(<ProvidersFixture/>);
     const cards=[...host.querySelectorAll("[data-setting-section-id]")].map(card=>{
       const rect=card.getBoundingClientRect();return {id:card.dataset.settingSectionId,left:rect.left,right:rect.right};
     });
-    const guide=[...host.querySelectorAll("button")].find(button=>button.textContent==="打开使用指南");
+    const replay=[...host.querySelectorAll("button")].find(button=>button.textContent==="重放新手引导");
+    if(!replay)throw Error("Missing workspace tour replay");
+    replay.scrollIntoView({block:"center",behavior:"instant"});await paint();
+    const replayRect=replay.getBoundingClientRect();
+    if(!replay.contains(document.elementFromPoint(replayRect.x+replayRect.width/2,replayRect.y+replayRect.height/2)))throw Error("Tour replay is obscured");
+    replay.click();await paint();
+    if(window.replayedTours!==1)throw Error("Expected one workspace tour replay");
+    // The searchable guide is now part of the welcome screen.
+    const welcome=document.getElementById("welcome");welcome.style.display="block";
+    const guide=[...welcome.querySelectorAll("button")].find(button=>button.textContent==="打开使用指南");
     if(!guide)throw Error("Missing guide entry");guide.click();await paint();
     const dialog=document.querySelector('[role="dialog"]');if(!dialog)throw Error("Missing guide dialog");
     await Promise.all(dialog.getAnimations({subtree:true}).map(animation=>animation.finished.catch(()=>{})));await paint();
@@ -358,7 +372,7 @@ app.whenReady().then(async()=>{
 	const settingsRows = JSON.parse(settingsMatch[1]);
 	assert.equal(settingsRows.length, 6);
 	for (const row of settingsRows) {
-		for (const id of ["general-basics", "general-app", "general-developer", "general-browser-connection", "general-help", "general-backup"]) {
+		for (const id of ["general-basics", "general-app", "general-tool-round-limit", "general-developer", "general-browser-connection", "general-help", "general-backup"]) {
 			assert.ok(row.cards.some(card => card.id === id), `Missing settings section ${id}: ${JSON.stringify(row)}`);
 		}
 		for (const card of row.cards) {

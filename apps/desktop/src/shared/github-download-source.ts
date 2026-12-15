@@ -30,25 +30,18 @@ export function resolveGitHubUpdateProxyPrefix(source: GitHubUpdateSource, custo
 }
 
 export function parseMoreToolsGitHubProxyPrefixes(html: string): string[] {
-	const candidates = html.match(/https:\/\/[^\s"'<>&]+\//g) ?? [];
-	const ignoredDomains = [
-		"moretools.app",
-		"github.com",
-		"githubusercontent.com",
-		"google.com",
-		"googlesyndication.com",
-	];
-	return [
-		...new Set(
-			candidates
-				.map((candidate) => normalizeGitHubUpdateProxyUrl(candidate))
-				.filter((value): value is string => {
-					if (!value) return false;
-					const { hostname } = new URL(value);
-					return !ignoredDomains.some((domain) => hostname === domain || hostname.endsWith(`.${domain}`));
-				}),
-		),
-	];
+	// MoreTools displays each proxy as a literal URL. Ignore analytics, schema and other markup URLs.
+	const entries = /<span\b[^>]*>\s*(https:\/\/(?:[a-z0-9-]+\.)+[a-z]{2,}\/?)\s*<\/span>/gi;
+	const prefixes = new Set<string>();
+	for (const match of html.matchAll(entries)) {
+		const prefix = normalizeGitHubUpdateProxyUrl(match[1]);
+		if (!prefix) continue;
+		const { hostname } = new URL(prefix);
+		if (/(^|\.)(moretools\.app|github\.com|githubusercontent\.com|localhost|local|internal)$/.test(hostname))
+			continue;
+		prefixes.add(prefix);
+	}
+	return [...prefixes];
 }
 
 /** Prefix a known public github.com URL while leaving every other host untouched. */

@@ -1,5 +1,6 @@
 import type { DownloadOptions } from "builder-util-runtime";
 import { CancellationError } from "builder-util-runtime";
+import { applyGitHubUpdateProxyPrefix } from "../shared/github-download-source.js";
 import { type FileFetch, LegacyDownloadRequired, RangeFileDownloader } from "./downloads/range-download.js";
 
 export type UpdateFetch = FileFetch;
@@ -7,7 +8,11 @@ export type UpdateFetch = FileFetch;
 /** Preserve metadata, differential transfer, checksums and platform installation. */
 export class UpdateDownloader {
 	private readonly downloader: RangeFileDownloader;
-	constructor(cacheRoot: string, fetch: UpdateFetch) {
+	constructor(
+		cacheRoot: string,
+		fetch: UpdateFetch,
+		private readonly discoverMirror?: (asset: URL, signal: AbortSignal) => Promise<string | null>,
+	) {
 		this.downloader = new RangeFileDownloader(cacheRoot, fetch);
 	}
 	async download(url: URL, destination: string, options: DownloadOptions): Promise<string> {
@@ -21,14 +26,26 @@ export class UpdateDownloader {
 			for (const [name, value] of Object.entries(options.headers ?? {})) {
 				if (value !== undefined) headers.set(name, Array.isArray(value) ? value.join(", ") : String(value));
 			}
-			return await this.downloader.download(url, destination, {
+			const transfer = {
 				signal: controller.signal,
 				sha512: options.sha512 ?? undefined,
 				sha2: options.sha2 ?? undefined,
 				maxBytes: 8 * 1024 * 1024 * 1024,
 				headers,
 				onProgress: options.onProgress,
-			});
+			};
+			const prefix = await this.discoverMirror?.(url, controller.signal);
+			controller.signal.throwIfAborted();
+			if (prefix) {
+				// Use the official checksum but never forward provider headers to discovered hosts.
+				const mirror = new URL(applyGitHubUpdateProxyPrefix(url.href, prefix));
+				try {
+					return await this.downloader.download(mirror, destination, { ...transfer, headers: undefined });
+				} catch {
+					controller.signal.throwIfAborted();
+				}
+			}
+			return await this.downloader.download(url, destination, transfer);
 		} finally {
 			options.cancellationToken.off("cancel", cancel);
 		}

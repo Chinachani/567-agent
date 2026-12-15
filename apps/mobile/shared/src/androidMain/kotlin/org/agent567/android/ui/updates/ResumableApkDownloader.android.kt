@@ -50,74 +50,84 @@ internal class ResumableApkDownloader(
         downloadLock.withLock { withContext(Dispatchers.IO) {
             validate(spec)
             cancelled = false
-            downloadDirectory.mkdirs()
-            val workDirectory = File(downloadDirectory, workKey(spec))
-            workDirectory.mkdirs()
-            val output = File(downloadDirectory, spec.fileName)
-            if (output.isFile && output.length() == spec.expectedBytes && matchesDigest(output, spec.sha256)) {
-                currentCoroutineContext().ensureActive()
-                checkNotCancelled()
-                onProgress(ApkDownloadProgress(output.length(), spec.expectedBytes))
-                return@withContext output
-            }
-
-            val downloaded = AtomicLong(partFiles(workDirectory).sumOf { it.length() })
-            // Read the shared counter under one callback lock so workers cannot send stale progress.
-            val progressLock = Any()
-            var lastReported = -1L
-            var lastReportAt = 0L
-            val report: (ApkDownloadProgress) -> Unit = {
-                synchronized(progressLock) {
-                    val count = downloaded.get().coerceIn(0, spec.expectedBytes)
-                    val now = System.nanoTime()
-                    if (count == spec.expectedBytes || count < lastReported || count - lastReported >= 256 * 1024 || now - lastReportAt >= 200_000_000) {
-                        lastReported = count
-                        lastReportAt = now
-                        onProgress(ApkDownloadProgress(count, spec.expectedBytes))
-                    }
-                }
-            }
-            report(ApkDownloadProgress(downloaded.get(), spec.expectedBytes))
             try {
-                val supportsRanges = probe(spec)
-                if (supportsRanges && spec.expectedBytes >= MIN_PARALLEL_BYTES && parallelism > 1) {
-                    File(workDirectory, "single.part").delete()
-                    downloaded.set(partFiles(workDirectory).sumOf { it.length() })
-                    try {
-                        downloadRanges(spec, workDirectory, downloaded, report)
-                    } catch (_: RangeUnsupportedException) {
-                        partFiles(workDirectory).forEach(File::delete)
-                        downloaded.set(0)
-                        report(ApkDownloadProgress(0, spec.expectedBytes))
-                        downloadSingle(spec, workDirectory, downloaded, report)
-                    }
-                } else {
-                    partFiles(workDirectory).filter { it.name.startsWith("range-") }.forEach(File::delete)
-                    downloaded.set(File(workDirectory, "single.part").length())
-                    downloadSingle(spec, workDirectory, downloaded, report)
-                }
-                currentCoroutineContext().ensureActive()
-                val staging = File(workDirectory, "assembled.apk")
-                staging.delete()
-                assemble(workDirectory, staging)
-                if (staging.length() != spec.expectedBytes || !matchesDigest(staging, spec.sha256)) {
-                    staging.delete()
-                    workDirectory.deleteRecursively()
-                    throw IOException("The downloaded package did not pass integrity verification")
-                }
+                downloadOnce(spec, onProgress)
+            } catch (error: IOException) {
                 currentCoroutineContext().ensureActive()
                 checkNotCancelled()
-                if (output.exists() && !output.delete()) throw IOException("Unable to replace the previous update package")
-                if (!staging.renameTo(output)) throw IOException("Unable to finalize the downloaded update package")
-                workDirectory.deleteRecursively()
-                report(ApkDownloadProgress(spec.expectedBytes, spec.expectedBytes))
-                output
-            } catch (error: CancellationException) {
-                throw error
-            } finally {
-                disconnectAll()
+                val official = "https://github.com/Chinachani/567-agent/releases/download/${spec.version}/${spec.fileName}"
+                if (!spec.version.matches(Regex("""v\d+\.\d+\.\d+""")) || !spec.url.endsWith("/$official")) throw error
+                downloadOnce(spec.copy(url = official), onProgress)
             }
         } }
+
+    private suspend fun downloadOnce(spec: ApkDownloadSpec, onProgress: (ApkDownloadProgress) -> Unit): File {
+        downloadDirectory.mkdirs()
+        val workDirectory = File(downloadDirectory, workKey(spec))
+        workDirectory.mkdirs()
+        val output = File(downloadDirectory, spec.fileName)
+        if (output.isFile && output.length() == spec.expectedBytes && matchesDigest(output, spec.sha256)) {
+            currentCoroutineContext().ensureActive()
+            checkNotCancelled()
+            onProgress(ApkDownloadProgress(output.length(), spec.expectedBytes))
+            return output
+        }
+
+        val downloaded = AtomicLong(partFiles(workDirectory).sumOf { it.length() })
+        // Read the shared counter under one callback lock so workers cannot send stale progress.
+        val progressLock = Any()
+        var lastReported = -1L
+        var lastReportAt = 0L
+        val report: (ApkDownloadProgress) -> Unit = {
+            synchronized(progressLock) {
+                val count = downloaded.get().coerceIn(0, spec.expectedBytes)
+                val now = System.nanoTime()
+                if (count == spec.expectedBytes || count < lastReported || count - lastReported >= 256 * 1024 || now - lastReportAt >= 200_000_000) {
+                    lastReported = count
+                    lastReportAt = now
+                    onProgress(ApkDownloadProgress(count, spec.expectedBytes))
+                }
+            }
+        }
+        report(ApkDownloadProgress(downloaded.get(), spec.expectedBytes))
+        try {
+            val supportsRanges = probe(spec)
+            if (supportsRanges && spec.expectedBytes >= MIN_PARALLEL_BYTES && parallelism > 1) {
+                File(workDirectory, "single.part").delete()
+                downloaded.set(partFiles(workDirectory).sumOf { it.length() })
+                try {
+                    downloadRanges(spec, workDirectory, downloaded, report)
+                } catch (_: RangeUnsupportedException) {
+                    partFiles(workDirectory).forEach(File::delete)
+                    downloaded.set(0)
+                    report(ApkDownloadProgress(0, spec.expectedBytes))
+                    downloadSingle(spec, workDirectory, downloaded, report)
+                }
+            } else {
+                partFiles(workDirectory).filter { it.name.startsWith("range-") }.forEach(File::delete)
+                downloaded.set(File(workDirectory, "single.part").length())
+                downloadSingle(spec, workDirectory, downloaded, report)
+            }
+            currentCoroutineContext().ensureActive()
+            val staging = File(workDirectory, "assembled.apk")
+            staging.delete()
+            assemble(workDirectory, staging)
+            if (staging.length() != spec.expectedBytes || !matchesDigest(staging, spec.sha256)) {
+                staging.delete()
+                workDirectory.deleteRecursively()
+                throw IOException("The downloaded package did not pass integrity verification")
+            }
+            currentCoroutineContext().ensureActive()
+            checkNotCancelled()
+            if (output.exists() && !output.delete()) throw IOException("Unable to replace the previous update package")
+            if (!staging.renameTo(output)) throw IOException("Unable to finalize the downloaded update package")
+            workDirectory.deleteRecursively()
+            report(ApkDownloadProgress(spec.expectedBytes, spec.expectedBytes))
+            return output
+        } finally {
+            disconnectAll()
+        }
+    }
 
     fun verifyFile(spec: ApkDownloadSpec, file: File) {
         validate(spec)

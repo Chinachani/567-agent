@@ -16,7 +16,7 @@ import { build, loadConfigFromFile } from "vite";
 async function runtimePlugins(option) {
   const resolved = await option;
   if (Array.isArray(resolved)) return (await Promise.all(resolved.map(runtimePlugins))).flat();
-  return resolved && resolved.name !== "vetta-plugin-package" ? [resolved] : [];
+  return resolved && resolved.name !== "agent567-plugin-package" ? [resolved] : [];
 }
 const loaded = await loadConfigFromFile({ command: "build", mode: "production" }, resolve("vite.config.ts"));
 if (!loaded) throw new Error("Missing production config");

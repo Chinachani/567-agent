@@ -11,7 +11,6 @@ import org.agent567.android.AppVersion
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.timeout
 import io.ktor.client.request.get
-import io.ktor.client.request.head
 import io.ktor.client.request.request
 import io.ktor.client.request.header
 import io.ktor.client.request.put
@@ -38,7 +37,6 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonArray
@@ -89,6 +87,7 @@ import org.agent567.android.core.net.parseEnvelope
 import org.agent567.android.core.net.parseFailure
 import org.agent567.android.core.net.toAgent567Exception
 import org.agent567.android.app.normalizeGitHubDownloadPrefix
+import org.agent567.android.core.updates.discoverMoreToolsProxyPrefix
 
 private const val IMAGE_GENERATION_TIMEOUT_MS = 600_000L
 private const val MAX_TOOL_RESULT_CHARS = 120_000
@@ -1382,7 +1381,7 @@ internal class Agent567Api(
                 latestVersion = tagName.ifBlank { "v$current" },
                 currentVersion = "v$current",
                 releaseNotes = body,
-                apkUrl = resolvePublicReleaseApkUrl(apk?.url, hasUpdate),
+                apkUrl = resolvePublicReleaseApkUrl(apk?.url, hasUpdate, apk?.size),
                 apkName = apk?.name,
                 apkSize = apk?.size,
                 apkSha256 = apk?.sha256,
@@ -1402,7 +1401,7 @@ internal class Agent567Api(
     }
 
     /** Only rewrite GitHub's public release asset URL; the metadata request above stays anonymous/direct. */
-    private suspend fun resolvePublicReleaseApkUrl(assetUrl: String?, hasUpdate: Boolean): String? {
+    private suspend fun resolvePublicReleaseApkUrl(assetUrl: String?, hasUpdate: Boolean, size: Long?): String? {
         val candidate = assetUrl?.takeIf { it.isNotBlank() } ?: return null
         val parsed = runCatching { Url(candidate) }.getOrNull() ?: return null
         if (parsed.protocol.name != "https" || parsed.host != "github.com" || parsed.user != null || parsed.password != null) {
@@ -1416,47 +1415,13 @@ internal class Agent567Api(
         val source = preferences?.downloadSource ?: org.agent567.android.app.AppPreferences.DOWNLOAD_SOURCE_GITHUB
         return when (source) {
             org.agent567.android.app.AppPreferences.DOWNLOAD_SOURCE_AUTO ->
-                (if (hasUpdate) discoverMoreToolsProxyPrefix(candidate) else null)?.let { "$it$candidate" } ?: candidate
+                (if (hasUpdate && size != null) discoverMoreToolsProxyPrefix(bareClient, candidate, size) else null)?.let { "$it$candidate" } ?: candidate
             org.agent567.android.app.AppPreferences.DOWNLOAD_SOURCE_GH_PROXY -> "https://gh-proxy.com/$candidate"
             org.agent567.android.app.AppPreferences.DOWNLOAD_SOURCE_CUSTOM ->
-                normalizeGitHubDownloadPrefix(preferences?.customPrefix)?.let { "$it$candidate" }
+                normalizeGitHubDownloadPrefix(preferences?.customPrefix)?.let { "$it$candidate" } ?: candidate
             else -> candidate
         }
     }
-
-    private suspend fun discoverMoreToolsProxyPrefix(assetUrl: String): String? =
-        withTimeoutOrNull(5_000L) {
-            val page = try {
-                val response = bareClient.get("https://www.moretools.app/zh-CN/github-proxy")
-                if (!response.status.isSuccess()) return@withTimeoutOrNull null
-                response.bodyAsText()
-            } catch (error: Exception) {
-                if (error is CancellationException) throw error
-                return@withTimeoutOrNull null
-            }
-            val excludedDomains = listOf("moretools.app", "github.com", "githubusercontent.com", "google.com", "googlesyndication.com")
-            val prefixes = Regex("https://[^\\s\\\"'<>&]+/").findAll(page)
-                .mapNotNull { normalizeGitHubDownloadPrefix(it.value) }
-                .distinct()
-                .filterNot { prefix ->
-                    val host = Url(prefix).host.lowercase()
-                    excludedDomains.any { domain -> host == domain || host.endsWith(".$domain") }
-                }
-            for (prefix in prefixes) {
-                try {
-                    val probe = bareClient.head("$prefix$assetUrl") {
-                        timeout { requestTimeoutMillis = 1_500 }
-                    }
-                    val contentType = probe.headers[HttpHeaders.ContentType]
-                    if (probe.status.isSuccess() && contentType?.startsWith("text/html", ignoreCase = true) != true) {
-                        return@withTimeoutOrNull prefix
-                    }
-                } catch (error: Exception) {
-                    if (error is CancellationException) throw error
-                }
-            }
-            null
-        }
 
     private suspend fun postAuth(path: String, body: Any): AuthSession =
         try {

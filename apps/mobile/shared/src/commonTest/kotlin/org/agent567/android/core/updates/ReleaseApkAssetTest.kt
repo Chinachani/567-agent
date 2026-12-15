@@ -9,6 +9,17 @@ class ReleaseApkAssetTest {
         put("name", name); put("browser_download_url", url); put("size", size); put("digest", sha)
     }
 
+    @Test fun mirrorDiscoveryIgnoresPageMetadataAndNonProxyLinks() {
+        val html = """<script src="https://analytics.example/"></script><span>https://git.example/</span>
+            <span class="a">https://git.example/</span><span>https://127.0.0.1/</span><span>https://host.local/</span>
+            <span>https://github.com/</span><a href="https://schema.org/">link</a>"""
+        assertEquals(listOf("https://git.example/"), moreToolsMirrorPrefixes(html))
+        assertTrue(matchesApkHeader("bytes 0-3/1000", "PK\u0003\u0004", 1000))
+        assertFalse(matchesApkHeader("bytes 0-3/1001", "PK\u0003\u0004", 1000))
+        assertFalse(matchesApkHeader("bytes 0-3/1000", "<htm", 1000))
+        assertFalse(matchesApkHeader(null, "PK\u0003\u0004", 1000))
+    }
+
     @Test fun officialAssetCarriesTheSizeAndDigestThatAMirrorCannotReplace() {
         val result = releaseApkAsset(JsonArray(listOf(asset())))!!
         assertEquals(1000L, result.size)

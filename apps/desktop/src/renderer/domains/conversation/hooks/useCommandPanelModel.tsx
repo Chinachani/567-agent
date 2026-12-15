@@ -114,20 +114,7 @@ export function useCommandPanelModel({
 		}).finally(() => setQueueingCompaction(false));
 	}, [activeSession, contextRing?.isCompacting, onClose, queuedCompaction, queueingCompaction, t]);
 
-	const operation = useMemo<CommandPanelOperationItem | undefined>(() => {
-		if (activeSession && directImageMatches) {
-			return {
-				id: "__builtin_direct_image__",
-				label: t("slashPanel.directImage.label"),
-				description: t("slashPanel.directImage.description"),
-				contextRing: null,
-				disabled: false,
-				onSelect: () => {
-					replaceInputTriggerWithText("/image ");
-					onClose();
-				},
-			};
-		}
+	const compaction = useMemo<CommandPanelOperationItem | undefined>(() => {
 		if (!allowCompaction || !activeSession || !operationMatches || compactionEligibility.status === "ineligible") return undefined;
 		const percent = contextRing ? Math.round(Math.min(100, Math.max(0, contextRing.percent))) : null;
 		const description = contextRing?.isCompacting
@@ -153,10 +140,28 @@ export function useCommandPanelModel({
 			disabled: queuedCompaction || queueingCompaction || Boolean(contextRing?.isCompacting),
 			onSelect: selectCompaction,
 		};
-	}, [activeSession, allowCompaction, compactionEligibility.status, contextRing, directImageMatches, onClose, operationMatches, queuedCompaction, queueingCompaction, selectCompaction, t]);
+	}, [activeSession, allowCompaction, compactionEligibility.status, contextRing, operationMatches, queuedCompaction, queueingCompaction, selectCompaction, t]);
+	const operations = useMemo(() => {
+		const operations: CommandPanelOperationItem[] = compaction ? [compaction] : [];
+		if (activeSession && directImageMatches) {
+			operations.push({
+				id: "__builtin_direct_image__",
+				label: t("slashPanel.directImage.label"),
+				description: t("slashPanel.directImage.description"),
+				contextRing: null,
+				disabled: false,
+				onSelect: () => {
+					replaceInputTriggerWithText("/image ");
+					onClose();
+				},
+			});
+		}
+		return operations;
+	}, [activeSession, compaction, directImageMatches, onClose, t]);
+
 
 	const keyBindings = useMemo((): ShortcutBinding[] => {
-		const itemCount = items.length + (operation ? 1 : 0);
+		const itemCount = items.length + operations.length;
 		return [
 			{
 				key: "arrowdown",
@@ -177,11 +182,12 @@ export function useCommandPanelModel({
 			{
 				key: "enter",
 				run: () => {
-					if (operation && activeIndex === 0) {
-						operation.onSelect();
+					const operation = operations[activeIndex];
+					if (operation) {
+						if (!operation.disabled) operation.onSelect();
 						return;
 					}
-					const target = items[activeIndex - (operation ? 1 : 0)];
+					const target = items[activeIndex - operations.length];
 					if (target) selectSkill(target);
 				},
 			},
@@ -190,7 +196,7 @@ export function useCommandPanelModel({
 				run: () => onClose(),
 			},
 		];
-	}, [activeIndex, items, onClose, operation, selectSkill]);
+	}, [activeIndex, items, onClose, operations, selectSkill]);
 
 	useShortcutScope({
 		id: "overlay:command-panel",
@@ -263,7 +269,7 @@ export function useCommandPanelModel({
 			filter: normalizedFilter,
 			items,
 			activeIndex,
-			operation,
+			operations,
 			connectors,
 			connectorColumns: columns,
 			actions,

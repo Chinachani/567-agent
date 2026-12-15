@@ -619,7 +619,11 @@ function setTaskFixture(page) {
     const store = getDefaultStore();
     store.set(confirmDialogAtom, null);
     store.set(updaterStateAtom, page === "updates" ? { phase: "downloading", currentVersion: "1.5.0", latestVersion: "1.5.1", progress: 0.44, downloadedBytes: 30_300_000, totalBytes: 68_500_000 } : { phase: "idle", currentVersion: "1.5.0" });
-    store.set(messageQueueBySessionAtom, new Map([["fixture-runtime", [{ id: "queued", kind: "message", behavior: "followUp", displayText: "请先确认服务器端口，再继续后续检查" }]]]));
+    const queue = new Map();
+    if (page.startsWith("taskQueue")) {
+        queue.set("fixture-runtime", [{ id: "queued", kind: "message", behavior: "followUp", displayText: "请先确认服务器端口，再继续后续检查" }]);
+    }
+    store.set(messageQueueBySessionAtom, queue);
     store.set(pendingQuestionsAtom, {});
     if (!page.startsWith("task") && page !== "deliveries") { store.set(activeSessionAtom, null); store.set(activeSessionStreamingAtom, false); store.set(chatMessagesAtom, []); return; }
     store.set(activeSessionAtom, { runtimeId: "fixture-runtime", cwd: "/fixture/project", sessionPath: "/fixture/session.jsonl" });

@@ -35,7 +35,7 @@ describe("useCommandPanelModel context compaction", () => {
 			id: "compact-1",
 			pendingCount: 1,
 		}));
-		Object.defineProperty(window, "vetta", {
+		Object.defineProperty(window, "agent567", {
 			configurable: true,
 			value: { session: { queueContextCompaction } },
 		});
@@ -50,9 +50,13 @@ describe("useCommandPanelModel context compaction", () => {
 			}),
 		);
 
-		expect(result.current.viewProps.operation?.description).toContain("60%");
-		expect(result.current.viewProps.operation?.disabled).toBe(false);
-		await act(async () => result.current.viewProps.operation?.onSelect());
+		expect(result.current.viewProps.operations?.map((item) => item.id)).toEqual([
+			"__builtin_context_compaction__",
+			"__builtin_direct_image__",
+		]);
+		expect(result.current.viewProps.operations?.[0]?.description).toContain("60%");
+		expect(result.current.viewProps.operations?.[0]?.disabled).toBe(false);
+		await act(async () => result.current.viewProps.operations?.[0]?.onSelect());
 
 		expect(queueContextCompaction).toHaveBeenCalledWith("session-1");
 		expect(onClose).toHaveBeenCalledOnce();
@@ -64,7 +68,7 @@ describe("useCommandPanelModel context compaction", () => {
 			id: "compact-1",
 			pendingCount: 1,
 		}));
-		Object.defineProperty(window, "vetta", {
+		Object.defineProperty(window, "agent567", {
 			configurable: true,
 			value: { session: { queueContextCompaction } },
 		});
@@ -100,7 +104,7 @@ describe("useCommandPanelModel context compaction", () => {
 			}),
 		);
 
-		expect(result.current.viewProps.operation).toBeUndefined();
+		expect(result.current.viewProps.operations?.map((item) => item.id)).toEqual(["__builtin_direct_image__"]);
 	});
 
 	it("新会话没有可压缩上下文时不展示压缩操作", () => {
@@ -118,7 +122,7 @@ describe("useCommandPanelModel context compaction", () => {
 			}),
 		);
 
-		expect(result.current.viewProps.operation).toBeUndefined();
+		expect(result.current.viewProps.operations?.[0]).toBeUndefined();
 	});
 
 	it("已有压缩条目时禁用操作，避免连续点击重复排队", () => {
@@ -141,8 +145,8 @@ describe("useCommandPanelModel context compaction", () => {
 			}),
 		);
 
-		expect(result.current.viewProps.operation?.disabled).toBe(true);
-		expect(result.current.viewProps.operation?.description).toMatch(/Queued|队列/);
+		expect(result.current.viewProps.operations?.[0]?.disabled).toBe(true);
+		expect(result.current.viewProps.operations?.[0]?.description).toMatch(/Queued|队列/);
 	});
 
 	it("加入压缩队列失败时关闭面板并显示错误提示", async () => {
@@ -152,7 +156,7 @@ describe("useCommandPanelModel context compaction", () => {
 		const queueContextCompaction = vi.fn(async () => {
 			throw new Error("queue unavailable");
 		});
-		Object.defineProperty(window, "vetta", {
+		Object.defineProperty(window, "agent567", {
 			configurable: true,
 			value: { session: { queueContextCompaction } },
 		});
@@ -167,7 +171,7 @@ describe("useCommandPanelModel context compaction", () => {
 			}),
 		);
 
-		act(() => result.current.viewProps.operation?.onSelect());
+		act(() => result.current.viewProps.operations?.[0]?.onSelect());
 		await vi.waitFor(() => expect(store.get(toastsAtom)).toHaveLength(1));
 
 		expect(onClose).toHaveBeenCalledOnce();

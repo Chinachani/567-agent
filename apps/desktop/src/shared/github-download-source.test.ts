@@ -8,6 +8,8 @@ describe("GitHub download source discovery", () => {
 				"<span>https://gh-proxy.net/</span><span>https://gh-proxy.net/</span><span>http://unsafe.example/</span>" +
 					'<a href="https://www.moretools.app/zh-CN/">MoreTools</a>' +
 					'<script src="https://www.googlesyndication.com/pagead/script.js"></script>' +
+					'<script src="https://www.googletagmanager.com/script"></script>' +
+					"<span>https://127.0.0.1/</span><span>https://a.local/</span>" +
 					'<a href="https://github.com/example/">GitHub</a>',
 			),
 		).toEqual(["https://gh-proxy.net/"]);

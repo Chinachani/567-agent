@@ -22,7 +22,7 @@ describe("CommandPanelView built-in operation", () => {
 				filter=""
 				items={[]}
 				activeIndex={0}
-				operation={{
+				operations={[{
 					id: "compact",
 					label: "压缩上下文",
 					description: "压缩此聊天的上下文（已使用 60%）",
@@ -35,7 +35,7 @@ describe("CommandPanelView built-in operation", () => {
 					},
 					disabled: false,
 					onSelect,
-				}}
+				}]}
 				connectors={[]}
 				connectorColumns={4}
 				actions={[]}

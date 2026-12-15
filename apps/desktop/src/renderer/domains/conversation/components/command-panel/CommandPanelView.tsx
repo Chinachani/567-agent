@@ -33,7 +33,7 @@ export function CommandPanelView({
 	filter,
 	items,
 	activeIndex,
-	operation,
+	operations = [],
 	connectors,
 	connectorColumns,
 	actions,
@@ -91,16 +91,17 @@ export function CommandPanelView({
 						style={{ maxHeight: MAX_HEIGHT, minHeight: "min(120px, var(--panel-available-height, 120px))" }}
 					>
 						<FadingScrollArea className="pt-2" suspended={!revealed} aria-label={labels.header}>
-							{operation ? (
+							{operations.map((operation, index) => (
 								<button
 									type="button"
-									data-index="0"
+									key={operation.id}
+									data-index={index}
 									disabled={operation.disabled}
-									onMouseEnter={() => onHoverItem(0)}
+									onMouseEnter={() => onHoverItem(index)}
 									onClick={operation.onSelect}
-									className={`relative flex h-8 w-full items-center gap-2 px-4 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${activeIndex === 0 ? "bg-primary/10" : "bg-transparent"}`}
+									className={`relative flex h-8 w-full items-center gap-2 px-4 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${activeIndex === index ? "bg-primary/10" : "bg-transparent"}`}
 								>
-									{activeIndex === 0 && (
+									{activeIndex === index && (
 										<motion.span
 											layoutId="command-panel-active-marker"
 											className="absolute inset-y-1 left-0 w-0.5 rounded-full bg-primary"
@@ -127,7 +128,7 @@ export function CommandPanelView({
 										{operation.description}
 									</span>
 								</button>
-							) : null}
+							))}
 							{/* 过滤态隐藏宫格：此时用户在找 skill，键盘导航也只走列表 */}
 							{!filtering && (
 								<ConnectorGrid
@@ -137,16 +138,16 @@ export function CommandPanelView({
 									onSelect={onSelectConnector}
 								/>
 							)}
-							{items.length > 0 || !operation ? (
+							{items.length > 0 || operations.length === 0 ? (
 								<SkillList
 									items={items}
-									activeIndex={operation ? activeIndex - 1 : activeIndex}
-									indexOffset={operation ? 1 : 0}
+									activeIndex={activeIndex - operations.length}
+									indexOffset={operations.length}
 									labels={labels}
 									filtering={filtering}
 									limit={revealed ? undefined : PANEL_REVEAL_ROWS}
 									resolveIcon={resolveIcon}
-									onHover={(index) => onHoverItem(index + (operation ? 1 : 0))}
+									onHover={(index) => onHoverItem(index + operations.length)}
 									onSelect={onSelectItem}
 								/>
 							) : null}

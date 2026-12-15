@@ -13,13 +13,13 @@ type Handler = (request: Request) => Response | Promise<Response>;
 const { home, handlers, assertReadable } = await vi.hoisted(async () => {
 	const { mkdtemp } = await import("node:fs/promises");
 	const { tmpdir } = await import("node:os");
-	const { join } = await import("node:path");
+	const { join, normalize } = await import("node:path");
 	const home = await mkdtemp(join(tmpdir(), "agent567-protocol-"));
 	return {
 		home,
 		handlers: new Map<string, Handler>(),
 		assertReadable(path: string) {
-			if (path === join(home, "private.txt")) throw new Error("Access denied");
+			if (normalize(path) === join(home, "private.txt")) throw new Error("Access denied");
 		},
 	};
 });

@@ -60,7 +60,7 @@ export interface CommandPanelProps {
 	filter: string;
 	items: readonly SkillInfo[];
 	activeIndex: number;
-	operation?: CommandPanelOperationItem;
+	operations?: readonly CommandPanelOperationItem[];
 	connectors: readonly ConnectorGridItem[];
 	connectorColumns: number;
 	actions: readonly CommandPanelActionItem[];

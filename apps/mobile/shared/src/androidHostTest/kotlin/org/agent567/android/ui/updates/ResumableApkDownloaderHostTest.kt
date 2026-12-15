@@ -57,6 +57,25 @@ class ResumableApkDownloaderHostTest {
 
     private fun spec() = ApkDownloadSpec("https://fixture.example/update.apk", "v9.0.0", "567-agent-9.0.0.apk", bytes.size.toLong(), digest)
 
+    @Test fun failedMirrorFallsBackToTheSameOfficialVersionAndDigest() = runBlocking {
+        Fixture("ranges", bytes).use { fixture ->
+            val official = "https://github.com/Chinachani/567-agent/releases/download/v9.0.0/567-agent-9.0.0.apk"
+            val hosts = Collections.synchronizedSet(mutableSetOf<String>())
+            val client = fixture.client.newBuilder().apply {
+                interceptors().add(0) { chain ->
+                    val host = chain.request().url.host
+                    hosts.add(host)
+                    if (host == "mirror.example") throw java.io.IOException("Mirror unavailable")
+                    chain.proceed(chain.request())
+                }
+            }.build()
+            val downloader = ResumableApkDownloader(fixture.directory, client = client)
+            val result = downloader.download(spec().copy(url = "https://mirror.example/$official")) {}
+            assertContentEquals(bytes, result.readBytes())
+            assertEquals(setOf("mirror.example", "github.com"), hosts)
+        }
+    }
+
     @Test fun userDownloadsFourSegmentsAndGetsOneVerifiedPackage() = runBlocking {
         Fixture("ranges", bytes).use { fixture ->
             val output = fixture.downloader().download(spec()) {}
