@@ -5,9 +5,11 @@ import { join } from "node:path";
 import test from "node:test";
 import { windowsSupplementalArtifactNames } from "./windows-packaging-contract.mjs";
 import {
+	msiFailureDetails,
 	readExpectedWindowsVersion,
 	verifyExtractedWindowsLayout,
 	windowsMsiInstallArguments,
+	windowsVerificationPrefix,
 } from "./verify-windows-packages.mjs";
 
 async function createLayout(root, version) {
@@ -78,4 +80,17 @@ test("Windows MSI verification silently installs into the inspected application 
 		"C:\\temp\\install.log",
 	]);
 	assert.equal(args.some((argument) => argument.startsWith("INSTALLDIR=")), false);
+});
+
+test("MSI verification leaves room for federated chunks in the Windows runner temp directory", () => {
+	const prefix = windowsVerificationPrefix("D:/a/_temp");
+	const chunk = "versions/2.0.0/resources/system-plugins/agent567-ui-design/dist/assets/_virtual_mf___mfe_internal__agent567_ui_design__loadShare__react_mf_1_jsx_mf_2_runtime__loadShare__.js-9snktCnl.js";
+	assert.ok(join(`${prefix}ABC123`, "msi", chunk).length < 260);
+	assert.ok(join(`${prefix}ABC123`, "zip", chunk).length < 260);
+});
+
+test("MSI diagnostics retain the original failure before rollback and the property dump", () => {
+	const log = ["Error 1320. Path too long", "InstallFiles. Return value 3.", ...Array(200).fill("Property(S)"), "Rollback. Return value 3."].join("\r\n");
+	assert.match(msiFailureDetails(log), /Error 1320/);
+	assert.equal(msiFailureDetails("Unexpected exit 1603"), "Unexpected exit 1603");
 });

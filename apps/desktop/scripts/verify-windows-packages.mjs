@@ -73,6 +73,20 @@ async function extractZip(packagePath, destination) {
 	await execFileAsync("tar.exe", ["-xf", packagePath, "-C", destination]);
 }
 
+// The release contains federated chunks with long names. Keep the test install
+// root close to the length of the default Program Files location on Windows.
+export function windowsVerificationPrefix(temporaryDirectory = process.env.RUNNER_TEMP || tmpdir()) {
+	return join(temporaryDirectory, "a5-");
+}
+
+export function msiFailureDetails(log) {
+	const lines = log.split(/\r?\n/);
+	const failure = lines.findIndex((line) => /Return value 3\b/i.test(line));
+	if (failure < 0) return lines.slice(-100).join("\n");
+	// MSI finishes with a long property dump. The failing action precedes rollback.
+	return lines.slice(Math.max(0, failure - 35), failure + 1).join("\n");
+}
+
 export function windowsMsiInstallArguments(packagePath, destination, logPath) {
 	return [
 		"/i",
@@ -94,7 +108,7 @@ async function installMsiForVerification(packagePath, destination, logPath) {
 	} catch (error) {
 		const log = await readMsiLog(logPath);
 		throw new Error(
-			`[verify-windows-packages] MSI installation failed. msiexec log tail:\n${log.split(/\r?\n/).slice(-100).join("\n")}`,
+			`[verify-windows-packages] MSI installation failed. msiexec diagnostics:\n${msiFailureDetails(log)}`,
 			{ cause: error },
 		);
 	}
@@ -143,8 +157,9 @@ export async function verifyWindowsPackages({ releaseDir = defaultReleaseDir } =
 	const zipPath = join(releaseDir, zipFileName);
 	await Promise.all([assertNonEmptyFile(msiPath), assertNonEmptyFile(zipPath)]);
 
-	const extractionRoot = await mkdtemp(join(tmpdir(), "567-agent-windows-packages-"));
+	const extractionRoot = await mkdtemp(windowsVerificationPrefix());
 	const msiRoot = join(extractionRoot, "msi");
+	console.info(`[verify-windows-packages] Testing native MSI installation in ${msiRoot}`);
 	const zipRoot = join(extractionRoot, "zip");
 	const msiLogPath = join(extractionRoot, "msiexec-install.log");
 	const uninstallLogPath = join(extractionRoot, "msiexec-uninstall.log");
