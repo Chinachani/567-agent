@@ -6,6 +6,8 @@ import { type ConversationScenario, DEFAULT_SCENARIO, type ToolCategory } from "
 export interface CodingAgentRuntimeToolRegistration<TInput extends object = Readonly<Record<string, unknown>>>
 	extends CodingToolRegistration<TInput> {
 	readonly scopeUse: readonly ConversationScenario[];
+	/** Optional host availability bound to the current turn. Explicit selection cannot override it. */
+	readonly isAvailable?: () => boolean;
 	/** 普通场景激活所需能力；显式启用保持既有的绕过语义。 */
 	readonly requires?: readonly string[];
 	readonly category: ToolCategory;
@@ -33,7 +35,9 @@ export function selectCodingAgentToolRegistrations<T extends CodingAgentRuntimeT
 ): readonly T[] {
 	if (activation.mode === "explicit") {
 		const explicitlyEnabled = new Set(activation.toolNames);
-		return registrations.filter((registration) => explicitlyEnabled.has(registration.tool.name));
+		return registrations.filter(
+			(registration) => explicitlyEnabled.has(registration.tool.name) && registration.isAvailable?.() !== false,
+		);
 	}
 
 	const scope = activation.scope ?? DEFAULT_SCENARIO;
@@ -41,9 +45,10 @@ export function selectCodingAgentToolRegistrations<T extends CodingAgentRuntimeT
 	const capabilities = activation.capabilities ?? new Set<string>();
 	return registrations.filter(
 		(registration) =>
-			additionallyEnabled.has(registration.tool.name) ||
-			(registration.scopeUse.includes(scope) &&
-				(registration.requires ?? []).every((capability) => capabilities.has(capability))),
+			(additionallyEnabled.has(registration.tool.name) ||
+				(registration.scopeUse.includes(scope) &&
+					(registration.requires ?? []).every((capability) => capabilities.has(capability)))) &&
+			registration.isAvailable?.() !== false,
 	);
 }
 

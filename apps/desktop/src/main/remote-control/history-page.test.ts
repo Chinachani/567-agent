@@ -36,3 +36,25 @@ it("keeps the requested row count for legacy phones while bounding escaped UTF-8
 	expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThanOrEqual(900_000);
 	expect(input[0].text.length).toBe(90_000);
 });
+
+it("bounds new display fields for both old and new phones", () => {
+	const input = Array.from({ length: 40 }, (_, index) => ({
+		id: String(index),
+		role: "assistant" as const,
+		text: "",
+		timestamp: index,
+		thinking: "摘要".repeat(32_000),
+		tools: Array.from({ length: 50 }, (_, i) => ({
+			phase: "completed",
+			toolCallId: String(i),
+			toolName: "read",
+			result: "汉".repeat(1200),
+		})),
+	}));
+	for (const bounded of [true, false]) {
+		const page = buildRemoteHistoryPage(input, 0, 40, bounded);
+		expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThanOrEqual(900_000);
+		expect(page.messages.length).toBeGreaterThan(0);
+		if (!bounded) expect(page.messages.length).toBe(40);
+	}
+});

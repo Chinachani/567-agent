@@ -1,4 +1,5 @@
 import { useBatchTasks } from "@domains/batch-tasks/hooks/useBatchTasks";
+import { externalSessionPath, externalSessionRoute } from "@shared/agent-bridge/external-project";
 import { notifyTeamSessionsChanged } from "@shared/agent-teams/team-session-events";
 import { pathBasename } from "@shared/lib/utils";
 import type { SessionContextMenuSession, SessionInfo } from "@shared/store/atoms";
@@ -79,7 +80,7 @@ export function useProjectsPanelModel({
 	const currentPathRef = useRef(currentPath);
 	currentPathRef.current = currentPath;
 	const routeParams = matches[matches.length - 1]?.params as
-		| { path?: string; cwd?: string; sessionId?: string }
+		| { path?: string; cwd?: string; sessionId?: string; targetId?: string }
 		| undefined;
 	const viewerSessionPath = routeParams?.path ? decodeURIComponent(routeParams.path) : "";
 	/** `/project/$cwd` 与 `/new-session/$cwd` 的参数值本身是编码过的（见导航处的 encodeURIComponent）。 */
@@ -93,11 +94,12 @@ export function useProjectsPanelModel({
 		activeSessionPath: activeSessionPathValue,
 		pendingSessionPath,
 		viewerSessionPath,
+		externalPath: routeParams?.targetId ? externalSessionPath(routeParams.targetId) : undefined,
 		routeTeamSessionId: routeActiveTeamSessionId,
 	});
 	const { selectionIntent: sidebarSelectionIntent, selectAfterPaint } = useSidebarSelectionIntent(settledSelection);
 	const selectedSession = sidebarSelectionIntent ?? fallbackSelection;
-	const activeSessionPath = selectedSession?.kind === "conversation" ? selectedSession.path : "";
+	const activeSessionPath = selectedSession && selectedSession.kind !== "agent-team" ? selectedSession.path : "";
 	const activeTeamSessionId =
 		selectedSession?.kind === "agent-team"
 			? selectedSession.sessionId
@@ -236,6 +238,12 @@ export function useProjectsPanelModel({
 
 	const selectSidebarSession = useCallback(
 		(cwd: string, session: SidebarConversationInfo) => {
+			if (session.kind === "external") {
+				selectAfterPaint({ kind: "external", path: session.path }, () =>
+					navigate(externalSessionRoute(cwd, session.id)),
+				);
+				return;
+			}
 			if (session.kind === "agent-team") {
 				selectAfterPaint({ kind: "agent-team", sessionId: session.teamSessionId }, () =>
 					navigate({

@@ -85,6 +85,25 @@
 				"src/server/video_qos.rs",
 				"libs/scrap/src/wayland/"
 			]
+		},
+		{
+			"id": "freefall",
+			"repository": "walidboulanouar/freefall",
+			"ref": "main",
+			"pinned": "4ddb9ab5ba59b7576f63ae4d8a7423344bd25bee",
+			"purpose": "Screen observation, UI automation, local input safety, and computer-use audit upstream",
+			"highValuePaths": [
+				"clients/core/",
+				"clients/linux/",
+				"clients/windows/",
+				"protocol/",
+				"src/freefall/act/",
+				"src/freefall/capture/",
+				"src/freefall/elements.py",
+				"src/freefall/mcp/",
+				"src/freefall/safety/",
+				"src/freefall/server/"
+			]
 		}
 	]
 }

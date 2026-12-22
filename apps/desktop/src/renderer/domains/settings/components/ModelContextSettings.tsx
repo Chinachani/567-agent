@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import type { ModelsConfigData } from "../../../../preload/api-types/models";
 import { parseContextCapacityInput } from "../../../../shared/model-context";
 import { isModelInferenceApi } from "../../../../shared/model-inference-api";
+import { ModelReasoningSettings } from "./ModelReasoningSettings";
 import { ModelCapabilityReference } from "./ModelCapabilityReference";
 import { InputField } from "./SettingsFormFields";
 import { useModelContextSettingsModel } from "./useModelContextSettingsModel";
@@ -31,8 +32,8 @@ export function ModelContextSettings({
 				<p className="text-[12px] text-muted-foreground">{emptyLabel ?? t("modelContext.empty")}</p>
 			) : (
 				<>
-					<div className="space-y-4 rounded-xl border border-border/50 bg-card/40 p-4">
-						<div className="space-y-1.5 text-[12px] text-muted-foreground">
+					<div className="space-y-3">
+						<div className="space-y-1.5 rounded-xl border border-border/50 bg-card/40 p-4 text-[12px] text-muted-foreground">
 							<span>{t("modelContext.model")}</span>
 							<SearchableSelect
 								labels={{
@@ -47,8 +48,14 @@ export function ModelContextSettings({
 								options={model.options}
 							/>
 						</div>
-						{model.protocolSupported && (
-							<div className="space-y-2 border-t border-border/30 pt-4">
+						<div className="grid gap-3 lg:grid-cols-2">
+							{model.reasoningTarget && (
+								<div className="rounded-xl border border-border/50 bg-card/40 p-4">
+									<ModelReasoningSettings key={model.selected} {...model.reasoningTarget} />
+								</div>
+							)}
+							{model.protocolSupported && (
+							<div className="space-y-2 rounded-xl border border-border/50 bg-card/40 p-4">
 								<div className="flex flex-wrap items-center justify-between gap-3">
 									<span className="text-[12px] font-medium">{t("modelContext.protocol")}</span>
 									<MotionSelect
@@ -75,7 +82,16 @@ export function ModelContextSettings({
 										]}
 									/>
 								</div>
-								<p className="text-[11px] text-muted-foreground">{t("modelContext.protocolHint")}</p>
+							<p className="text-[11px] text-muted-foreground">
+								{t("modelContext.protocolEffective", {
+									protocol: t(
+										model.automaticApi === "openai-responses"
+											? "modelContext.protocolResponses"
+											: "modelContext.protocolCompletions",
+									),
+								})}
+							</p>
+							<p className="text-[11px] text-muted-foreground">{t("modelContext.protocolHint")}</p>
 								{(model.notice === "protocolSaved" || model.notice === "protocolFailed") && (
 									<p
 										role="status"
@@ -85,8 +101,10 @@ export function ModelContextSettings({
 									</p>
 								)}
 							</div>
-						)}
-						<div className="flex flex-wrap items-center justify-between gap-3 border-y border-border/30 py-4">
+							)}
+						</div>
+						<div className="space-y-4 rounded-xl border border-border/50 bg-card/40 p-4">
+						<div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/30 pb-4">
 							<div>
 								<p className="mb-1 text-[12px] text-muted-foreground">{t("modelContext.currentLimit")}</p>
 								<p className="text-[20px] font-semibold tabular-nums tracking-tight">
@@ -189,6 +207,7 @@ export function ModelContextSettings({
 									{t(`modelContext.${model.notice}`)}
 								</p>
 							)}
+						</div>
 						</div>
 					</div>
 					{model.reference && <ModelCapabilityReference key={model.selected} reference={model.reference} />}

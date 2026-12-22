@@ -94,6 +94,7 @@ data class LocalMessage(
     /** File bytes stay on the desktop; the phone stores display metadata only. */
     val files: List<MessageFileAttachment> = emptyList(),
     val toolEvents: List<ToolTrace> = emptyList(),
+    val thinking: String = "",
     val usage: TokenUsage? = null,
     val contextPercent: Int? = null,
     /** 待用户回答的问题属于这条 assistant 消息，持久化后可在切换/重启后继续处理。 */
@@ -130,7 +131,7 @@ data class LocalMessage(
     }
 
     val hasVisualContent: Boolean
-        get() = content.isNotBlank() || images.isNotEmpty() || files.isNotEmpty()
+        get() = content.isNotBlank() || thinking.isNotBlank() || toolEvents.isNotEmpty() || images.isNotEmpty() || files.isNotEmpty()
 
     val hasReplayableContextContent: Boolean
         get() = hasVisualContent ||

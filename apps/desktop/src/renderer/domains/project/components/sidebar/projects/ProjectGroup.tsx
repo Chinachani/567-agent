@@ -75,13 +75,14 @@ const ProjectSessionRow = memo(function ProjectSessionRow({
 					active={item.active}
 					iconClassName={item.iconClassName}
 					label={item.label}
+					sourceName={session.kind === "conversation" && !item.groupTaskId && item.showSource ? "567 Agent" : undefined}
 					pinned={item.pinned}
 					renaming={item.renaming}
 					running={item.running}
 					scheduled={item.scheduled}
 					trailingAvatarUrls={item.trailingAvatarUrls}
 					titleExtra={item.titleExtra}
-					onOpenContextMenu={handleContextMenu}
+					onOpenContextMenu={session.kind === "external" ? undefined : handleContextMenu}
 					onRename={handleRename}
 					onRenameDone={onRenameDone}
 					onSelect={handleSelect}
@@ -326,6 +327,17 @@ export const ProjectGroup = memo(function ProjectGroup(props: ProjectGroupProps)
 					),
 				}}
 			/>
+			{model.expanded && model.external?.failed && (
+				<Button variant="ghost" size="xs" title={t("bridge.catalogFailed")} disabled={model.external.loading}
+					onClick={() => void model.external?.refresh()}>
+					{t("bridge.catalogFailed")} · {t("bridge.retry")}
+				</Button>
+			)}
+			{model.expanded && model.external && (model.showAllSessions || !model.hasMoreSessions) && model.external.next.length > 0 && (
+				<Button variant="ghost" size="xs" disabled={model.external.loading} onClick={() => void model.external?.more()}>
+					{t("bridge.more")}
+				</Button>
+			)}
 		</div>
 	);
 });

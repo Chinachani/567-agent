@@ -32,10 +32,11 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.*
 import org.agent567.android.domain.workspace.LocalWorkspaceFileSystem
+import org.agent567.android.domain.workspace.TERMUX_EXTERNAL_APPS_SETUP_HINT
 
 internal actual fun platformSequentialThinking(): SequentialThinking = TermuxSequentialThinking(::runTermux)
 
-private const val SETUP = "请打开 Termux，确认已安装 Node.js 24+ 和 npm，设置 allow-external-apps=true，并在系统设置 → 应用 → 567 Agent → 权限 → 其他权限中允许运行 Termux 命令。"
+private const val SETUP = "请打开 Termux，确认已安装 Node.js 24+ 和 npm，设置 allow-external-apps=true。$TERMUX_EXTERNAL_APPS_SETUP_HINT"
 private const val INSTALL_FAILED = "顺序思考安装未完成。请检查 npm 官方源连接和版本校验。$SETUP"
 private const val CALL_FAILED = "未收到有效的顺序思考结果。请确认 Termux 和 Node.js 24+ 可用。若已清除包或密钥，请在「插件与能力」移除连接后重新安装。"
 

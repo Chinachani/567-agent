@@ -23,7 +23,9 @@ export interface SessionRowViewProps {
 	forked?: boolean;
 	/** Accessible name for the hover "more" trigger. */
 	moreLabel?: string;
-	onOpenContextMenu: (event: React.MouseEvent) => void;
+	/** A display-only prefix, excluded from the editable session title. */
+	sourceName?: string;
+	onOpenContextMenu?: (event: React.MouseEvent) => void;
 	onRename: (name: string) => void;
 	onRenameDone: () => void;
 	onSelect: () => void;
@@ -51,6 +53,7 @@ export const SessionRowView = memo(function SessionRowView({
 	titleExtra,
 	forked,
 	moreLabel,
+	sourceName,
 	onOpenContextMenu,
 	onRename,
 	onRenameDone,
@@ -63,7 +66,8 @@ export const SessionRowView = memo(function SessionRowView({
 	groupExpanded,
 	nested = false,
 }: SessionRowViewProps): JSX.Element {
-	const title = renaming ? undefined : titleExtra ? `${label}\n${titleExtra}` : label;
+	const displayLabel = sourceName ? sourceName + " · " + label : label;
+	const title = renaming ? undefined : titleExtra ? displayLabel + "\n" + titleExtra : displayLabel;
 	return (
 		<div className="group/session-row relative">
 			<button
@@ -92,7 +96,7 @@ export const SessionRowView = memo(function SessionRowView({
 						onCommit={onRename}
 					/>
 				) : (
-					<div className={cn("flex min-w-0 flex-1 items-center gap-2", SESSION_ROW_CONTENT_FADE_CLASS)}>
+					<div className={cn("flex min-w-0 flex-1 items-center gap-2", onOpenContextMenu && SESSION_ROW_CONTENT_FADE_CLASS)}>
 						{pinned ? <span className="icon-[solar--pin-linear] h-3.5 w-3.5 shrink-0 text-primary/80" /> : null}
 						{forked && !running && !scheduled ? (
 							<span
@@ -121,7 +125,7 @@ export const SessionRowView = memo(function SessionRowView({
 								running && "pl-1",
 								active ? "font-semibold text-foreground" : "text-foreground",
 							)}
-							label={label}
+							label={displayLabel}
 							title={title}
 						/>
 						{trailingAvatarUrls && trailingAvatarUrls.length > 0 ? (
@@ -142,7 +146,7 @@ export const SessionRowView = memo(function SessionRowView({
 					</div>
 				)}
 			</button>
-			{renaming || groupCount !== undefined ? null : (
+			{renaming || groupCount !== undefined || !onOpenContextMenu ? null : (
 				<SessionRowMoreButton className="rounded-r-lg" label={moreLabel} onOpen={onOpenContextMenu} />
 			)}
 		</div>

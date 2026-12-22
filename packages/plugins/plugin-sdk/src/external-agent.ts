@@ -56,6 +56,7 @@ export interface PluginExternalAgentSources {
 export interface PluginExternalAgentApi {
 	sources(): Promise<PluginExternalAgentSources>;
 	catalog(scope: PluginExternalAgentScope, cursor?: string): Promise<PluginExternalAgentCatalog>;
+	create(scope: PluginExternalAgentScope): Promise<PluginExternalAgentSession>;
 	/** Validate that a selected session is currently eligible for sending without starting a turn. */
 	assertSendReady(scope: PluginExternalAgentScope, selectionId: string): Promise<void>;
 	send(input: {

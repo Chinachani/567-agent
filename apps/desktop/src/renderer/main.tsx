@@ -1,5 +1,7 @@
 import { AppBootLoadingView } from "@vetta-org/theme-ui/app-boot";
 import { createRoot } from "react-dom/client";
+import { useEffect, useState, type JSX } from "react";
+import type { AppBootProgress } from "../shared/app-lifecycle-ipc";
 import { installHairlineVariable } from "./shared/lib/hairline";
 import { applyPlatformAttribute } from "./shared/lib/platform";
 import { applyInitialTheme } from "./shared/theme/apply";
@@ -31,7 +33,26 @@ const root = createRoot(rootElement, {
 });
 const appReadyPromise = window.agent567.appLifecycle.whenReady();
 
-root.render(<AppBootLoadingView />);
+function BootLoadingScreen(): JSX.Element {
+	const [progress, setProgress] = useState<AppBootProgress>({ phase: "idle", current: 0, total: 0 });
+
+	useEffect(() => {
+		const dispose = window.agent567.appLifecycle.onBootProgress(setProgress);
+		void window.agent567.appLifecycle.getBootProgress().then(setProgress).catch(() => {});
+		return dispose;
+	}, []);
+
+	return (
+		<AppBootLoadingView
+			progress={progress}
+			onRetry={() => {
+				void window.agent567.appLifecycle.retryBootMigrations();
+			}}
+		/>
+	);
+}
+
+root.render(<BootLoadingScreen />);
 
 // 两帧后再通知主进程显示窗口，确保主题变量与 theme-ui 启动骨架已经完成绘制。
 const bootPaintedPromise = new Promise<void>((resolve) => {

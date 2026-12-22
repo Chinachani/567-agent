@@ -26,14 +26,15 @@ describe("resolveWindowsDataLayout", () => {
 			resolveWindowsDataLayout({
 				localAppData: "C:\\Users\\test\\AppData\\Local",
 				appData: "C:\\Users\\test\\AppData\\Roaming",
+				userProfile: "C:\\Users\\test",
 			}),
 		).toEqual({
-			dataRoot: null,
-			userData: "C:\\Users\\test\\AppData\\Roaming\\567-agent",
-			sessionData: "C:\\Users\\test\\AppData\\Roaming\\567-agent",
-			logs: "C:\\Users\\test\\AppData\\Roaming\\567-agent\\logs",
-			updateStore: "C:\\Users\\test\\AppData\\Local\\567Agent",
-			updaterCache: "C:\\Users\\test\\AppData\\Local",
+			dataRoot: "C:\\Users\\test\\.567agent",
+			userData: "C:\\Users\\test\\.567agent\\electron-user-data",
+			sessionData: "C:\\Users\\test\\.567agent\\electron-user-data",
+			logs: "C:\\Users\\test\\.567agent\\electron-user-data\\logs",
+			updateStore: "C:\\Users\\test\\.567agent\\windows-updates",
+			updaterCache: "C:\\Users\\test\\.567agent\\updater-cache",
 		});
 	});
 
@@ -46,6 +47,7 @@ describe("resolveWindowsDataLayout", () => {
 				[WINDOWS_UPDATER_CACHE_ENV]: "E:\\Cache",
 				LOCALAPPDATA: "C:\\Users\\test\\AppData\\Local",
 				APPDATA: "C:\\Users\\test\\AppData\\Roaming",
+				USERPROFILE: "C:\\Users\\test",
 			}),
 		).toEqual({
 			dataRoot: "D:\\Data",
@@ -63,11 +65,12 @@ describe("resolveWindowsDataLayout", () => {
 				AGENT567_HOME: "C:\\Users\\test\\.567agent",
 				LOCALAPPDATA: "C:\\Users\\test\\AppData\\Local",
 				APPDATA: "C:\\Users\\test\\AppData\\Roaming",
+				USERPROFILE: "C:\\Users\\test",
 			}),
 		).toMatchObject({
-			dataRoot: null,
-			userData: "C:\\Users\\test\\AppData\\Roaming\\567-agent",
-			updateStore: "C:\\Users\\test\\AppData\\Local\\567Agent",
+			dataRoot: "C:\\Users\\test\\.567agent",
+			userData: "C:\\Users\\test\\.567agent\\electron-user-data",
+			updateStore: "C:\\Users\\test\\.567agent\\windows-updates",
 		});
 	});
 	it("uses the saved Unicode data root without launcher variables for both state and updates", () => {

@@ -17,6 +17,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
+import org.agent567.android.domain.workspace.TERMUX_EXTERNAL_APPS_SETUP_HINT
 
 internal val validSlug = Regex("[A-Za-z0-9][A-Za-z0-9_.-]{0,95}")
 
@@ -70,7 +71,7 @@ internal data class MobileAbility(
             "凭据由 Android 加密保存在当前账号下，只发往 ${service.destination}，移除时删除。请勿在对话中填写。"
         "${service.detail}\n\n$note 每次调用都需要你确认。工具结果会返回当前对话。\n\n$sourceLabel"
     } else if (isSequential) {
-        "$sourceLabel\n\n$SEQUENTIAL_PACKAGE\n\n请先在 Termux 准备 Node.js 24+ 和 npm，开启 allow-external-apps。系统权限允许 567 Agent 在 Termux 中运行命令，可在应用权限中撤销。" +
+        "$sourceLabel\n\n$SEQUENTIAL_PACKAGE\n\n请先在 Termux 准备 Node.js 24+ 和 npm，开启 allow-external-apps。$TERMUX_EXTERNAL_APPS_SETUP_HINT" +
             "\n\n确认后会从 npm 官方源下载并校验固定版本的包和依赖，在 Termux 私有目录安装并检查工具。无需共享目录。每次调用都需确认，步骤历史仅在本次调用有效。移除连接会保留 Termux 中的包和本地密钥。"
     } else {
         "$description\n\n$sourceLabel\n\n将连接服务并获取工具列表。每次发送工具参数前都会请你确认。"

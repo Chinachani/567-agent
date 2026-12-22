@@ -37,6 +37,52 @@ function createCredentialStore(initial: Record<string, string> = {}): ModelCrede
 }
 
 describe("ModelSettingsService", () => {
+	it("persists manual reasoning across refresh and restart, then restores metadata without reviving stale overrides", async () => {
+		let config = createConfig();
+		config.providers.openai.models = [{ id: "gpt-5", reasoning: false }];
+		config.providers.openai.modelOverrides = { "gpt-5": { contextWindow: 64000 } };
+		const options = {
+			readConfig: async () => config,
+			writeConfig: async (next: ModelsConfig) => {
+				config = next;
+			},
+			refreshRegistry: vi.fn(async () => {}),
+			credentials: createCredentialStore(),
+		};
+		const service = new ModelSettingsService(options);
+		const stale = await service.getRendererConfig();
+		await service.setReasoning("openai", "gpt-5", {
+			reasoning: true,
+			reasoningLevels: ["low", "high"],
+			defaultReasoningLevel: "high",
+		});
+		await service.replaceConfig(stale);
+		const restarted = new ModelSettingsService(options);
+		const saved = await restarted.getRendererConfig();
+		expect(saved.providers.openai.modelOverrides?.["gpt-5"]).toEqual({
+			contextWindow: 64000,
+			reasoning: true,
+			reasoningLevels: ["low", "high"],
+			defaultReasoningLevel: "high",
+		});
+		await expect(
+			restarted.setReasoning("openai", "gpt-5", {
+				reasoning: true,
+				reasoningLevels: [],
+				defaultReasoningLevel: "high",
+			}),
+		).rejects.toThrow();
+		await restarted.setReasoning("openai", "gpt-5", { reasoning: false, reasoningLevels: [] });
+		expect(config.providers.openai.modelOverrides?.["gpt-5"]).toMatchObject({
+			reasoning: false,
+			reasoningLevels: [],
+		});
+		await restarted.setReasoning("openai", "gpt-5", null);
+		await restarted.replaceConfig(saved);
+		expect(config.providers.openai.modelOverrides?.["gpt-5"]).toEqual({ contextWindow: 64000 });
+		expect(options.refreshRegistry).toHaveBeenCalled();
+	});
+
 	it("保存容量后保留凭据和其他覆盖值，刷新列表与恢复自动识别不会复活旧覆盖", async () => {
 		let config = createConfig();
 		config.providers.openai.models = [{ id: "gpt-5", contextWindow: 8192, contextWindowSource: "api" }];

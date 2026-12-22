@@ -93,6 +93,7 @@ import org.agent567.android.domain.workspace.LocalWorkspaceFile
 import org.agent567.android.domain.workspace.LocalWorkspaceProject
 import org.agent567.android.domain.workspace.LocalWorkspaceRepository
 import org.agent567.android.domain.workspace.DEFAULT_TERMUX_COMMAND
+import org.agent567.android.domain.workspace.TERMUX_EXTERNAL_APPS_SETUP_HINT
 import org.agent567.android.domain.workspace.TERMUX_STORAGE_COMMAND
 import org.agent567.android.domain.workspace.TermuxEnvironment
 import org.agent567.android.domain.workspace.WorkspaceFileKind
@@ -608,9 +609,17 @@ private fun TermuxOptions(
     Agent567Card {
         Text("直接执行", style = MaterialTheme.typography.titleMedium)
         if (environment.permissionRequired) {
-            WorkspaceHint("先允许 567 Agent 发送命令。系统没有此选项时，可以使用手动运行。")
-            TextButton(onClick = requestPermission, modifier = Modifier.fillMaxWidth()) { Text("申请命令权限") }
-            if (denied) WorkspaceHint("系统未授予权限，可使用上方的手动运行。")
+            WorkspaceHint(TERMUX_EXTERNAL_APPS_SETUP_HINT)
+            FilledTonalButton(onClick = { onCopy(TERMUX_SETUP_COMMAND) }, modifier = Modifier.fillMaxWidth()) {
+                Text("复制配置命令")
+            }
+            TextButton(onClick = onOpen, modifier = Modifier.fillMaxWidth()) { Text("打开 Termux") }
+            TextButton(onClick = requestPermission, modifier = Modifier.fillMaxWidth()) {
+                Text("申请 Android 授权（系统支持时）")
+            }
+            if (denied) {
+                WorkspaceHint("请在 Termux 中执行下方配置命令，完成后返回这里重新检查。")
+            }
         } else if (environment.usable) {
             WorkspaceHint("复制配置命令，在 Termux 粘贴并回车，即可开启外部调用（allow-external-apps=true）。已开启可跳过。")
             WorkspaceHint("开启后，所有已获得命令权限的应用都可以调用 Termux。也可以只使用手动运行。")

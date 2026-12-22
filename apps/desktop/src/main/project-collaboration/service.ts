@@ -14,6 +14,7 @@ import type {
 	ProjectCollaborationSnapshot,
 	ProjectCollaborationTask,
 } from "../../shared/project-collaboration.js";
+import { getDesktopAgentBridge } from "../agent-bridge/desktop-agent-bridge-instance.js";
 import { stopSessionBackgroundWork } from "../agent-runtime/stop-session-work.js";
 import { readDesktopConfig } from "../config/desktop-config-store.js";
 import { emitConversationListChanged } from "../conversations/conversation-list-events.js";
@@ -27,7 +28,7 @@ import { mainT } from "../i18n/index.js";
 import { getAppLogger } from "../logger.js";
 import { getSharedRuntime } from "../runtime.js";
 import { ProjectCollaborationCatalog } from "./catalog.js";
-import { collaborationContext } from "./context.js";
+import { collaborationContext, collaborationTaskPrompt } from "./context.js";
 import {
 	beginCollaborationTurn,
 	finishCollaborationTurn,
@@ -35,9 +36,11 @@ import {
 	releaseCollaborationWriter,
 	setCollaborationReadOnly,
 	unregisterCollaborationSession,
+	withExternalCollaborationWriter,
 } from "./execution-guard.js";
+import { ExternalCollaborationSessions, isExternalCollaborationSession } from "./external-sessions.js";
 import { MAX_COLLABORATION_MEMBERS } from "./limits.js";
-import { CollaborationScheduler } from "./scheduler.js";
+import { CollaborationScheduler, CollaborationUnconfirmedError } from "./scheduler.js";
 import { createCollaborationStore, type ProjectCollaborationStore } from "./store.js";
 import {
 	admitCollaborationTask,
@@ -64,6 +67,14 @@ interface ProjectState {
 }
 
 export class ProjectCollaborationService {
+	private externalSessions?: ExternalCollaborationSessions;
+	private external(): ExternalCollaborationSessions {
+		this.externalSessions ??= new ExternalCollaborationSessions(getDesktopAgentBridge());
+		return this.externalSessions;
+	}
+	private resolveCandidate(cwd: string, id: string) {
+		return isExternalCollaborationSession(id) ? this.external().resolve(cwd, id) : this.catalog().resolve(cwd, id);
+	}
 	private readonly projects = new Map<string, Promise<ProjectState>>();
 	private readonly sessions = new Map<string, DesktopConversationSession>();
 	private readonly subscriptions = new Map<string, () => void>();
@@ -247,13 +258,33 @@ export class ProjectCollaborationService {
 			async (cwd) => (await this.document(cwd)).worktrees ?? [],
 		);
 	}
-	async read(directory: string): Promise<ProjectCollaborationSnapshot> {
+	async read(directory: string, refresh = false): Promise<ProjectCollaborationSnapshot> {
 		const cwd = await this.project(directory);
 		const document = await this.document(cwd);
+		const [nativeResult, externalResult] = await Promise.allSettled([
+			this.catalog().list(cwd),
+			this.external().list(cwd, refresh),
+		]);
+		const native = nativeResult.status === "fulfilled" ? nativeResult.value : [];
+		const external = externalResult.status === "fulfilled" ? externalResult.value : { candidates: [], errors: [] };
+		const discoveryErrors = [...external.errors];
+		if (nativeResult.status === "rejected") {
+			discoveryErrors.push(
+				nativeResult.reason instanceof Error ? nativeResult.reason.message : String(nativeResult.reason),
+			);
+		}
+		if (externalResult.status === "rejected") {
+			discoveryErrors.push(
+				externalResult.reason instanceof Error
+					? externalResult.reason.message
+					: mainT("projectCollaborationExternalMissing"),
+			);
+		}
 		return {
 			cwd,
 			config: document.config,
-			candidates: await this.catalog().list(cwd),
+			candidates: [...native, ...external.candidates],
+			discoveryErrors,
 			tasks: document.tasks.filter(
 				(task, index) => isPendingCollaborationTask(task) || index >= document.tasks.length - 200,
 			),
@@ -263,7 +294,14 @@ export class ProjectCollaborationService {
 		const cwd = await this.project(directory);
 		const patch = validatePatch(value);
 		const members = patch.members;
-		if (members) for (const member of members) await this.catalog().resolve(cwd, member.sessionId);
+		if (members)
+			for (const member of members) {
+				const candidate = await this.resolveCandidate(cwd, member.sessionId);
+				if (candidate.allowedAccess && !candidate.allowedAccess.includes(member.access))
+					throw new Error(mainT("projectCollaborationExternalReadOnly"));
+			}
+		if (patch.coordinatorSessionId && isExternalCollaborationSession(patch.coordinatorSessionId))
+			throw new Error(mainT("projectCollaborationExternalCoordinator"));
 		await this.mutate(cwd, (current) => {
 			if (patch.revision !== current.config.revision)
 				throw new Error("Collaboration configuration changed; refresh before saving");
@@ -321,6 +359,51 @@ export class ProjectCollaborationService {
 		const stoppedIds = control.taskId ? collaborationTaskBranchIds(document, control.taskId) : undefined;
 		const stopping = control.action === "stop" ? this.scheduler.stop(cwd, stoppedIds) : undefined;
 		const resumedTask = control.action === "continue" && document.tasks.find(({ id }) => id === control.taskId);
+		let externalRequestId: string | undefined;
+		if (resumedTask && isExternalCollaborationSession(resumedTask.targetSessionId)) {
+			if (!["failed", "interrupted", "attention", "cancelled"].includes(resumedTask.status))
+				throw new Error("Task cannot be continued");
+			const candidate = await this.external().resolve(cwd, resumedTask.targetSessionId, true);
+			const target = candidate.external!;
+			const previous = await this.external().bridge.status(
+				target.scope,
+				target.session.selectionId,
+				resumedTask.externalRequestId ?? resumedTask.id,
+			);
+			if (previous?.status === "completed" && !previous.codexTurnInProgress) {
+				await this.mutate(cwd, (current) => {
+					const stored = current.tasks.find((task) => task.id === resumedTask.id);
+					if (
+						!stored ||
+						stored.status !== resumedTask.status ||
+						stored.externalRequestId !== resumedTask.externalRequestId
+					)
+						throw new Error("Task changed; refresh before continuing");
+					const reconciled = {
+						...current,
+						tasks: current.tasks.map((task) =>
+							task.id === stored.id ? { ...task, status: "running" as const } : task,
+						),
+					};
+					return completeCollaborationTask(
+						reconciled,
+						stored,
+						"completed",
+						previous.text ?? "",
+						Date.now(),
+						randomUUID(),
+					);
+				});
+				this.scheduler.wake(cwd);
+				return this.read(cwd);
+			}
+			if (
+				previous &&
+				(!["completed", "failed", "cancelled"].includes(previous.status) || previous.codexTurnInProgress)
+			)
+				throw new Error(mainT("agentBridge.checkOriginal"));
+			externalRequestId = randomUUID();
+		}
 		const resumedWorktrees = resumedTask
 			? (document.worktrees ?? []).filter(
 					({ sessionId }) =>
@@ -348,6 +431,7 @@ export class ProjectCollaborationService {
 							return {
 								...rest,
 								status: "queued",
+								...(externalRequestId ? { externalRequestId } : {}),
 								resume: !!item.startedAt,
 								deliveredToSource: false,
 								...(item.status === "attention" ? { rootId: randomUUID(), reviewRound: 0 } : {}),
@@ -502,7 +586,7 @@ export class ProjectCollaborationService {
 	}
 	async target(sourceId: string, target: string): Promise<ProjectCollaborationCandidate> {
 		const cwd = this.source(sourceId).listCwd;
-		const all = await this.catalog().list(cwd);
+		const all = (await this.read(cwd)).candidates;
 		const candidates =
 			target === "self"
 				? all.filter((item) => item.sessionId === sourceId)
@@ -511,7 +595,7 @@ export class ProjectCollaborationService {
 			throw new Error(
 				`Conversation reference is ${candidates.length ? "ambiguous" : "not found"}; use project_collaboration_list and select an exact sessionId`,
 			);
-		return this.catalog().resolve(cwd, candidates[0]!.sessionId);
+		return this.resolveCandidate(cwd, candidates[0]!.sessionId);
 	}
 	async history(sourceId: string, target: string, cursor = 0, limit = 20) {
 		const candidate = await this.target(sourceId, target);
@@ -522,7 +606,9 @@ export class ProjectCollaborationService {
 			!snapshot.config.members.some((item) => item.sessionId === candidate.sessionId)
 		)
 			throw new Error("History sharing is limited to participating conversations in this project");
-		return this.catalog().readHistory(snapshot.cwd, candidate.sessionId, cursor, limit);
+		return candidate.external
+			? this.external().history(snapshot.cwd, candidate.sessionId, cursor, limit)
+			: this.catalog().readHistory(snapshot.cwd, candidate.sessionId, cursor, limit);
 	}
 	async dispatch(sourceId: string, turnId: string, input: CollaborationDispatch): Promise<ProjectCollaborationTask> {
 		const source = this.source(sourceId);
@@ -534,6 +620,8 @@ export class ProjectCollaborationService {
 			throw new Error("This collaboration request is stopping; no further work can be dispatched");
 		if (active?.access === "read" && input.access === "write")
 			throw new Error("A read-only task cannot delegate write work; return findings to the coordinator");
+		if (target.allowedAccess && !target.allowedAccess.includes(input.access ?? "read"))
+			throw new Error(mainT("projectCollaborationExternalReadOnly"));
 		const id = randomUUID();
 		let admitted: ProjectCollaborationTask | undefined;
 		const targetWorktree = (await this.document(cwd)).worktrees?.find(
@@ -648,6 +736,33 @@ export class ProjectCollaborationService {
 		const membership = config.members.find((member) => member.sessionId === task.targetSessionId);
 		if (!config.enabled || !membership || (task.access === "write" && membership.access !== "write"))
 			throw new Error("The target conversation no longer has the required collaboration access");
+		if (isExternalCollaborationSession(task.targetSessionId)) {
+			const candidate = await this.external().resolve(cwd, task.targetSessionId, true);
+			if (!candidate.allowedAccess?.includes(task.access))
+				throw new Error(mainT("projectCollaborationExternalReadOnly"));
+			const target = candidate.external!;
+			const run = () =>
+				this.external().bridge.runCollaboration(
+					{
+						scope: target.scope,
+						selectionId: target.session.selectionId,
+						targetId: target.session.targetId,
+						requestId: task.externalRequestId ?? task.id,
+						prompt: `${collaborationTaskPrompt(task)}\n\nResponsibility: ${membership.responsibility}`,
+					},
+					task.access,
+					signal,
+				);
+			const result =
+				task.access === "write"
+					? await withExternalCollaborationWriter(cwd, task.targetSessionId, signal, run)
+					: await run();
+			if (result.status === "unconfirmed")
+				throw new CollaborationUnconfirmedError(mainT("agentBridge.checkOriginal"));
+			if (result.status !== "completed")
+				throw new Error(result.errorMessage || mainT("projectCollaborationExternalIncomplete"));
+			return result.text ?? "";
+		}
 		const candidate = await this.catalog().resolve(cwd, task.targetSessionId);
 		const runtime = getSharedRuntime();
 		let session = this.sessions.get(candidate.sessionId);

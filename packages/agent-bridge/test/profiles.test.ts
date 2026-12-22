@@ -53,6 +53,34 @@ describe("external agent profiles", () => {
 		});
 	});
 
+	it.skipIf(process.platform !== "linux")("discovers the bundled Codex even when the desktop PATH omits it", () => {
+		expect(agentCliFallbacks("codex")).toContain("/usr/lib/chatgpt/resources/codex");
+		expect(agentCliFallbacks("agy")).not.toContain("/usr/lib/chatgpt/resources/codex");
+	});
+
+	it.skipIf(process.platform !== "linux")("includes the OpenCode desktop CLI on Linux", () => {
+		expect(agentCliFallbacks("opencode")).toEqual(
+			expect.arrayContaining(["/opt/OpenCode/resources/opencode-cli", "/usr/share/opencode-rune/opencode-cli"]),
+		);
+	});
+
+	it.skipIf(process.platform !== "darwin")("includes the OpenCode desktop CLI on macOS", () => {
+		expect(agentCliFallbacks("opencode")).toEqual(
+			expect.arrayContaining([
+				"/Applications/OpenCode.app/Contents/Resources/opencode-cli",
+				join(homedir(), "Applications", "OpenCode.app", "Contents", "Resources", "opencode-cli"),
+			]),
+		);
+	});
+
+	it.skipIf(process.platform !== "win32")("includes the OpenCode desktop CLI on Windows", () => {
+		const localAppData = process.env.LOCALAPPDATA;
+		if (!localAppData) return;
+		expect(agentCliFallbacks("opencode")).toContain(
+			join(localAppData, "Programs", "OpenCode", "resources", "opencode-cli.exe"),
+		);
+	});
+
 	it("includes the official user-level OpenCode installation directory", () => {
 		const paths = agentCliFallbacks("opencode");
 		const home = homedir();

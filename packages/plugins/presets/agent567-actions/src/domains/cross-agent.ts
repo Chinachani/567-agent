@@ -17,6 +17,7 @@ type QueryInput =
 	| { operation: "help" }
 	| { operation: "sources" }
 	| { operation: "list"; scope: Scope; cursor?: string };
+type CreateInput = { scope: Scope };
 type SendInput = {
 	scope: Scope;
 	selectionId: string;
@@ -66,6 +67,13 @@ const sendSchema: PluginJsonSchema = {
 	additionalProperties: false,
 };
 
+const createSchema: PluginJsonSchema = {
+	type: "object",
+	properties: { scope: scopeSchema },
+	required: ["scope"],
+	additionalProperties: false,
+};
+
 const UUID_PATTERN = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$/u;
 
 const statusSchema: PluginJsonSchema = {
@@ -106,6 +114,12 @@ const sendExamples: PluginAppActionExample<SendInput>[] = [
 		},
 	},
 ];
+const createExamples: PluginAppActionExample<CreateInput>[] = [
+	{
+		description: "在当前项目创建一个可由 567 Agent 控制的反重力 CLI 会话",
+		input: { scope: { client: "antigravity", hostId: null, project: "/workspace/demo" } },
+	},
+];
 
 export function registerCrossAgentActions(ctx: PluginContext): void {
 	const register = createVettaActionRegistrar(ctx, "cross-agent");
@@ -125,6 +139,26 @@ export function registerCrossAgentActions(ctx: PluginContext): void {
 			if (input.operation === "sources") return ctx.official.agentBridge.sources();
 			return ctx.official.agentBridge.catalog(input.scope, input.cursor);
 		},
+	});
+	register<CreateInput>({
+		id: "cross-agent.sessions.create",
+		publicId: "cross-agent.sessions.create",
+		title: "创建外部 Agent 会话",
+		summary: "在指定项目中直接创建一个可由 567 Agent 控制的外部 CLI 会话。",
+		description: "用于创建新的 Codex、OpenCode 或反重力 CLI 会话。桌面版反重力历史会话需要先用 /resume 导入，创建操作会生成一条新的可控会话。",
+		keywords: ["跨 Agent", "创建", "新会话", "OpenCode", "反重力", "CLI", "项目"],
+		effect: "execute",
+		approval: {
+			defaultPresentation: "cross-agent.sessions.create",
+			presentations: [{
+				id: "cross-agent.sessions.create",
+				title: "创建外部 Agent 会话",
+				description: "确认在选定项目中启动一个新的外部 CLI 会话。",
+			}],
+		},
+		inputSchema: createSchema,
+		examples: createExamples,
+		handler: async ({ input }) => ctx.official.agentBridge.create(input.scope),
 	});
 	register<SendInput>({
 		id: "cross-agent.message.send",

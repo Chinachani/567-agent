@@ -59,6 +59,8 @@ async function run(): Promise<Record<string, number | string | boolean>> {
 	await video.play();
 	await waitFor(() => video.videoWidth > 0 && video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA, 5_000);
 	await waitFor(() => video.videoWidth === 320 && video.videoHeight === 180, 5000);
+	if (!(await viewer.sendVideoPreference("clear"))) throw new Error("clear preference was not negotiated");
+	await waitFor(() => video.videoWidth === canvas.width && video.videoHeight === canvas.height, 5000);
 	const first = samplePixels(video);
 	await delay(180);
 	const second = samplePixels(video);
@@ -82,6 +84,7 @@ async function run(): Promise<Record<string, number | string | boolean>> {
 		pixelDelta,
 		inputDelivered: true,
 		viewportAdapted: true,
+		clearRestored: true,
 	};
 }
 

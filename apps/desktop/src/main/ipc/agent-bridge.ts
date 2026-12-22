@@ -23,6 +23,20 @@ const send = z.strictObject({
 		.trim()
 		.min(1)
 		.max(64 * 1024),
+	model: z
+		.string()
+		.trim()
+		.min(1)
+		.max(512)
+		.regex(/^[^\p{Cc}]+$/u)
+		.optional(),
+	reasoningEffort: z
+		.string()
+		.trim()
+		.min(1)
+		.max(128)
+		.regex(/^[^\p{Cc}]+$/u)
+		.optional(),
 	checkedUnconfirmedRequestId: uuid.optional(),
 	targetId: z
 		.string()
@@ -50,6 +64,7 @@ export function registerAgentBridgeIpc(owner: WebContents): () => void {
 	handle(channels.CATALOG, (selection, cursor) =>
 		getDesktopAgentBridge().catalog(scope.parse(selection), uuid.optional().parse(cursor)),
 	);
+	handle(channels.CREATE, (selection) => getDesktopAgentBridge().create(scope.parse(selection)));
 	handle(channels.FORK, (selection, selectionId) =>
 		getDesktopAgentBridge().fork(scope.parse(selection), uuid.parse(selectionId)),
 	);
@@ -64,11 +79,15 @@ export function registerAgentBridgeIpc(owner: WebContents): () => void {
 			? addExternalHistoryEstimates(target.client, history, await getCachedCatalog())
 			: history;
 	});
+	handle(channels.MODELS, (selection, id) => getDesktopAgentBridge().models(scope.parse(selection), uuid.parse(id)));
 	handle(channels.ASSERT_SEND_READY, (selection, selectionId) =>
 		getDesktopAgentBridge().assertSendReady(scope.parse(selection), uuid.parse(selectionId)),
 	);
 	handle(channels.SEND, (request) => getDesktopAgentBridge().send(send.parse(request)));
 	handle(channels.RECENT, (selection) => getDesktopAgentBridge().recent(scope.parse(selection)));
+	handle(channels.CHAT_STATUS, (selection, id, requestId) =>
+		getDesktopAgentBridge().chatStatus(scope.parse(selection), uuid.parse(id), uuid.optional().parse(requestId)),
+	);
 	handle(channels.STATUS, (selection, id, requestId) =>
 		getDesktopAgentBridge().status(scope.parse(selection), uuid.parse(id), uuid.optional().parse(requestId)),
 	);

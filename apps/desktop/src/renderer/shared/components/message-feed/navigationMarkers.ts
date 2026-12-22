@@ -2,6 +2,7 @@ import type { MessageFeedNavigationOutlineItem } from "./navigationModel";
 
 const QUESTIONS_PER_DAY = 12;
 const MAX_RAIL_MARKERS = 12;
+const RECENT_QUESTIONS = 3;
 
 interface DateMarker {
 	readonly kind: "date";
@@ -26,6 +27,7 @@ export function buildMessageFeedNavigationMarkers(items: readonly MessageFeedNav
 		else datesWithItems.set(item.day, [item]);
 	}
 
+	const recentIds = new Set(items.slice(-RECENT_QUESTIONS).map((item) => item.id));
 	const dates = new Map<number, DateMarker>();
 	const markers: RailMarker[] = [];
 	for (const item of items) {
@@ -52,6 +54,9 @@ export function buildMessageFeedNavigationMarkers(items: readonly MessageFeedNav
 			};
 			dates.set(day, marker);
 			markers.push(marker);
+		}
+		if (dayItems && dayItems.length > QUESTIONS_PER_DAY && recentIds.has(item.id)) {
+			markers.push({ kind: "question", id: item.id, item });
 		}
 	}
 	return { dates, markers };
@@ -93,6 +98,10 @@ export function selectMessageFeedNavigationMarkers(
 	const ids = new Set([first.id, last.id]);
 	for (const marker of candidates) {
 		if (retainedIds.includes(marker.id)) ids.add(marker.id);
+	}
+	// Preserve direct access to recent requests even when their day is grouped.
+	for (const marker of markers.filter((marker) => marker.kind === "question").slice(-RECENT_QUESTIONS)) {
+		ids.add(marker.id);
 	}
 	for (const { id } of [...dates, ...questions]) {
 		if (ids.size === MAX_RAIL_MARKERS) break;

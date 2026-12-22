@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { getApiProviderSource, type SimpleStreamFunction } from "@567agent/ai";
 import { createLoopbackSessionAffinityStream } from "@567agent/runtime-node/host";
 import { createApi567InferenceStream } from "../567api/inference.js";
+import { projectScreenObservation, screenToolMode } from "../screen-control/screen-turn.js";
 
 interface ModelStreamLogger {
 	info(message: string, fields: Record<string, unknown>): void;
@@ -21,18 +22,22 @@ export function createDesktopModelStream(
 ): SimpleStreamFunction {
 	const invoke = createLoopbackSessionAffinityStream(createApi567InferenceStream(downstream));
 	return (model, context, options) => {
+		const projected = projectScreenObservation(model, context, options?.sessionId);
+		const screenTools = screenToolMode(projected);
+		const hasScreenshot = projected.messages !== context.messages;
 		const source = getApiProviderSource(model.api);
-		if (source !== undefined && source !== "built-in") return invoke(model, context, options);
+		if (source !== undefined && source !== "built-in")
+			return invoke(model, projected, hasScreenshot ? { ...options, onPayload: undefined } : options);
 		const send = options?.fetch ?? globalThis.fetch;
 		let requestedStream: boolean | undefined;
 		let attempts = 0;
 		let acceptsSse = false;
 		let status: number | undefined;
 		let format: string | undefined;
-		const stream = invoke(model, context, {
+		const stream = invoke(model, projected, {
 			...options,
 			onPayload(payload) {
-				options?.onPayload?.(payload);
+				if (!hasScreenshot) options?.onPayload?.(payload);
 				if (payload && typeof payload === "object" && "stream" in payload && typeof payload.stream === "boolean") {
 					requestedStream = payload.stream;
 				}
@@ -59,6 +64,7 @@ export function createDesktopModelStream(
 						? createHash("sha256").update(options.sessionId).digest("hex").slice(0, 12)
 						: undefined,
 					api: model.api,
+					screenTools,
 					requestedStream,
 					acceptsSse,
 					attempts,

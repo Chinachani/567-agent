@@ -3,6 +3,7 @@
 export * from "../../domains/api567/store/api567-atoms";
 export * from "./action-approval-atoms";
 export * from "./activity-atoms";
+export * from "./agent-bridge-atoms";
 export * from "./auth-atoms";
 export * from "./background-tasks-atoms";
 export * from "./batch-tasks-atoms";

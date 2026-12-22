@@ -241,6 +241,7 @@
 		"project-removed": "目标项目已从侧边栏移除，重新选择项目后再启用",
 		"skill-retired": "原场景已停用，请重新选择技能"
 	},
+	"invalidPromptOutcome": "模型没有返回可识别的执行结果，请重试",
 	"notify": {
 		"status": {
 			"success": "成功",

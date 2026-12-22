@@ -5,8 +5,10 @@ import type { SettingsTab } from "@shared/store/atoms";
 import { lazy, Suspense, type ComponentType, type LazyExoticComponent } from "react";
 import { useTranslation } from "react-i18next";
 import { BrowserConnectionSettings } from "./BrowserConnectionSettings";
+import { ScreenControlSettings } from "./ScreenControlSettings";
 import { SettingsPageView } from "./SettingsPageView";
 import { SETTINGS_TAB_LOADERS } from "./settings-tab-loaders";
+import { AGENT_BRIDGE_SETTINGS_VIEW, SCREEN_CONTROL_SETTINGS_VIEW } from "./useExtensionsSettingsModel";
 import { useSettingsPageModel } from "./useSettingsPageModel";
 import "./settings-highlight.css";
 
@@ -43,12 +45,14 @@ export function SettingsPage(): JSX.Element {
 
 	const activeTab = model.activeTab === "mcp" ? "general" : model.activeTab;
 	const embedded = model.embeddedView;
-	const embeddedAgentBridge = model.embeddedAgentBridge;
+	const embeddedAgentBridge = model.activeNavigationKey === AGENT_BRIDGE_SETTINGS_VIEW;
 	const isBrowserConsole = embedded?.pluginId === "browser" && embedded?.viewId === "console";
 
 	// 内嵌的插件视图是整页 surface：给它完整宽高，不套设置页的居中窄栏。
 	// 找不到该视图时退回通用设置，避免留下不可用的插件入口。
-	const content = embeddedAgentBridge ? (
+	const content = model.activeNavigationKey === SCREEN_CONTROL_SETTINGS_VIEW ? (
+		<ScreenControlSettings />
+	) : embeddedAgentBridge ? (
 		<Suspense fallback={null}>
 			<AgentBridgePage onFindConnectors={model.onFindAgentConnectors} />
 		</Suspense>

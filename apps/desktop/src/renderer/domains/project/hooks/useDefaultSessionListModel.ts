@@ -247,6 +247,7 @@ export function useDefaultSessionListModel({
 	// per-row 回调必须引用稳定，否则行组件的 memo 永远命中不了。
 	const openContextMenu = useCallback(
 		(event: React.MouseEvent, session: SidebarConversationInfo) => {
+			if (session.kind === "external") return;
 			setContextMenu({
 				x: event.clientX,
 				y: event.clientY,
@@ -263,6 +264,7 @@ export function useDefaultSessionListModel({
 				onRenameSession(cwd, session.path, name);
 				return;
 			}
+			if (session.kind !== "agent-team") return;
 			void window.agent567.agentTeams
 				.renameSession({ id: session.teamSessionId, coordinationSessionPath: session.path }, name)
 				.then(() => {

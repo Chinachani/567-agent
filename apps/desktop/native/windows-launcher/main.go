@@ -88,10 +88,10 @@ func resolveLaunchTarget(installRoot string, localRoot string) string {
 	return existingExecutable(installRoot, bundledPointer.Version)
 }
 
-func startDetached(target string, args []string) error {
+func startDetached(target string, args []string, dataRoot string) error {
 	command := exec.Command(target, args...)
 	command.Dir = filepath.Dir(target)
-	command.Env = environmentWithAgent567Paths(os.Environ(), configuredDataRoot())
+	command.Env = environmentWithAgent567Paths(os.Environ(), dataRoot)
 	// Do NOT set HideWindow / STARTF_USESHOWWINDOW+SW_HIDE.
 	// That overrides the child GUI process's first ShowWindow and leaves the
 	// Electron main window with WS_VISIBLE cleared (tray-only, no UI).
@@ -102,16 +102,13 @@ func startDetached(target string, args []string) error {
 	return command.Process.Release()
 }
 
-func resolveDataLayout(configuredRoot string, localAppData string) (dataRoot string, updateStore string, updaterCache string) {
-	dataRoot = filepath.Clean(configuredRoot)
-	if configuredRoot == "" {
-		dataRoot = ""
+func resolveDataLayout(configuredRoot string, programRoot string) (dataRoot string, updateStore string, updaterCache string) {
+	if configuredRoot != "" {
+		dataRoot = filepath.Clean(configuredRoot)
+	} else {
+		dataRoot = filepath.Join(programRoot, "data")
 	}
-	if dataRoot != "" {
-		return dataRoot, filepath.Join(dataRoot, "windows-updates"), filepath.Join(dataRoot, "updater-cache")
-	}
-	legacyRoot := filepath.Join(localAppData, "567Agent")
-	return "", legacyRoot, filepath.Join(localAppData, "567-agent-updater")
+	return dataRoot, filepath.Join(dataRoot, "windows-updates"), filepath.Join(dataRoot, "updater-cache")
 }
 
 func environmentWithAgent567Paths(environment []string, configuredRoot string) []string {
@@ -156,10 +153,6 @@ func main() {
 	if err != nil {
 		return
 	}
-	localAppData, err := os.UserCacheDir()
-	if err != nil {
-		return
-	}
 	installRoot := filepath.Dir(launcherPath)
 	configuredRoot := configuredDataRoot()
 	if configuredRoot != "" {
@@ -169,10 +162,10 @@ func main() {
 			return
 		}
 	}
-	_, localRoot, _ := resolveDataLayout(configuredRoot, localAppData)
-	target := resolveLaunchTarget(installRoot, localRoot)
+	dataRoot, _, _ := resolveDataLayout(configuredRoot, installRoot)
+	target := resolveLaunchTarget(installRoot, dataRoot)
 	if target == "" {
 		return
 	}
-	_ = startDetached(target, os.Args[1:])
+	_ = startDetached(target, os.Args[1:], dataRoot)
 }

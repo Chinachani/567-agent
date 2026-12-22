@@ -39,6 +39,7 @@ const TASK_KEYS = new Set([
 	"rootId",
 	"parentId",
 	"requestKey",
+	"externalRequestId",
 	"sourceSessionId",
 	"targetSessionId",
 	"kind",
@@ -146,6 +147,7 @@ function validateTask(value: unknown): ProjectCollaborationTask {
 	assertString(value.rootId, "task rootId", MAX_TASK_ID_LENGTH);
 	assertOptionalString(value, "parentId", MAX_TASK_ID_LENGTH, false);
 	assertString(value.requestKey, "task requestKey", MAX_REQUEST_KEY_LENGTH);
+	if (value.externalRequestId !== undefined) z.string().uuid().parse(value.externalRequestId);
 	assertString(value.sourceSessionId, "task sourceSessionId", MAX_SESSION_ID_LENGTH);
 	assertString(value.targetSessionId, "task targetSessionId", MAX_SESSION_ID_LENGTH);
 	if (!KIND_VALUES.has(value.kind as ProjectCollaborationTask["kind"])) {
@@ -181,6 +183,7 @@ function validateTask(value: unknown): ProjectCollaborationTask {
 		rootId: value.rootId,
 		...(value.parentId === undefined ? {} : { parentId: value.parentId as string }),
 		requestKey: value.requestKey,
+		...(value.externalRequestId === undefined ? {} : { externalRequestId: value.externalRequestId as string }),
 		sourceSessionId: value.sourceSessionId,
 		targetSessionId: value.targetSessionId,
 		kind: value.kind as ProjectCollaborationTask["kind"],

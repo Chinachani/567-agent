@@ -2,7 +2,13 @@ import { approvalId, type RequestAgentApproval } from "./approval.js";
 import { codexApproval, codexFileDetails } from "./codex-approval.js";
 import { type CodexRolloutReader, loadCodexHistoryUsage } from "./codex-history-usage.js";
 import { CodexUsageCounter } from "./codex-usage.js";
-import type { AgentCatalogPage, AgentCatalogSession, AgentHistoryMessage, AgentSessionHistory } from "./contracts.js";
+import type {
+	AgentCatalogPage,
+	AgentCatalogSession,
+	AgentHistoryMessage,
+	AgentModelCatalog,
+	AgentSessionHistory,
+} from "./contracts.js";
 import {
 	AgentRequestRejected,
 	contentText,
@@ -12,7 +18,7 @@ import {
 	text,
 	type WireRecord,
 } from "./process.js";
-import { appendOutput, type ExternalAgentSession, runTurn } from "./turn.js";
+import { type AgentTurnObserver, appendOutput, type ExternalAgentSession, runTurn } from "./turn.js";
 
 class CodexActiveWriterError extends Error {
 	readonly agentErrorCode = "session_writer_conflict" as const;
@@ -49,11 +55,92 @@ async function initialize(client: JsonRpcLineClient): Promise<void> {
 	await client.notify("initialized");
 }
 
+const UNFILTERED_CURSOR_PREFIX = "567agent:codex:all:";
+
+function codexPathKey(value: unknown): string | undefined {
+	const raw = text(value);
+	if (!raw) return;
+	let path = raw.trim();
+	if (/^file:/iu.test(path)) {
+		try {
+			const url = new URL(path);
+			path = decodeURIComponent(url.pathname);
+			if (url.hostname) path = `//${url.hostname}${path}`;
+			if (/^\/[A-Za-z]:\//u.test(path)) path = path.slice(1);
+		} catch {
+			// Keep the original path when an older client returns a malformed file URI.
+		}
+	}
+	path = path.replaceAll("\\", "/");
+	path = path.startsWith("//") ? `//${path.slice(2).replaceAll(/\/{2,}/gu, "/")}` : path.replaceAll(/\/{2,}/gu, "/");
+	if (path.length > 1) path = path.replace(/\/+$/u, "");
+	if (/^[A-Za-z]:\//u.test(path) || path.startsWith("//")) path = path.toLowerCase();
+	return path || "/";
+}
+
+function sameCodexPath(first: unknown, second: unknown): boolean {
+	const left = codexPathKey(first);
+	const right = codexPathKey(second);
+	return left !== undefined && left === right;
+}
+
 export async function readCodexCatalog(process: LineProcess, cwd: string, cursor?: string): Promise<AgentCatalogPage> {
 	const client = new JsonRpcLineClient(process, "codex");
 	try {
 		await initialize(client);
 		return await listCodexCatalog(client, cwd, cursor);
+	} finally {
+		await client.close();
+	}
+}
+
+async function codexModels(client: JsonRpcLineClient) {
+	const models = new Map<string, AgentModelCatalog["options"][number]>();
+	const seen = new Set<string>();
+	let cursor: string | undefined;
+	do {
+		const response = record(await client.request("model/list", { cursor, limit: 100, includeHidden: false }));
+		if (!Array.isArray(response.data)) throw new Error("Codex returned an invalid model list");
+		for (const item of response.data) {
+			const row = record(item);
+			const id = text(row.model) ?? text(row.id);
+			if (id && id.length <= 512 && row.hidden !== true) {
+				const options = Array.isArray(row.supportedReasoningEfforts)
+					? row.supportedReasoningEfforts.slice(0, 32).flatMap((value) => {
+							const effort = text(record(value).reasoningEffort);
+							return effort && effort.length <= 128 ? [{ id: effort, label: effort }] : [];
+						})
+					: [];
+				const defaultEffort = text(row.defaultReasoningEffort);
+				models.set(id, {
+					id,
+					label: text(row.displayName)?.slice(0, 256) ?? id,
+					...(options.length && {
+						reasoning: {
+							options,
+							default: options.some((option) => option.id === defaultEffort) ? defaultEffort : undefined,
+						},
+					}),
+				});
+			}
+			if (models.size >= 2048) return models;
+		}
+		cursor = text(response.nextCursor);
+		if (!cursor || seen.has(cursor)) break;
+		seen.add(cursor);
+	} while (seen.size < 24);
+	return models;
+}
+
+export async function readCodexModels(process: LineProcess, cwd: string, threadId: string): Promise<AgentModelCatalog> {
+	const client = new JsonRpcLineClient(process, "codex");
+	try {
+		await initialize(client);
+		const thread = await assertCodexTarget(client, cwd, threadId);
+		return {
+			current: thread.model,
+			options: Array.from((await codexModels(client)).values()),
+		};
 	} finally {
 		await client.close();
 	}
@@ -83,7 +170,7 @@ export async function forkCodex(
 		);
 		const thread = record(response.thread);
 		const externalSessionId = text(thread.id);
-		if (!externalSessionId || externalSessionId === threadId || text(thread.cwd) !== cwd) {
+		if (!externalSessionId || externalSessionId === threadId || !sameCodexPath(thread.cwd, cwd)) {
 			throw new Error("Codex returned an invalid forked thread");
 		}
 		if (localManaged) await unsubscribeCodex(client, externalSessionId);
@@ -119,7 +206,7 @@ function methodUnavailable(error: unknown, method: string): boolean {
 
 async function checkedThread(client: JsonRpcLineClient, cwd: string, threadId: string, includeTurns: boolean) {
 	const thread = record(record(await client.request("thread/read", { threadId, includeTurns })).thread);
-	if (thread.id !== threadId || text(thread.cwd) !== cwd) {
+	if (thread.id !== threadId || !sameCodexPath(thread.cwd, cwd)) {
 		throw new Error("Codex returned a different thread or project directory");
 	}
 	return thread;
@@ -177,27 +264,30 @@ export async function readCodexHistory(
 			const entryRecord = record(entry);
 			const item = record(entryRecord.item);
 			const type = text(item.type);
+			const turnId = text(entryRecord.turnId);
+			const identity = turnId ? { turnId } : {};
 			const atValue = entryRecord.startedAtMs;
 			const at = typeof atValue === "number" ? atValue : undefined;
 			if (type === "userMessage") {
 				const textValue = contentText(item.content);
-				if (textValue) messages.push({ role: "user", text: textValue.slice(0, 16 * 1024), at });
+				if (textValue) messages.push({ ...identity, role: "user", text: textValue.slice(0, 16 * 1024), at });
 			} else if (type === "agentMessage" && text(item.text)) {
-				const id = text(entryRecord.turnId);
+				const id = turnId;
 				const stats = id && !attributed.has(id) ? historyUsage?.turns?.get(id) : undefined;
 				if (id && stats) attributed.add(id);
 				messages.push({
+					...identity,
 					role: "assistant",
 					text: text(item.text)!.slice(0, 16 * 1024),
 					at,
 					...(stats && { usage: stats.usage, model: stats.model }),
 				});
 			} else if (type === "reasoning" && Array.isArray(item.summary)) {
-				const summary = item.summary.filter((value): value is string => typeof value === "string").join("\n");
-				if (summary) messages.push({ role: "thinking", text: summary.slice(0, 16 * 1024), at });
+				const summary = publicSummary(item.summary);
+				if (summary) messages.push({ ...identity, role: "thinking", text: summary.slice(0, 16 * 1024), at });
 			} else if (type === "commandExecution") {
 				const output = [text(item.command), text(item.aggregatedOutput)].filter(Boolean).join("\n");
-				if (output) messages.push({ role: "tool", text: output.slice(0, 16 * 1024), at });
+				if (output) messages.push({ ...identity, role: "tool", text: output.slice(0, 16 * 1024), at });
 			}
 		}
 		const total = messages.reduce((sum, message) => sum + message.text.length, 0);
@@ -230,25 +320,70 @@ async function listCodexCatalog(
 	cursor?: string,
 	threadIds?: readonly string[],
 ): Promise<AgentCatalogPage> {
-	const page = record(
-		await client.request("thread/list", {
-			cwd,
-			cursor,
-			limit: threadIds?.length ?? 50,
+	const unfiltered = cursor?.startsWith(UNFILTERED_CURSOR_PREFIX) ?? false;
+	const nativeCursor = unfiltered ? cursor?.slice(UNFILTERED_CURSOR_PREFIX.length) : cursor;
+	const params = {
+		...(unfiltered ? {} : { cwd }),
+		...(nativeCursor ? { cursor: nativeCursor } : {}),
+		limit: threadIds?.length ?? 50,
+		...(threadIds && { includedThreadIds: threadIds }),
+		sortKey: "updated_at",
+		currentAccountOnly: true,
+		modelProviders: [],
+		useStateDbOnly: true,
+	};
+	let page = await requestCodexThreadList(client, params);
+	let useUnfilteredCursor = unfiltered;
+	let sessions = filterCodexCatalog(page, cwd, threadIds);
+	// Codex applies cwd as an exact string filter. A symlink, Windows casing, or
+	// file URI can therefore hide a valid session before it reaches our local
+	// path comparison. Retry from the beginning without the server-side cwd
+	// filter, then keep only the requested project in this process.
+	const pageSize = threadIds?.length ?? 50;
+	const serverMayHaveMoreRows = Array.isArray(page.data) && page.data.length >= pageSize && page.nextCursor != null;
+	if (!unfiltered && !nativeCursor && (sessions.length === 0 || (!threadIds && serverMayHaveMoreRows))) {
+		page = await requestCodexThreadList(client, {
 			...(threadIds && { includedThreadIds: threadIds }),
+			limit: pageSize,
 			sortKey: "updated_at",
 			currentAccountOnly: true,
+			modelProviders: [],
 			useStateDbOnly: true,
-		}),
-	);
+		});
+		sessions = filterCodexCatalog(page, cwd, threadIds);
+		useUnfilteredCursor = true;
+	}
+	return {
+		sessions,
+		nextCursor: text(page.nextCursor)
+			? `${useUnfilteredCursor ? UNFILTERED_CURSOR_PREFIX : ""}${text(page.nextCursor)}`
+			: undefined,
+	};
+}
+
+async function requestCodexThreadList(client: JsonRpcLineClient, params: WireRecord): Promise<WireRecord> {
+	try {
+		return record(await client.request("thread/list", params));
+	} catch (error) {
+		if (!(error instanceof AgentRequestRejected) || ![-32600, -32601].includes(error.requestCode ?? 0)) throw error;
+		const { currentAccountOnly: _account, modelProviders: _providers, useStateDbOnly: _stateDb, ...legacy } = params;
+		return record(await client.request("thread/list", legacy));
+	}
+}
+
+function filterCodexCatalog(
+	page: WireRecord,
+	cwd: string,
+	threadIds?: readonly string[],
+): AgentCatalogPage["sessions"] {
 	if (!Array.isArray(page.data)) throw new Error("Codex returned an invalid thread catalog");
-	const sessions = page.data.flatMap((entry) => {
+	return page.data.flatMap((entry) => {
 		const row = record(entry);
 		const externalSessionId = text(row.id);
 		if (
 			!externalSessionId ||
 			(threadIds && !threadIds.includes(externalSessionId)) ||
-			row.cwd !== cwd ||
+			!sameCodexPath(row.cwd, cwd) ||
 			row.ephemeral === true ||
 			text(row.parentThreadId) ||
 			"subagent" in record(row.source)
@@ -270,13 +405,13 @@ async function listCodexCatalog(
 			},
 		];
 	});
-	return { sessions, nextCursor: text(page.nextCursor) };
 }
 
 async function assertCodexTarget(client: JsonRpcLineClient, cwd: string, threadId: string) {
 	const { sessions } = await listCodexCatalog(client, cwd, undefined, [threadId]);
 	if (sessions.length === 0)
 		throw new Error("The Codex thread is no longer visible in this account and project. Refresh the list.");
+	return sessions[0];
 }
 
 export async function lookupCodexSessions(process: LineProcess, cwd: string, threadIds: readonly string[]) {
@@ -412,6 +547,41 @@ function startedTurnId(result: unknown): string {
 	return turnId;
 }
 
+function publicSummary(summary: unknown) {
+	return Array.isArray(summary)
+		? summary.filter((value): value is string => typeof value === "string").join("\n")
+		: "";
+}
+
+// Some servers provide output only at item completion. Match the preceding deltas by item,
+// and append only a verified missing suffix. Never read private reasoning content.
+function codexAuxiliaryOutput(emit: AgentTurnObserver["emit"]) {
+	const prefixes = new Map<string, string>();
+	const limit = 128 * 1024;
+	return (method: unknown, params: WireRecord, item: WireRecord) => {
+		const completed = method === "item/completed";
+		const command = method === "item/commandExecution/outputDelta" || (completed && item.type === "commandExecution");
+		const summary = method === "item/reasoning/summaryTextDelta" || (completed && item.type === "reasoning");
+		if (!command && !summary) return;
+		const callId = text(completed ? item.id : params.itemId);
+		const key = callId ?? (command ? "commandExecution" : "reasoning");
+		let chunk = text(params.delta);
+		if (completed) {
+			const prefix = prefixes.get(key) ?? "";
+			prefixes.delete(key);
+			const full = command ? text(item.aggregatedOutput) : publicSummary(item.summary);
+			if (!full?.startsWith(prefix)) return;
+			chunk = full.slice(prefix.length, limit);
+		} else if (chunk && (prefixes.has(key) || prefixes.size < 32)) {
+			const prefix = prefixes.get(key) ?? "";
+			if (prefix.length < limit) prefixes.set(key, (prefix + chunk).slice(0, limit));
+		}
+		if (!chunk) return;
+		if (command) emit({ type: "tool_output", text: chunk, callId });
+		else emit({ type: "thinking_delta", text: chunk });
+	};
+}
+
 export async function openCodex(
 	client: JsonRpcLineClient,
 	cwd: string,
@@ -419,6 +589,8 @@ export async function openCodex(
 	checkCwd?: (cwd: string) => Promise<void>,
 	localManaged = false,
 	requestApproval?: RequestAgentApproval,
+	model?: string,
+	reasoningEffort?: string,
 ): Promise<ExternalAgentSession> {
 	const turnApproval = expectedThreadId && checkCwd ? requestApproval : undefined;
 	if (turnApproval) client.trackServerApprovals();
@@ -426,6 +598,8 @@ export async function openCodex(
 	if (checkCwd && expectedThreadId) {
 		await assertCodexTarget(client, cwd, expectedThreadId);
 	}
+	const availableModels = model || reasoningEffort ? await codexModels(client) : undefined;
+	if (model && !availableModels?.has(model)) throw new Error("Codex model is no longer available");
 	const response = record(
 		expectedThreadId
 			? await resumeCodexThread(
@@ -446,8 +620,16 @@ export async function openCodex(
 		throw new Error("Codex did not open the requested thread");
 	}
 	if (checkCwd) await checkCwd(text(thread.cwd) ?? "");
+	const selectedModel = model ?? text(response.model) ?? text(thread.model);
+	if (
+		reasoningEffort &&
+		!availableModels?.get(selectedModel ?? "")?.reasoning?.options.some((option) => option.id === reasoningEffort)
+	) {
+		throw new Error(`Codex model does not advertise the requested reasoning effort: ${reasoningEffort}`);
+	}
 	return {
 		externalSessionId,
+		model: model ?? text(response.model) ?? text(thread.model),
 		async close() {
 			client.stopApprovals();
 			if (localManaged) await unsubscribeCodex(client, externalSessionId);
@@ -458,6 +640,7 @@ export async function openCodex(
 			let finalText: string | undefined;
 			let ending: ReturnType<typeof record> = {};
 			const usageCounter = new CodexUsageCounter();
+			const publishAuxiliary = codexAuxiliaryOutput(observer.emit);
 			const fileItems = new Map<string, string | undefined>();
 			return await runTurn(client, observer, {
 				approvals: turnApproval && {
@@ -472,6 +655,8 @@ export async function openCodex(
 							{
 								threadId: externalSessionId,
 								input: [{ type: "text", text: prompt, text_elements: [] }],
+								...(model && { model }),
+								...(reasoningEffort && { effort: reasoningEffort }),
 								...(turnApproval && { approvalPolicy: "on-request" }),
 							},
 							// A server request can be the very next line in the same stdio chunk.
@@ -499,12 +684,8 @@ export async function openCodex(
 						output = appendOutput(output, delta);
 						observer.emit({ type: "text_delta", text: delta });
 					}
-					if (delta && frame.method === "item/reasoning/summaryTextDelta")
-						observer.emit({ type: "thinking_delta", text: delta });
-					if (delta && frame.method === "item/commandExecution/outputDelta") {
-						observer.emit({ type: "tool_output", text: delta, callId: text(params.itemId) });
-					}
 					const item = record(params.item);
+					publishAuxiliary(frame.method, params, item);
 					if (turnApproval) {
 						const patchUpdate = frame.method === "item/fileChange/patchUpdated";
 						const fileStart = item.type === "fileChange" && frame.method === "item/started";

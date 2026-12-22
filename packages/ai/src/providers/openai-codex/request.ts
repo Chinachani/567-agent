@@ -117,6 +117,8 @@ export async function fetchCodexResponse(
 	signal?: AbortSignal,
 	fetchFunction: FetchFunction = globalThis.fetch,
 	maxRetries?: number,
+	maxRetryDelayMs?: number,
+	sleepFunction: (milliseconds: number, signal?: AbortSignal) => Promise<void> = sleep,
 ): Promise<Response> {
 	const resolvedMaxRetries = resolveProviderMaxRetries(maxRetries);
 	let lastError: Error | undefined;
@@ -139,13 +141,43 @@ export async function fetchCodexResponse(
 		if (response.ok) return response;
 		const errorText = await response.text();
 		if (attempt < resolvedMaxRetries && isRetryableError(response.status, errorText)) {
-			await sleep(BASE_DELAY_MS * 2 ** attempt, signal);
+			const serverDelay = readRetryAfterMs(response);
+			const maxDelay = maxRetryDelayMs ?? 60_000;
+			if (serverDelay !== undefined && maxDelay > 0 && serverDelay > maxDelay) {
+				throw createHttpError(
+					`Server requested ${Math.ceil(serverDelay / 1000)}s retry delay (max: ${Math.ceil(maxDelay / 1000)}s). ${parseErrorResponse(response.status, response.statusText, errorText).message}`,
+					response,
+					errorText,
+				);
+			}
+			await sleepFunction(serverDelay ?? BASE_DELAY_MS * 2 ** attempt, signal);
 			continue;
 		}
 		const info = parseErrorResponse(response.status, response.statusText, errorText);
 		throw createHttpError(info.friendlyMessage || info.message, response, errorText);
 	}
 	throw lastError ?? new Error("Failed after retries");
+}
+
+function readRetryAfterMs(response: Response): number | undefined {
+	const retryAfterMs = response.headers.get("retry-after-ms");
+	const milliseconds = retryAfterMs === null ? undefined : Number(retryAfterMs);
+	if (milliseconds !== undefined && Number.isFinite(milliseconds) && milliseconds >= 0)
+		return Math.round(milliseconds);
+	const resetAfterHeader = response.headers.get("x-ratelimit-reset-after");
+	const resetAfter = resetAfterHeader === null ? undefined : Number(resetAfterHeader);
+	if (resetAfter !== undefined && Number.isFinite(resetAfter) && resetAfter >= 0)
+		return Math.round(resetAfter * 1_000);
+	const resetHeader = response.headers.get("x-ratelimit-reset");
+	const reset = resetHeader === null ? undefined : Number(resetHeader);
+	if (reset !== undefined && Number.isFinite(reset) && reset >= 0)
+		return Math.max(0, Math.round(reset * 1_000 - Date.now()));
+	const retryAfter = response.headers.get("retry-after");
+	if (retryAfter === null) return undefined;
+	const seconds = Number(retryAfter);
+	if (Number.isFinite(seconds) && seconds >= 0) return Math.round(seconds * 1_000);
+	const date = Date.parse(retryAfter);
+	return Number.isFinite(date) ? Math.max(0, date - Date.now()) : undefined;
 }
 
 function clampReasoningEffort(modelId: string, effort: string): string {

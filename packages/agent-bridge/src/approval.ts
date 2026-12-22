@@ -3,6 +3,13 @@ import type { WireRecord } from "./process.js";
 
 export type RequestAgentApproval = (request: AgentApprovalRequest, signal: AbortSignal) => Promise<boolean>;
 
+/** How 567 Agent handles permission requests from an external ACP session. */
+export type AgentApprovalMode = "review" | "ask" | "deny";
+
+export function isAgentApprovalMode(value: unknown): value is AgentApprovalMode {
+	return value === "review" || value === "ask" || value === "deny";
+}
+
 export interface AgentApproval {
 	readonly request: AgentApprovalRequest;
 	readonly accept: WireRecord;

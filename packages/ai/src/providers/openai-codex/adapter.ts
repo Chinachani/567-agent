@@ -58,6 +58,7 @@ export const openAICodexResponsesAdapter = createResponsesAdapter<
 		options?.signal,
 		options?.fetch,
 		options?.maxRetries,
+		options?.maxRetryDelayMs,
 	);
 	if (!response.body) throw new Error("No response body");
 	start();

@@ -29,6 +29,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.agent567.android.domain.ability.*
+import org.agent567.android.domain.workspace.TERMUX_EXTERNAL_APPS_SETUP_HINT
 import org.agent567.android.ui.components.Agent567Card
 import org.agent567.android.ui.components.FilterChipRow
 import org.agent567.android.ui.components.ListRow
@@ -46,7 +47,7 @@ internal fun AbilityApproval(confirmation: AbilityConfirmation, onAnswer: (Boole
         { onAnswer(true) }
     }
     val message = if (denied) {
-        "请先打开 Termux，再到系统设置 → 应用 → 567 Agent → 权限 → 其他权限，允许运行 Termux 命令。\n\n${confirmation.body}"
+        "$TERMUX_EXTERNAL_APPS_SETUP_HINT\n\n${confirmation.body}"
     } else confirmation.body
     AlertDialog(
         onDismissRequest = { onAnswer(false) },

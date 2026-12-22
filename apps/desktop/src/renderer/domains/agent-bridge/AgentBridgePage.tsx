@@ -14,7 +14,11 @@ import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState }
 import { useTranslation } from "react-i18next";
 import { DeliveryPanel, DeliverySummary, errorText } from "./DeliveryPanel";
 import { ExternalAgentPermissionSetting } from "./ExternalAgentPermissionSetting";
-import { type ExternalAgentPermission, useExternalAgentPermission } from "./useExternalAgentPermission";
+import {
+	type ExternalAgentPermission,
+	useExternalAgentApprovalMode,
+	useExternalAgentPermission,
+} from "./useExternalAgentPermission";
 
 const SELECT =
 	"h-9 w-full min-w-0 rounded-md border bg-background px-2 text-sm text-foreground outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring";
@@ -123,6 +127,8 @@ function CatalogWorkspace({
 	const isLocal = hostId === null;
 	const [recent, setRecent] = useState<readonly DesktopAgentDelivery[]>([]);
 	const [recentError, setRecentError] = useState<string>();
+	const [creating, setCreating] = useState(false);
+	const [createError, setCreateError] = useState<string>();
 	const listTrigger = useRef<HTMLButtonElement>(null);
 	const listHeading = useRef<HTMLHeadingElement>(null);
 	const backButton = useRef<HTMLButtonElement>(null);
@@ -192,6 +198,24 @@ function CatalogWorkspace({
 			setError(errorText(failure));
 		} finally {
 			setLoading(false);
+		}
+	}
+
+	async function createSession() {
+		if (creating || historyOnly || (scope.client !== "opencode" && scope.client !== "antigravity")) return;
+		setCreating(true);
+		setCreateError(undefined);
+		try {
+			const created = await window.agent567.agentBridge.create(scope);
+			setSessions((current) => ({
+				...current,
+				sessions: [created, ...current.sessions.filter((row) => sessionKey(row) !== sessionKey(created))],
+			}));
+			onSelect(created);
+		} catch (failure) {
+			setCreateError(errorText(failure));
+		} finally {
+			setCreating(false);
 		}
 	}
 
@@ -288,12 +312,27 @@ function CatalogWorkspace({
 					aria-label={t("bridge.sessions")}
 					className="flex w-full min-w-0 flex-col gap-4 rounded-xl border border-border bg-card p-4 sm:p-5"
 				>
-					<div className="flex flex-wrap items-baseline justify-between gap-2">
+					<div className="flex flex-wrap items-center justify-between gap-3">
 						<h2 ref={listHeading} tabIndex={-1} className="text-sm font-semibold text-foreground">
 							{t("bridge.sessions")}
 						</h2>
-						<p className="text-xs text-muted-foreground">{t("bridge.selectSession")}</p>
+						<div className="flex flex-wrap items-center justify-end gap-2">
+							<p className="text-xs text-muted-foreground">{t("bridge.selectSession")}</p>
+							{!historyOnly && (scope.client === "opencode" || scope.client === "antigravity") ? (
+								<Button
+									variant="outline"
+									size="sm"
+									disabled={creating}
+									onClick={() => void createSession()}
+								>
+									{t(creating ? "bridge.creatingSession" : "bridge.createSession")}
+								</Button>
+							) : null}
+						</div>
 					</div>
+					{!historyOnly && (scope.client === "opencode" || scope.client === "antigravity") ? (
+						<p className="text-xs text-muted-foreground">{t("bridge.createSessionHelp")}</p>
+					) : null}
 					{isLocal && (saved?.length || savedError) ? (
 						<div className="space-y-2">
 							<h3 className="text-xs font-medium text-muted-foreground">{t("bridge.savedSessions")}</h3>
@@ -340,6 +379,11 @@ function CatalogWorkspace({
 					{error ? (
 						<p role="alert" className="break-words text-sm text-destructive">
 							{error}
+						</p>
+					) : null}
+					{createError ? (
+						<p role="alert" className="break-words text-sm text-destructive">
+							{createError}
 						</p>
 					) : null}
 					{loading ? (
@@ -402,7 +446,7 @@ function CatalogWorkspace({
 export function AgentBridgePage({ onFindConnectors }: { onFindConnectors?: (query: string) => void }) {
 	const { t } = useTranslation(["project", "settings"]);
 	const permission = useExternalAgentPermission("agentBridgeSendEnabled");
-	const approvalPermission = useExternalAgentPermission("agentBridgeApprovalEnabled");
+	const approvalPermission = useExternalAgentApprovalMode();
 	const [data, setData] = useState<DesktopAgentSources>();
 	const [error, setError] = useState<string>();
 	const [loading, setLoading] = useState(true);
@@ -626,6 +670,11 @@ export function AgentBridgePage({ onFindConnectors }: { onFindConnectors?: (quer
 							{permission.enabled !== undefined ? (
 								<span className="ml-2 text-xs font-normal text-muted-foreground">
 									{t(permission.enabled ? "bridge.sendEnabled" : "bridge.readOnly")}
+								</span>
+							) : null}
+							{approvalPermission.mode ? (
+								<span className="ml-2 text-xs font-normal text-muted-foreground">
+									{t(`settings:extensions.agentBridge.approvalModes.${approvalPermission.mode}`)}
 								</span>
 							) : null}
 						</summary>

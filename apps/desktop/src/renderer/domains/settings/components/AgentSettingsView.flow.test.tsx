@@ -75,6 +75,7 @@ it("retains personalization saving and expands advanced runtime controls on dema
 	await user.click(
 		await screen.findByRole("button", { name: i18n.t("settings:agentSettings.customInstructionsEdit") }),
 	);
+	expect(screen.queryByRole("switch", { name: "允许 Agent 观察本机屏幕" })).toBeNull();
 	const input = await screen.findByDisplayValue("old instructions");
 	await user.clear(input);
 	await user.type(input, "new instructions");

@@ -11,6 +11,7 @@ function createMockCtx() {
 	const registered: Registered[] = [];
 	const official = {
 		agentBridge: {
+			create: vi.fn().mockResolvedValue({ selectionId: "created", displayId: "created" }),
 			send: vi.fn().mockResolvedValue({ status: "starting" }),
 			assertSendReady: vi.fn().mockResolvedValue(undefined),
 			status: vi.fn().mockResolvedValue({ status: "completed" }),
@@ -29,6 +30,18 @@ function createMockCtx() {
 }
 
 describe("cross-agent message action", () => {
+	it("creates a new controllable external session from the selected project", async () => {
+		const { ctx, registered, official } = createMockCtx();
+		registerCrossAgentActions(ctx);
+		const create = registered.find((definition) => definition.id === "cross-agent.sessions.create");
+		const scope = { client: "antigravity" as const, hostId: null, project: "/workspace/demo" };
+
+		await expect(create?.handler({ input: { scope }, signal: new AbortController().signal })).resolves.toMatchObject({
+			selectionId: "created",
+		});
+		expect(official.agentBridge.create).toHaveBeenCalledWith(scope);
+	});
+
 	it("removes approval metadata and repairs model-generated request ids before IPC", async () => {
 		const { ctx, registered, official } = createMockCtx();
 		registerCrossAgentActions(ctx);

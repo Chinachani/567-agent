@@ -491,8 +491,13 @@
 		"count": "共 {{count}} 个",
 		"agentBridge": {
 			"approvalHeading": "操作审批",
-			"approvalTitle": "逐次审批外部客户端的操作",
-			"approvalDescription": "默认关闭。开启后，仅对随后发起且客户端支持审批的投递生效。客户端请求执行操作时，桌面会逐次询问是否允许。",
+			"approvalTitle": "外部 Agent 操作权限",
+			"approvalDescription": "允许审查时，当前项目内的只读请求会自动通过，命令和修改仍会询问。也可以改为每次询问或全部拒绝。",
+			"approvalModes": {
+				"review": "允许审查",
+				"ask": "每次询问",
+				"deny": "拒绝操作"
+			},
 			"approvalErrors": {
 				"load": "无法读取操作审批设置，请重试。",
 				"save": "无法保存操作审批设置，请重试。"
@@ -2675,10 +2680,11 @@
 	"environmentRepairRestartDescription": "重启后自动修复环境；当前任务会停止，聊天记录和设置保留。",
 	"modelContext": {
 		"protocol": "调用协议",
-		"protocolAuto": "自动（{{protocol}}）",
+		"protocolAuto": "自动",
 		"protocolResponses": "Responses",
 		"protocolCompletions": "Chat Completions",
-		"protocolHint": "仅影响此模型的后续请求。Responses 需要服务商支持，切换后不会自动重发当前任务。",
+		"protocolEffective": "自动模式当前使用：{{protocol}}",
+		"protocolHint": "自动模式按模型元数据、服务商默认值和产品默认值解析。仅影响此模型的后续请求，切换后不会自动重发当前任务。",
 		"protocolSaved": "调用协议已保存，将用于后续请求。",
 		"protocolFailed": "调用协议保存失败，原设置已保留。",
 		"title": "模型参数",
@@ -3273,6 +3279,30 @@
 	"shortcutFocusInputDesc": "将光标移至当前会话输入框",
 	"shortcutStopGenerationLabel": "停止生成",
 	"shortcutStopGenerationDesc": "中断当前会话正在运行的回合，空闲时不执行",
+	"screenControl": {
+		"title": "屏幕控制",
+		"description": "让 Agent 查看这台电脑的主屏，按你的要求操作桌面应用。",
+		"permissions": "访问权限",
+		"observe": "允许 Agent 观察本机屏幕",
+		"observeDesc": "每轮首次查看前会请你确认。截图会发送给当前模型的服务商，请先隐藏敏感内容。",
+		"input": "允许 Agent 控制本机鼠标键盘",
+		"inputDesc": "需先开启屏幕观察。每次移动、点击、滚动或输入都由你确认。关闭观察会同时关闭控制。",
+		"try": "在对话中试用",
+		"requirements": "在本机对话中选择支持图片的模型和「完全访问」。开启后从下一条消息生效，已有会话也可以直接使用。",
+		"exampleObserve": "看看我的屏幕，告诉我当前窗口里有哪些操作可以选择。",
+		"exampleInput": "查看屏幕，点击我打开的空白文本框，输入 Hello567，然后检查输入结果。",
+		"copy": "复制示例",
+		"copied": "已复制，回到对话即可粘贴。",
+		"copyFailed": "复制失败，请选中示例文字手动复制。",
+		"linux": "单屏时，在支持辅助功能写入的输入框里可以输入中文和标点。其他输入框可能仅支持英文、数字和空格。多屏时仅能在主屏操作鼠标。Wayland 请共享整个主屏并允许远程交互，可从系统共享指示器停止。X11 可连按两次 Esc 停止。",
+		"windows": "单屏时支持键盘和鼠标。多屏时仅能在主屏操作鼠标。连按两次 Esc 可停止本轮控制。",
+		"mac": "macOS 目前支持屏幕观察。",
+		"loading": "正在读取权限…",
+		"saving": "正在保存…",
+		"loadFailed": "无法读取屏幕权限，请重试。",
+		"retry": "重新读取",
+		"saveFailed": "保存失败，仍使用上次的权限。请重试。"
+	},
 	"browserPage": {
 		"title": "浏览器操作",
 		"description": "连接常用浏览器操作已登录标签页，或通过本地运行时驱动独立任务窗口。"
@@ -3558,5 +3588,19 @@
 		"sessionScope": "当前会话：{{name}}",
 		"currentSession": "当前会话",
 		"backToSettings": "返回设置"
+	},
+	"modelReasoning": {
+		"title": "思考能力与强度",
+		"auto": "跟随模型元数据",
+		"enabled": "手动启用",
+		"disabled": "手动关闭",
+		"help": "选择服务商实际支持的等级。保存后可在会话中选择强度，本地设置优先于同步的模型元数据。",
+		"levels": "支持的思考等级",
+		"levelsEmpty": "此模型没有可选择的思考等级。请先同步模型元数据。",
+		"default": "默认思考等级",
+		"invalid": "请输入 1 至 32 个等级，仅支持字母、数字、下划线和连字符。",
+		"save": "保存思考设置",
+		"saved": "思考设置已保存",
+		"failed": "保存失败，请重试。"
 	}
 }

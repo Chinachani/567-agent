@@ -685,6 +685,7 @@ class SettingsSessionStore(
 
     private fun normalizeMessageForPersistence(message: LocalMessage, writtenImages: MutableList<String>? = null): LocalMessage =
         message.copy(
+            thinking = message.thinking.take(32_000),
             content = if (message.role == ChatRole.Assistant) message.content.boundedForStorage(MAX_STORED_ASSISTANT_CHARS) else message.content,
             images = message.images.map { image ->
                 val stored = persistImage(image)
@@ -1040,6 +1041,7 @@ private data class MessageDto(
     val images: List<MessageImageDto> = emptyList(),
     val files: List<MessageFileDto> = emptyList(),
     val toolEvents: List<ToolTraceDto> = emptyList(),
+    val thinking: String = "",
     val usage: TokenUsageDto? = null,
     val contextPercent: Int? = null,
     val pendingQuestion: PendingQuestionDto? = null,
@@ -1200,6 +1202,7 @@ private fun MessageDto.toDomain() =
                 sha256 = it.sha256, readScope = it.readScope,
             )
         },
+        thinking = thinking.take(32_000),
         toolEvents = toolEvents.map {
             org.agent567.android.domain.session.ToolTrace(
                 phase = it.phase,
@@ -1247,6 +1250,7 @@ private fun LocalMessage.toDto() =
         files = files.map {
             MessageFileDto(it.id, it.fileName, it.mimeType, it.sizeBytes, it.sha256, it.readScope)
         },
+        thinking = thinking.take(32_000),
         toolEvents = toolEvents.map {
             ToolTraceDto(
                 phase = it.phase,

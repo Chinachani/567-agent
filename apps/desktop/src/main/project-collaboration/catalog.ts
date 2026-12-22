@@ -76,7 +76,9 @@ function historyEntries(history: readonly HistoryEntry[]): ProjectCollaborationH
 	return result;
 }
 
-function splitLongMessages(entries: readonly ProjectCollaborationHistoryEntry[]): ProjectCollaborationHistoryEntry[] {
+export function splitLongMessages(
+	entries: readonly ProjectCollaborationHistoryEntry[],
+): ProjectCollaborationHistoryEntry[] {
 	const result: ProjectCollaborationHistoryEntry[] = [];
 	for (const entry of entries) {
 		if (entry.text.length <= MAX_PAGE_TEXT) {

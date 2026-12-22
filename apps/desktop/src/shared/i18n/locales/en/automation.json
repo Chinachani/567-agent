@@ -241,6 +241,7 @@
 		"project-removed": "The target project was removed from the sidebar. Pick a project again, then enable it.",
 		"skill-retired": "The selected scene is retired. Choose a skill."
 	},
+	"invalidPromptOutcome": "The model returned no recognizable execution result. Try again.",
 	"notify": {
 		"status": {
 			"success": "succeeded",

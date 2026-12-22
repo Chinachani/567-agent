@@ -48,7 +48,7 @@ import {
 	sessionInputDraftMapAtom,
 	todoItemsBySessionAtom,
 } from "@shared/store/atoms";
-import { bumpQueuedDispatchSeq } from "@shared/store/message-queue-atoms";
+import { bumpQueuedDispatchSeq, getQueuedDispatchSeq } from "@shared/store/message-queue-atoms";
 import { showToast } from "@shared/store/toast-atoms";
 import type { PluginPromptContext } from "@vetta-org/plugin-sdk";
 import { getDefaultStore, useAtom, useAtomValue, useSetAtom } from "jotai";
@@ -56,7 +56,9 @@ import { useCallback, useRef } from "react";
 import { appendAttachmentReadScopes } from "../services/attachment-read-scope";
 import {
 	appendError,
+	finishAssistantTurn,
 	fullHistoryToChat,
+	getOpenSessionToken,
 	isUserImageFile,
 	nextId,
 	startAssistantTurn,
@@ -646,6 +648,22 @@ export function useSessionMessageSender({ bumpSuggestionToken }: SessionMessageS
 			// 普通发送默认 followUp（ADR-0060）。继续只针对已确认的断点，若已开启新轮则拒绝入队。
 			if (!continuing) promptReq.streamingBehavior = options?.streamingBehavior ?? "followUp";
 			let sendResult: SendMessageResult | undefined;
+			const receiptOpenToken = getOpenSessionToken();
+			const receiptDispatchSeq = getQueuedDispatchSeq(targetSessionId);
+			const lastUserId = () => {
+				const messages = store.get(chatMessagesAtom);
+				for (let index = messages.length - 1; index >= 0; index--) {
+					if (messages[index].kind === "user") return messages[index].id;
+				}
+				return undefined;
+			};
+			const receiptUserId = lastUserId();
+			const promptStartedAt = performance.now();
+			const ownsReceipt = () =>
+				isTargetSessionActive() &&
+				receiptOpenToken === getOpenSessionToken() &&
+				receiptDispatchSeq === getQueuedDispatchSeq(targetSessionId) &&
+				receiptUserId === lastUserId();
 			try {
 				if (stagedInput) {
 					const pendingSend = getDefaultStore().get(pendingSessionSendAtom);
@@ -668,6 +686,56 @@ export function useSessionMessageSender({ bumpSuggestionToken }: SessionMessageS
 				perfSendComplete("prompt-dispatched", interactionId);
 				const outcome = await promptPromise;
 				perfSendMark("prompt-ipc-end", interactionId);
+				const terminal =
+					outcome?.status === "completed" || outcome?.status === "cancelled" || outcome?.status === "failed";
+				if (terminal && !streaming && ownsReceipt()) {
+					// The receipt ends this request, but a queued/new turn may already own
+					// the runtime. Check that boundary once; transport errors prove no end.
+					const tail = store.get(chatMessagesAtom).at(-1);
+					let canFinish = !store.get(activeSessionStreamingAtom);
+					if (!canFinish) {
+						try {
+							const state = await window.agent567.session.getState(targetSessionId);
+							const current = store.get(chatMessagesAtom).at(-1);
+							canFinish =
+								!state.isStreaming &&
+								ownsReceipt() &&
+								current?.id === tail?.id &&
+								(current?.kind !== "agent" ||
+									tail?.kind !== "agent" ||
+									(current.startedAt === tail.startedAt && current.endedAt === tail.endedAt));
+						} catch (error) {
+							console.warn("[useSessionManager] terminal receipt state check failed", error);
+						}
+					}
+					if (canFinish) {
+						// The controller flushes buffered deltas on this transition, before
+						// applying error/terminal metadata to the completed response.
+						setTargetSessionStreaming(false);
+						clearTargetSessionRetryProgress();
+						setTargetSessionMessages((previous) => {
+							const messages =
+								outcome.status === "failed"
+									? appendError(
+											previous,
+											outcome.error?.message?.trim() ||
+												i18n.t("chat:messageList.errorBlock.kinds.unknown.title"),
+											undefined,
+											outcome.turnId,
+											toChatErrorDetails(outcome.error),
+										)
+									: previous;
+							const answer = messages.at(-1);
+							// Receipts have no runtime timestamp. Measure local elapsed time
+							// monotonically, then anchor it to the runtime-owned start time.
+							const endedAt =
+								answer?.kind === "agent" && answer.startedAt !== undefined
+									? answer.startedAt + Math.max(0, performance.now() - promptStartedAt)
+									: Date.now();
+							return finishAssistantTurn(messages, endedAt, outcome.status === "cancelled");
+						});
+					}
+				}
 				if (outcome?.status === "queued") {
 					if (optimisticUserMsgId) {
 						// 以为空闲实则已在跑：消息已入 kernel 队列，撤掉抢先的乐观气泡，
@@ -682,11 +750,6 @@ export function useSessionMessageSender({ bumpSuggestionToken }: SessionMessageS
 					// delayed or lost. appendError deduplicates the later error event by turnId.
 					const message =
 						outcome.error?.message?.trim() || i18n.t("chat:messageList.errorBlock.kinds.unknown.title");
-					setTargetSessionMessages((prev) =>
-						appendError(prev, message, undefined, outcome.turnId, toChatErrorDetails(outcome.error)),
-					);
-					setTargetSessionStreaming(false);
-					clearTargetSessionRetryProgress();
 					sendResult = { status: "failed", error: { message } };
 				} else {
 					sendResult = { status: "sent" };
@@ -702,11 +765,11 @@ export function useSessionMessageSender({ bumpSuggestionToken }: SessionMessageS
 				// 气泡，杜绝「按了发送但屏幕完全没反应」的死寂体验。
 				const message = ipcErrorMessage(err);
 				console.error("[useSessionManager.sendMessage] prompt rejected:", err);
-				setTargetSessionMessages((prev) => appendError(prev, message));
+				if (ownsReceipt()) setTargetSessionMessages((prev) => appendError(prev, message));
 				// 被拒绝的 prompt 没有开启 turn，也就不会有 agent_end 来收尾。本次发送开启的
 				// 流式态（新会话暂存发送会抢先置为 true）必须在这里退出，否则界面一直“处理中”，
 				// 停止按钮对着一个并不存在的 turn 调 abort，永远停不下来。
-				if (!streaming) {
+				if (!streaming && ownsReceipt()) {
 					setTargetSessionStreaming(false);
 					clearTargetSessionRetryProgress();
 				}

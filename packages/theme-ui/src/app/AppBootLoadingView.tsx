@@ -1,7 +1,23 @@
 import type { JSX } from "react";
 import { isMac } from "../utils/platform";
 
-export function AppBootLoadingView(): JSX.Element {
+export interface AppBootLoadingProgress {
+	phase: "idle" | "running" | "completed" | "failed";
+	current: number;
+	total: number;
+	label?: string;
+	error?: string;
+}
+
+interface AppBootLoadingViewProps {
+	progress?: AppBootLoadingProgress;
+	onRetry?: () => void;
+}
+
+export function AppBootLoadingView({ progress, onRetry }: AppBootLoadingViewProps = {}): JSX.Element {
+	const isRunning = progress?.phase === "running";
+	const isFailed = progress?.phase === "failed";
+	const percent = progress && progress.total > 0 ? Math.round((progress.current / progress.total) * 100) : 0;
 	return (
 		<div className="flex h-screen w-screen overflow-hidden bg-background p-2" aria-busy="true">
 			<div className="flex w-[220px] shrink-0 flex-col rounded-xl border border-border/50 bg-muted/60 p-3">
@@ -46,6 +62,34 @@ export function AppBootLoadingView(): JSX.Element {
 					</div>
 				</div>
 			</div>
+			{(isRunning || isFailed) && (
+				<div className="fixed bottom-6 left-1/2 w-[min(420px,calc(100vw-32px))] -translate-x-1/2 rounded-2xl border border-border/70 bg-card/95 p-4 shadow-xl backdrop-blur">
+					<div className="flex items-center justify-between gap-4">
+						<div>
+							<div className="text-sm font-medium text-foreground">
+								{isFailed ? "数据整理失败" : "正在准备 567 Agent"}
+							</div>
+							<div className="mt-1 text-xs text-muted-foreground">
+								{isFailed ? progress?.error : progress?.label || "正在检查本地数据"}
+							</div>
+						</div>
+						{isFailed && onRetry && (
+							<button
+								type="button"
+								className="rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90"
+								onClick={onRetry}
+							>
+								重试
+							</button>
+						)}
+					</div>
+					{isRunning && (
+						<div className="mt-3 h-1.5 overflow-hidden rounded-full bg-muted">
+							<div className="h-full rounded-full bg-primary transition-[width]" style={{ width: `${percent}%` }} />
+						</div>
+					)}
+				</div>
+			)}
 		</div>
 	);
 }

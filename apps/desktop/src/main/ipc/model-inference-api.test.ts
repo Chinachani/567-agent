@@ -4,6 +4,7 @@ import { createSystemApi } from "../../preload/apis/system.js";
 import { BROWSER_TARGETS_CHANNEL, PREPARE_BROWSER_TARGET_CHANNEL } from "../../shared/current-browser-connection.js";
 import { MODEL_CONTEXT_SET_CHANNEL } from "../../shared/model-context.js";
 import { MODEL_INFERENCE_API_SET_CHANNEL } from "../../shared/model-inference-api.js";
+import { MODEL_REASONING_SET_CHANNEL } from "../../shared/model-reasoning.js";
 import { ModelSettingsService, type ModelsConfig } from "../models/model-settings-service.js";
 
 const state = vi.hoisted(() => ({
@@ -71,6 +72,17 @@ it("validates protocol IPC and persists only the selected model through the real
 		expect(config).toEqual(saved);
 		await api.models.setInferenceApi("custom", "codex", null);
 		expect(config.providers.custom.modelOverrides).toEqual({});
+		await api.models.setReasoning("custom", "codex", { reasoning: true, reasoningLevels: ["high"] });
+		expect(config.providers.custom.modelOverrides?.codex).toEqual({
+			reasoning: true,
+			reasoningLevels: ["high"],
+			defaultReasoningLevel: "high",
+		});
+		await expect(
+			api.models.setReasoning("custom", "codex", { reasoning: true, reasoningLevels: [""] }),
+		).rejects.toThrow();
+		await api.models.setReasoning("custom", "codex", null);
+		expect(config.providers.custom.modelOverrides).toEqual({});
 	} finally {
 		dispose();
 	}
@@ -97,6 +109,7 @@ it("rejects other windows, child frames, detached frames and destroyed owners on
 		[PREPARE_BROWSER_TARGET_CHANNEL, ["msedge", "resolve"]],
 		[MODEL_INFERENCE_API_SET_CHANNEL, ["custom", "model", "openai-responses"]],
 		[MODEL_CONTEXT_SET_CHANNEL, ["custom", "model", 32000]],
+		[MODEL_REASONING_SET_CHANNEL, ["custom", "model", { reasoning: true, reasoningLevels: ["low", "high"] }]],
 		["vetta:settings:get-server-url", []],
 		["vetta:models:list-presets", []],
 		["vetta:models:refresh-preset-models", ["custom", undefined]],
@@ -119,7 +132,13 @@ it("rejects other windows, child frames, detached frames and destroyed owners on
 			await handler(valid, ...args);
 		}
 		expect(config.providers.custom.api).toBe("custom-plugin-wire");
-		expect(config.providers.custom.modelOverrides?.model).toEqual({ api: "openai-responses", contextWindow: 32000 });
+		expect(config.providers.custom.modelOverrides?.model).toEqual({
+			api: "openai-responses",
+			contextWindow: 32000,
+			reasoning: true,
+			reasoningLevels: ["low", "high"],
+			defaultReasoningLevel: "low",
+		});
 	} finally {
 		dispose();
 	}

@@ -13,6 +13,8 @@ import kotlin.time.Clock
 
 const val DEFAULT_TERMUX_COMMAND = "git --version"
 internal const val TERMUX_STORAGE_COMMAND = "termux-setup-storage"
+internal const val TERMUX_EXTERNAL_APPS_SETUP_HINT =
+    "请在 Termux 中执行下方配置命令，完成后返回这里重新检查。"
 
 internal fun defaultTermuxCommand(template: WorkspaceTemplate, files: List<LocalWorkspaceFile>): String =
     when {

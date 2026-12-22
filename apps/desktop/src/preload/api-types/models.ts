@@ -1,4 +1,5 @@
 import type { ModelContextSource } from "../../shared/model-context.js";
+import type { ModelReasoningOverride } from "../../shared/model-reasoning";
 
 export interface ModelsConfigData {
 	/** Default model identifier: "provider/modelId" */
@@ -112,6 +113,7 @@ export interface PresetModelsResult {
 export interface DesktopModelsApi {
 	get(): Promise<ModelsConfigData>;
 	set(config: ModelsConfigData): Promise<void>;
+	setReasoning(providerId: string, modelId: string, settings: ModelReasoningOverride | null): Promise<void>;
 	setContextWindow(providerId: string, modelId: string, capacity: number | null): Promise<void>;
 	setInferenceApi(
 		providerId: string,

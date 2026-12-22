@@ -148,6 +148,7 @@ async function executeTaskInner(task: ScheduledTask, runtime: RuntimeHost, optio
 			executing.controller.signal.throwIfAborted();
 			executing.promptStarted = true;
 			const outcome = await runtime.prompt(session.sessionId, prompt);
+			if (!isRuntimePromptOutcome(outcome)) throw new Error(mainT("automation:invalidPromptOutcome"));
 			reply = readLastAssistantText(runtime, session.sessionId);
 			const completedAt = Date.now();
 			record = {
@@ -193,6 +194,20 @@ async function executeTaskInner(task: ScheduledTask, runtime: RuntimeHost, optio
 	} finally {
 		if (executingTasks.get(task.id) === executing) executingTasks.delete(task.id);
 	}
+}
+
+function isRuntimePromptOutcome(
+	value: unknown,
+): value is { status: "completed" | "cancelled" | "failed" | "queued" | "handled"; error?: { message?: string } } {
+	if (!value || typeof value !== "object") return false;
+	const status = (value as { status?: unknown }).status;
+	return (
+		status === "completed" ||
+		status === "cancelled" ||
+		status === "failed" ||
+		status === "queued" ||
+		status === "handled"
+	);
 }
 
 async function findInvalidTarget(task: ScheduledTask): Promise<AutomationSuspendReason | undefined> {

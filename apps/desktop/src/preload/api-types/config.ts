@@ -1,3 +1,4 @@
+import type { AgentApprovalMode } from "@567agent/agent-bridge";
 import type { ProjectEntry } from "./shared.js";
 
 export interface DesktopConfigData {
@@ -49,7 +50,9 @@ export interface DesktopConfigData {
 	notificationsEnabled?: boolean;
 	/** 是否允许跨端调控向外部 Agent 会话发送消息。缺省关闭。 */
 	agentBridgeSendEnabled?: boolean;
-	/** 是否在桌面显示外部 Agent 的逐次工具审批。缺省关闭。 */
+	/** 外部 Agent 操作权限。缺省为允许当前项目内的只读审查。 */
+	agentBridgeApprovalMode?: AgentApprovalMode;
+	/** @deprecated Use agentBridgeApprovalMode. */
 	agentBridgeApprovalEnabled?: boolean;
 	/** 实验性功能开关分组（「Agent配置 → 扩展功能」）。缺省视为全部开启。 */
 	experimental?: {
@@ -94,6 +97,11 @@ export interface DesktopConfigData {
 		enabled?: boolean;
 		/** 触发手势：同时按住左右两侧功能键。缺省 "both-shift"。 */
 		gesture?: "both-shift" | "both-mod" | "both-alt";
+	};
+	/** 本机 Agent 屏幕观察与输入控制。两个开关分别授权，默认关闭。 */
+	screenControl?: {
+		observeEnabled?: boolean;
+		inputEnabled?: boolean;
 	};
 	/**
 	 * 全局应用快捷键自定义绑定（设置 → 快捷键 → 全局快捷键）。

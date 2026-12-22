@@ -17,6 +17,7 @@ export interface AgentTurnObserver {
 	readonly timeoutMs: number;
 	readonly emit: (event: AgentEvent) => void;
 	readonly onAdmitted?: (receipt: string) => void;
+	readonly onStatus?: (status: "running" | "waiting_user" | "waiting_external") => void;
 }
 
 export function writerConflictCode(error: unknown): "session_writer_conflict" | undefined {

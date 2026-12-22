@@ -19,13 +19,13 @@ let bridge: DesktopAgentBridge | undefined;
 
 export const desktopAgentApprovals = new DesktopAgentApprovalBroker(() => {
 	const config = readConfigSync();
-	return config.agentBridgeSendEnabled === true && config.agentBridgeApprovalEnabled === true;
+	return config.agentBridgeSendEnabled === true && config.agentBridgeApprovalMode !== "deny";
 });
 
 onDesktopConfigChanged((previous, next) => {
 	if (
 		(previous.agentBridgeSendEnabled && !next.agentBridgeSendEnabled) ||
-		(previous.agentBridgeApprovalEnabled && !next.agentBridgeApprovalEnabled)
+		(previous.agentBridgeApprovalMode !== next.agentBridgeApprovalMode && next.agentBridgeApprovalMode === "deny")
 	) {
 		desktopAgentApprovals.cancelAll();
 	}
@@ -72,6 +72,7 @@ export function getDesktopAgentBridge(): DesktopAgentBridge {
 			];
 		},
 		canSend: () => readConfigSync().agentBridgeSendEnabled === true,
+		approvalMode: () => readConfigSync().agentBridgeApprovalMode ?? "review",
 		approvals: desktopAgentApprovals,
 		executablePath: (client, host) => (host ? undefined : readConfigSync().externalAgentCliPaths?.[client]),
 		execution(host, cwd) {

@@ -22,7 +22,11 @@ import {
 } from "../../plugins/runtime/workspace-view-registry";
 import { filterVisibleSettingsTabs, findSettingsSection, SETTINGS_TABS } from "../registry";
 import type { SettingsNavigationItem, SettingsPageModel } from "./types";
-import { AGENT_BRIDGE_SETTINGS_VIEW, useExtensionsSettingsModel } from "./useExtensionsSettingsModel";
+import {
+	AGENT_BRIDGE_SETTINGS_VIEW,
+	SCREEN_CONTROL_SETTINGS_VIEW,
+	useExtensionsSettingsModel,
+} from "./useExtensionsSettingsModel";
 
 const navigationSections: readonly {
 	key: "workspace" | "models" | "connect" | "data";
@@ -94,7 +98,11 @@ export function useSettingsPageModel(): SettingsPageModel {
 		const raw = typeof search.view === "string" ? search.view : undefined;
 		return raw && activeTab === "extensions" ? (parseWorkspaceViewRef(raw) ?? undefined) : undefined;
 	}, [activeTab, search.view]);
-	const embeddedAgentBridge = activeTab === "extensions" && search.view === AGENT_BRIDGE_SETTINGS_VIEW;
+	const builtInView =
+		activeTab === "extensions" &&
+		(search.view === AGENT_BRIDGE_SETTINGS_VIEW || search.view === SCREEN_CONTROL_SETTINGS_VIEW)
+			? search.view
+			: undefined;
 	const navigationNonce = typeof search.nav === "string" ? search.nav : undefined;
 	const targetSection = sectionId ? findSettingsSection(sectionId) : undefined;
 
@@ -237,15 +245,11 @@ export function useSettingsPageModel(): SettingsPageModel {
 	return {
 		activeTab,
 		embeddedView,
-		embeddedAgentBridge,
 		onFindAgentConnectors: (q: string) => {
 			void navigate({ to: "/abilities", search: { scope: "discover", q } });
 		},
-		activeNavigationKey: embeddedAgentBridge
-			? AGENT_BRIDGE_SETTINGS_VIEW
-			: embeddedView
-				? workspaceViewNavKey(embeddedView.pluginId, embeddedView.viewId)
-				: activeTab,
+		activeNavigationKey:
+			builtInView ?? (embeddedView ? workspaceViewNavKey(embeddedView.pluginId, embeddedView.viewId) : activeTab),
 		onCloseEmbeddedView: () => {
 			if (isEmbeddedBrowserConsole) {
 				void navigate({

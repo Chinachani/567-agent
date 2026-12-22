@@ -309,9 +309,28 @@ describe("Windows Inno update paths", () => {
 		expect(isVersionedWindowsExecutable("C:\\567Agent\\versions\\1.2.3\\Vetta.exe", "1.2.3")).toBe(false);
 	});
 
+	it("keeps the launcher's update pointer after inheriting the generic home on relaunch", () => {
+		const local = "C:\\Users\\test\\AppData\\Local";
+		try {
+			vi.stubEnv("LOCALAPPDATA", local);
+			vi.stubEnv("AGENT567_WINDOWS_UPDATE_STORE", undefined);
+			vi.stubEnv("AGENT567_WINDOWS_DATA_ROOT", undefined);
+			vi.stubEnv("AGENT567_HOME", undefined);
+			const before = resolveInnoUpdateStoreRoot();
+			vi.stubEnv("AGENT567_HOME", "C:\\Users\\test\\.567agent");
+			expect(resolveInnoUpdateStoreRoot()).toBe(before);
+			vi.stubEnv("AGENT567_WINDOWS_DATA_ROOT", "D:\\数据 目录");
+			expect(resolveInnoUpdateStoreRoot()).toBe("D:\\数据 目录\\windows-updates");
+			vi.stubEnv("AGENT567_WINDOWS_UPDATE_STORE", "E:\\custom");
+			expect(resolveInnoUpdateStoreRoot()).toBe("E:\\custom");
+		} finally {
+			vi.unstubAllEnvs();
+		}
+	});
+
 	it("uses the stable per-user application root", () => {
 		expect(resolveInnoUpdateStoreRoot("C:\\Users\\test\\AppData\\Local", "", "")).toBe(
-			"C:\\Users\\test\\AppData\\Local\\567Agent",
+			"C:\\Users\\test\\AppData\\Local\\567Agent\\windows-updates",
 		);
 	});
 

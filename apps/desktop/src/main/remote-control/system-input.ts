@@ -6,6 +6,7 @@ import type { RemotePairingState } from "../../preload/api-types/remote-pairing.
 import { RemoteInputOwnership } from "../../shared/remote-input-ownership.js";
 import { getAppLogger } from "../logger.js";
 import { createWaylandInputAdapter, type WaylandInputTokens } from "./wayland-input.js";
+import { createX11MonitorReader, matchX11Primary } from "./x11-primary.js";
 
 export interface RemoteCaptureTarget {
 	readonly x: number;
@@ -17,6 +18,9 @@ export interface RemoteCaptureTarget {
 
 export interface SystemInputAdapter {
 	readonly supported: boolean;
+	/** Opaque foreground identity, unavailable while modifiers or buttons are held. */
+	readInputFocus?(): string | undefined;
+	selectPrimaryDisplay?(primary: Electron.Display, displays: Electron.Display[]): void;
 	readonly granted?: boolean;
 	readonly pointerMode?: "absolute" | "relative";
 	readonly unsupportedReason?: NonNullable<RemotePairingState["inputSupportReason"]>;
@@ -45,17 +49,18 @@ const log = (() => {
 export function createSystemInputAdapter(options: {
 	readonly enabled: boolean;
 	readonly waylandTokens?: WaylandInputTokens;
+	readonly requireDelivery?: boolean;
 }): SystemInputAdapter {
 	try {
 		const adapter =
 			process.platform === "win32"
-				? createWindowsInputAdapter()
+				? createWindowsInputAdapter(options.requireDelivery)
 				: process.platform === "darwin"
 					? createMacInputAdapter()
 					: process.platform === "linux"
 						? process.env.XDG_SESSION_TYPE === "wayland" || process.env.WAYLAND_DISPLAY
 							? createWaylandInputAdapter(options.waylandTokens, (text) => clipboard.writeText(text))
-							: createLinuxX11InputAdapter()
+							: createLinuxX11InputAdapter(options.requireDelivery)
 						: unsupportedInputAdapter("unsupported_platform");
 		// The portal owns input lifetimes on Wayland. Synchronous native adapters need
 		// to balance their injected downs even if the renderer/helper disappears first.
@@ -130,12 +135,17 @@ export function windowsInputType(koffi: typeof Koffi) {
 	});
 }
 
-function createWindowsInputAdapter(): SystemInputAdapter {
+function createWindowsInputAdapter(requireDelivery = false): SystemInputAdapter {
 	// Loaded lazily so Linux/macOS builds do not resolve the native DLL binding.
 	const koffi = createRequire(import.meta.url)("koffi") as typeof Koffi;
 	const user32 = koffi.load("user32.dll");
 	const INPUT = windowsInputType(koffi);
-	const SendInput = user32.func("__stdcall", "SendInput", "uint32", ["uint32", koffi.pointer(INPUT), "int"]);
+	const sendNativeInput = user32.func("__stdcall", "SendInput", "uint32", ["uint32", koffi.pointer(INPUT), "int"]);
+	const foreground = user32.func("uintptr_t __stdcall GetForegroundWindow()");
+	const keyState = user32.func("int16_t __stdcall GetAsyncKeyState(int)");
+	function SendInput(count: number, input: object, length: number) {
+		if (sendNativeInput(count, input, length) !== count && requireDelivery) throw new Error("System rejected input.");
+	}
 	const MapVirtualKey = user32.func("uint32 __stdcall MapVirtualKeyW(uint32, uint32)");
 
 	const wheel = discreteWheel(120);
@@ -143,6 +153,11 @@ function createWindowsInputAdapter(): SystemInputAdapter {
 	return {
 		supported: true,
 		pointerMode: "absolute",
+		readInputFocus() {
+			if ([1, 2, 4, 16, 17, 18, 91, 92].some((key) => keyState(key) < 0)) return undefined;
+			const handle = foreground();
+			return handle ? String(handle) : undefined;
+		},
 		setEnabled(value) {
 			enabled = value;
 			if (!value) wheel.reset();
@@ -299,7 +314,7 @@ function createMacInputAdapter(): SystemInputAdapter {
 	};
 }
 
-function createLinuxX11InputAdapter(): SystemInputAdapter {
+function createLinuxX11InputAdapter(requireDelivery = false): SystemInputAdapter {
 	if (!process.env.DISPLAY) return unsupportedInputAdapter("x11_display_unavailable");
 	const koffi = createRequire(import.meta.url)("koffi") as typeof Koffi;
 	const x11 = koffi.load("libX11.so.6");
@@ -311,16 +326,47 @@ function createLinuxX11InputAdapter(): SystemInputAdapter {
 	const XDisplayHeight = x11.func("int XDisplayHeight(void *, int)");
 	const XStringToKeysym = x11.func("uintptr_t XStringToKeysym(char *)");
 	const XKeysymToKeycode = x11.func("uint8_t XKeysymToKeycode(void *, uintptr_t)");
+	const getFocus = x11.func("int XGetInputFocus(void *, _Out_ unsigned long *, _Out_ int *)");
+	const queryPointer = x11.func(
+		"int XQueryPointer(void *, unsigned long, _Out_ unsigned long *, _Out_ unsigned long *, _Out_ int *, _Out_ int *, _Out_ int *, _Out_ int *, _Out_ unsigned int *)",
+	);
+	const root = x11.func("unsigned long XDefaultRootWindow(void *)");
+	const checkDelivery = (result: number) => {
+		if (!result && requireDelivery) throw new Error("X11 rejected input.");
+	};
 	const XTestFakeMotionEvent = xtst.func("int XTestFakeMotionEvent(void *, int, int, int, ulong)");
 	const XTestFakeButtonEvent = xtst.func("int XTestFakeButtonEvent(void *, uint32, bool, ulong)");
 	const XTestFakeKeyEvent = xtst.func("int XTestFakeKeyEvent(void *, uint32, bool, ulong)");
 	const display = XOpenDisplay(null);
 	if (!display) return unsupportedInputAdapter("x11_open_display_failed");
+	let target: { primary: Electron.Display; displays: Electron.Display[] } | undefined;
+	let readMonitors: ReturnType<typeof createX11MonitorReader> | undefined;
+	let region: RemoteCaptureTarget | undefined;
 	const wheel = discreteWheel(1);
 	let enabled = true;
 	return {
 		supported: true,
 		pointerMode: "absolute",
+		selectPrimaryDisplay(primary, displays) {
+			target = displays.length > 1 ? { primary, displays } : undefined;
+			region = undefined;
+		},
+		readInputFocus() {
+			const mask = [0];
+			const window = [0];
+			if (!queryPointer(display, root(display), [0], [0], [0], [0], [0], [0], mask)) return undefined;
+			// Ignore Num Lock, but reject held modifiers, mouse buttons and Caps Lock.
+			if ((mask[0] & ~16) !== 0 || !getFocus(display, window, [0]) || window[0] <= 1) return undefined;
+			if (!target) return String(window[0]);
+			try {
+				readMonitors ??= createX11MonitorReader(koffi);
+				region = matchX11Primary(readMonitors(display, root(display)), target.primary, target.displays);
+				if (region) return JSON.stringify([window[0], region]);
+			} catch {
+				region = undefined;
+			}
+			return undefined;
+		},
 		setEnabled(value) {
 			enabled = value;
 			if (!value) wheel.reset();
@@ -331,15 +377,26 @@ function createLinuxX11InputAdapter(): SystemInputAdapter {
 			if (!enabled) return;
 			if (message.type === "pointer.move" || message.type === "pointer.button") {
 				const screen = XDefaultScreen(display);
-				XTestFakeMotionEvent(
-					display,
-					screen,
-					Math.round(message.x * (XDisplayWidth(display, screen) - 1)),
-					Math.round(message.y * (XDisplayHeight(display, screen) - 1)),
-					0,
+				if (target && !region) throw new Error("Unknown X11 primary monitor.");
+				const bounds = region ?? {
+					x: 0,
+					y: 0,
+					width: XDisplayWidth(display, screen),
+					height: XDisplayHeight(display, screen),
+				};
+				checkDelivery(
+					XTestFakeMotionEvent(
+						display,
+						screen,
+						bounds.x + Math.round(message.x * (bounds.width - 1)),
+						bounds.y + Math.round(message.y * (bounds.height - 1)),
+						0,
+					),
 				);
 				if (message.type === "pointer.button")
-					XTestFakeButtonEvent(display, linuxMouseButton(message.button), message.action === "down", 0);
+					checkDelivery(
+						XTestFakeButtonEvent(display, linuxMouseButton(message.button), message.action === "down", 0),
+					);
 			} else if (message.type === "pointer.scroll") {
 				const [x, y] = wheel.take(message.deltaX, message.deltaY);
 				for (const [button, steps] of [
@@ -347,14 +404,15 @@ function createLinuxX11InputAdapter(): SystemInputAdapter {
 					[x < 0 ? 6 : 7, x],
 				]) {
 					for (let n = 0; n < Math.min(12, Math.abs(steps)); n++) {
-						XTestFakeButtonEvent(display, button, true, 0);
-						XTestFakeButtonEvent(display, button, false, 0);
+						checkDelivery(XTestFakeButtonEvent(display, button, true, 0));
+						checkDelivery(XTestFakeButtonEvent(display, button, false, 0));
 					}
 				}
 			} else if (message.type === "key") {
 				const keysym = XStringToKeysym(linuxKeySym(message.code));
 				const keyCode = XKeysymToKeycode(display, keysym);
-				if (keyCode) XTestFakeKeyEvent(display, keyCode, message.action === "down", 0);
+				if (!keyCode && requireDelivery) throw new Error("Unmapped key.");
+				if (keyCode) checkDelivery(XTestFakeKeyEvent(display, keyCode, message.action === "down", 0));
 			} else if (message.type === "text") {
 				for (const character of message.text) {
 					const code = character.codePointAt(0);
@@ -388,12 +446,17 @@ function createLinuxX11InputAdapter(): SystemInputAdapter {
 					const lookupName = shiftedPunctuation[character] ?? (shifted ? character.toLowerCase() : keyName);
 					const keysym = XStringToKeysym(lookupName);
 					const keyCode = XKeysymToKeycode(display, keysym);
+					if (!keyCode && requireDelivery) throw new Error("Unmapped character.");
 					if (keyCode) {
 						const shiftKeyCode = shifted ? XKeysymToKeycode(display, XStringToKeysym("Shift_L")) : 0;
-						if (shiftKeyCode) XTestFakeKeyEvent(display, shiftKeyCode, true, 0);
-						XTestFakeKeyEvent(display, keyCode, true, 0);
-						XTestFakeKeyEvent(display, keyCode, false, 0);
-						if (shiftKeyCode) XTestFakeKeyEvent(display, shiftKeyCode, false, 0);
+						if (shifted && !shiftKeyCode && requireDelivery) throw new Error("Unmapped Shift key.");
+						if (shiftKeyCode) checkDelivery(XTestFakeKeyEvent(display, shiftKeyCode, true, 0));
+						try {
+							checkDelivery(XTestFakeKeyEvent(display, keyCode, true, 0));
+							checkDelivery(XTestFakeKeyEvent(display, keyCode, false, 0));
+						} finally {
+							if (shiftKeyCode) checkDelivery(XTestFakeKeyEvent(display, shiftKeyCode, false, 0));
+						}
 					}
 				}
 			}

@@ -11,6 +11,7 @@ type SidebarSelectionIntent = SidebarSelectionTarget & {
 
 function sameSelection(left: SidebarSelectionTarget | null, right: SidebarSelectionTarget | null): boolean {
 	if (!left || !right) return left === right;
+	if (left.kind === "external" && right.kind === "external") return left.path === right.path;
 	if (left.kind === "conversation" && right.kind === "conversation") return left.path === right.path;
 	if (left.kind === "agent-team" && right.kind === "agent-team") return left.sessionId === right.sessionId;
 	return false;
@@ -18,7 +19,8 @@ function sameSelection(left: SidebarSelectionTarget | null, right: SidebarSelect
 
 function isSelectionTarget(value: unknown): value is SidebarSelectionTarget {
 	if (typeof value !== "object" || value === null || !("kind" in value)) return false;
-	if (value.kind === "conversation") return "path" in value && typeof value.path === "string";
+	if (value.kind === "conversation" || value.kind === "external")
+		return "path" in value && typeof value.path === "string";
 	return value.kind === "agent-team" && "sessionId" in value && typeof value.sessionId === "string";
 }
 

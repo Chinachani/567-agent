@@ -11,6 +11,8 @@ let previousHome: string | undefined;
 /** desktop-config.json 的路径在模块加载时算好，所以每个用例重置模块并重设 AGENT567_HOME。 */
 async function loadStoreWithConfig(config: Record<string, unknown> | undefined): Promise<{
 	readDesktopConfig: () => Promise<DesktopConfig>;
+	readConfigSync: () => DesktopConfig;
+	readScreenControlConfigSync: () => DesktopConfig["screenControl"];
 	updateDesktopConfig: (
 		mutate: (config: DesktopConfig) => DesktopConfig | Promise<DesktopConfig>,
 	) => Promise<DesktopConfig>;
@@ -43,9 +45,21 @@ describe("external Agent authorization", () => {
 			expect(await store.readDesktopConfig()).toMatchObject({
 				agentBridgeSendEnabled: false,
 				agentBridgeApprovalEnabled: false,
+				agentBridgeApprovalMode: fixture.agentBridgeApprovalEnabled === "true" ? "deny" : "review",
 			});
 		},
 	);
+
+	it("migrates the legacy approval switch and prefers the explicit permission mode", async () => {
+		const legacy = await loadStoreWithConfig({ agentBridgeApprovalEnabled: true });
+		expect((await legacy.readDesktopConfig()).agentBridgeApprovalMode).toBe("ask");
+
+		const explicit = await loadStoreWithConfig({
+			agentBridgeApprovalEnabled: false,
+			agentBridgeApprovalMode: "review",
+		});
+		expect((await explicit.readDesktopConfig()).agentBridgeApprovalMode).toBe("review");
+	});
 
 	it("retains the selected CLI path when saving the setting and reloading the configuration", async () => {
 		const externalAgentCliPaths = { codex: "/custom/codex" };
@@ -58,6 +72,7 @@ describe("external Agent authorization", () => {
 		expect(await restarted.readDesktopConfig()).toMatchObject({
 			agentBridgeSendEnabled: true,
 			agentBridgeApprovalEnabled: true,
+			agentBridgeApprovalMode: "ask",
 			externalAgentCliPaths,
 		});
 	});
@@ -175,5 +190,38 @@ it("retains updater preferences and the previous installed version across unrela
 		previousRunVersion: "1.4.4",
 		updateSource: "gh-proxy",
 		language: "en",
+	});
+});
+
+describe("local screen permissions", () => {
+	it("never revives screen access from a backup made before revocation", async () => {
+		const enabled = { observeEnabled: true, inputEnabled: true };
+		const disabled = { observeEnabled: false, inputEnabled: false };
+		const store = await loadStoreWithConfig({ screenControl: enabled, language: "en" });
+		expect(store.readScreenControlConfigSync()).toEqual({
+			observeEnabled: true,
+			inputEnabled: process.platform === "linux" || process.platform === "win32",
+		});
+		await store.updateDesktopConfig((config) => ({ ...config, screenControl: disabled }));
+		expect(store.readScreenControlConfigSync()).toEqual(disabled);
+		await writeFile(join(temporaryRoots.at(-1)!, "desktop-config.json"), "{");
+		expect(store.readScreenControlConfigSync()).toEqual(disabled);
+		expect(store.readConfigSync()).toMatchObject({ language: "en", screenControl: disabled });
+		expect(await store.readDesktopConfig()).toMatchObject({ language: "en", screenControl: disabled });
+	});
+	it.each([undefined, {}, { observeEnabled: "true", inputEnabled: true }, { inputEnabled: true }])(
+		"fails closed with old or invalid settings %o",
+		async (screenControl) => {
+			const store = await loadStoreWithConfig({ screenControl, remoteControl: { inputEnabled: true } });
+			expect((await store.readDesktopConfig()).screenControl).toEqual({
+				observeEnabled: false,
+				inputEnabled: false,
+			});
+		},
+	);
+	it("persists both explicit grants independently from remote control", async () => {
+		const screenControl = { observeEnabled: true, inputEnabled: true };
+		const store = await loadStoreWithConfig({ screenControl });
+		expect((await store.readDesktopConfig()).screenControl).toEqual(screenControl);
 	});
 });

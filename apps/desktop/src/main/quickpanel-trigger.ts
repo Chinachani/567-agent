@@ -61,7 +61,7 @@ function appshotKeycodesFor(gesture: AppshotGesture): number[] {
 
 // ----- 共享 uiohook 生命周期 -----------------------------------------------
 
-type UiohookConsumer = "quickpanel" | "appshot";
+type UiohookConsumer = "quickpanel" | "appshot" | "screen-control";
 
 const activeConsumers = new Set<UiohookConsumer>();
 
@@ -239,12 +239,46 @@ function handleAppshotKeyup(keycode: number): void {
 
 // ----- 事件分发 --------------------------------------------------------------
 
+const screenGuards = new Set<{ stop: () => void; interrupted: () => void }>();
+let lastEscapeRelease = -Infinity;
+
+/** Share the isolated worker. Screen control receives only stop / activity, never key values. */
+export function guardScreenInput(signal: AbortSignal, stop: () => void, interrupted: () => void): () => boolean {
+	const guard = { stop, interrupted };
+	signal.throwIfAborted();
+	screenGuards.add(guard);
+	activeConsumers.add("screen-control");
+	signal.addEventListener(
+		"abort",
+		() => {
+			screenGuards.delete(guard);
+			if (screenGuards.size) return;
+			lastEscapeRelease = -Infinity;
+			activeConsumers.delete("screen-control");
+			void syncHookLifecycle();
+		},
+		{ once: true },
+	);
+	void syncHookLifecycle();
+	return () => screenGuards.has(guard) && supervisor?.running === true;
+}
+
 function handleKeydown(keycode: number): void {
+	if (keycode !== UIOHOOK_KEYCODE.Escape) {
+		lastEscapeRelease = -Infinity;
+		for (const guard of screenGuards) guard.interrupted();
+	}
 	handleQuickPanelKeydown(keycode);
 	handleAppshotKeydown(keycode);
 }
 
 function handleKeyup(keycode: number): void {
+	if (screenGuards.size && keycode === UIOHOOK_KEYCODE.Escape) {
+		const now = performance.now();
+		if (now - lastEscapeRelease <= DOUBLE_TAP_MS) {
+			for (const guard of screenGuards) guard.stop();
+		} else lastEscapeRelease = now;
+	}
 	handleQuickPanelKeyup(keycode);
 	handleAppshotKeyup(keycode);
 }
@@ -309,6 +343,7 @@ export function stopAllUiohookConsumers(): Promise<void> {
 	resetAppshotState();
 	qpTargets = new Set();
 	axTargets = new Set();
+	for (const guard of screenGuards) guard.stop();
 	activeConsumers.clear();
 	return syncHookLifecycle();
 }

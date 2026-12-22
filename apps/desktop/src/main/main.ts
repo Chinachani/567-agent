@@ -13,6 +13,7 @@ import { app, type BrowserWindow, dialog, ipcMain, nativeTheme, protocol, sessio
 import { APP_RUNTIME_NAME } from "../shared/app-identity.js";
 import {
 	APP_LIFECYCLE_DESIGN_SHARE_OPEN_CHANNEL,
+	APP_LIFECYCLE_RETRY_BOOT_MIGRATIONS_CHANNEL,
 	findDesignSharePath,
 	isDesignSharePath,
 } from "../shared/app-lifecycle-ipc.js";
@@ -73,7 +74,6 @@ import { PluginActionService } from "./plugins/plugin-action-service.js";
 import { discoverSystemPlugins } from "./plugins/plugin-catalog.js";
 import { startConfiguredPluginDevWatches } from "./plugins/plugin-dev-bootstrap.js";
 import { stopAllPluginDevWatches } from "./plugins/plugin-dev-watch.js";
-import { migrateLegacyPluginSettings } from "./plugins/plugin-legacy-settings-migration.js";
 import { createDesktopPluginPackageOpenService } from "./plugins/plugin-package-open.js";
 import { stopAllUiohookConsumers } from "./quickpanel-trigger.js";
 import { createQuickPanelWindow } from "./quickpanel-window.js";
@@ -92,6 +92,7 @@ import { initializeSandboxCapability } from "./sandbox/capability.js";
 import { createDesktopSchedulerDependencies } from "./scheduler/desktop-scheduler-wiring.js";
 import { initScheduler, shutdownScheduler } from "./scheduler/scheduler.js";
 import { initializeDesktopSchedulerService } from "./scheduler/scheduler-service.js";
+import { runStartupMigrations } from "./startup-migrations.js";
 import { initializeMainTelemetry, shutdownMainTelemetry } from "./telemetry/index.js";
 import {
 	createTray,
@@ -541,9 +542,6 @@ if (!gotSingleLock) {
 		// 提前发现系统插件（ADR-0024）：填充 id 集合供协议解析，staging 不完整时早告警。
 		discoverSystemPlugins();
 
-		// 旧 contributes.settings 值搬进插件私有存储（ADR-0105）；只在首次启动做一次。
-		void migrateLegacyPluginSettings(mainLog);
-
 		const initializeSandbox = async (): Promise<void> => {
 			const sandboxProbeStartedAt = Date.now();
 			const capability = await initializeSandboxCapability();
@@ -822,7 +820,25 @@ if (!gotSingleLock) {
 		// 知识库手动操作 IPC 只做桥接，先注册以保证 renderer 不会遇到缺失 handler；
 		// 后台 poller 等真实内容绘制后再启动。
 		registerKnowledgeIpc();
-		appLifecycle.markReady();
+		let startupMigrationAttempt: Promise<boolean> | undefined;
+		const attemptStartupMigrations = (): Promise<boolean> => {
+			startupMigrationAttempt ??= runStartupMigrations({
+				appVersion: getAppVersion(),
+				logger: mainLog,
+				onProgress: (progress) => appLifecycle.updateBootProgress(progress, mainWindow.webContents),
+			})
+				.then(() => {
+					appLifecycle.markReady();
+					return true;
+				})
+				.catch(() => false)
+				.finally(() => {
+					startupMigrationAttempt = undefined;
+				});
+			return startupMigrationAttempt;
+		};
+		ipcMain.handle(APP_LIFECYCLE_RETRY_BOOT_MIGRATIONS_CHANNEL, () => attemptStartupMigrations());
+		await attemptStartupMigrations();
 		pluginPackageOpenService?.markReady();
 		designShareOpenReady = true;
 		flushPendingDesignSharePaths();

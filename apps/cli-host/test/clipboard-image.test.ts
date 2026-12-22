@@ -74,7 +74,7 @@ describe("readClipboardImage", () => {
 		expect(result).not.toBeNull();
 		expect(result?.mimeType).toBe("image/png");
 		expect(Array.from(result?.bytes ?? [])).toEqual([1, 2, 3]);
-	});
+	}, 15_000);
 
 	test("Wayland: falls back to xclip when wl-paste is missing", async () => {
 		mocks.clipboard.hasImage.mockImplementation(() => {

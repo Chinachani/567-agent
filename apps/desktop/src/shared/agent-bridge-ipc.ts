@@ -2,6 +2,8 @@ import type {
 	AcpDeliveryCheck,
 	AgentAckStage,
 	AgentErrorCode,
+	AgentHistoryMessage,
+	AgentModelCatalog,
 	AgentReplayState,
 	AgentSessionHistory,
 	AgentStateFreshness,
@@ -14,13 +16,16 @@ import type {
 export const AGENT_BRIDGE_CHANNELS = {
 	SOURCES: "agent567:agent-bridge:sources",
 	CATALOG: "agent567:agent-bridge:catalog",
+	CREATE: "agent567:agent-bridge:create",
 	FORK: "agent567:agent-bridge:fork",
 	SAVED: "agent567:agent-bridge:saved",
 	SET_SAVED: "agent567:agent-bridge:set-saved",
 	HISTORY: "agent567:agent-bridge:history",
+	MODELS: "agent567:agent-bridge:models",
 	ASSERT_SEND_READY: "agent567:agent-bridge:assert-send-ready",
 	SEND: "agent567:agent-bridge:send",
 	RECENT: "agent567:agent-bridge:recent",
+	CHAT_STATUS: "agent567:agent-bridge:chat-status",
 	STATUS: "agent567:agent-bridge:status",
 	CHECK_ACP_DELIVERY: "agent567:agent-bridge:check-acp-delivery",
 	LIST_APPROVALS: "agent567:agent-bridge:list-approvals",
@@ -83,6 +88,8 @@ export interface DesktopAgentSend {
 	readonly selectionId: string;
 	readonly requestId: string;
 	readonly prompt: string;
+	readonly model?: string;
+	readonly reasoningEffort?: string;
 	readonly checkedUnconfirmedRequestId?: string;
 	readonly targetId?: string;
 	readonly expectedStateRevision?: string;
@@ -100,7 +107,14 @@ export interface DesktopAgentApproval {
 	readonly details: string;
 }
 
+export interface DesktopAgentChatStatus {
+	readonly delivery: DesktopAgentDelivery;
+	readonly messages: readonly AgentHistoryMessage[];
+	readonly truncated: boolean;
+}
+
 export interface DesktopAgentDelivery {
+	readonly model?: string;
 	readonly requestId: string;
 	readonly targetId?: string;
 	readonly sessionId?: string;
@@ -134,13 +148,20 @@ export interface DesktopAcpDeliveryCheckResult {
 export interface DesktopAgentBridgeApi {
 	sources(): Promise<DesktopAgentSources>;
 	catalog(scope: DesktopAgentScope, cursor?: string): Promise<DesktopAgentCatalog>;
+	create(scope: DesktopAgentScope): Promise<DesktopAgentSession>;
 	fork(scope: DesktopAgentScope, selectionId: string): Promise<DesktopAgentSession>;
 	saved(scope: DesktopAgentScope): Promise<readonly DesktopAgentSession[]>;
 	setSaved(scope: DesktopAgentScope, selectionId: string, save: boolean): Promise<void>;
 	history(scope: DesktopAgentScope, selectionId: string): Promise<AgentSessionHistory>;
+	models(scope: DesktopAgentScope, selectionId: string): Promise<AgentModelCatalog>;
 	assertSendReady(scope: DesktopAgentScope, selectionId: string): Promise<void>;
 	send(request: DesktopAgentSend): Promise<DesktopAgentDelivery>;
 	recent(scope: DesktopAgentScope): Promise<readonly DesktopAgentDelivery[]>;
+	chatStatus(
+		scope: DesktopAgentScope,
+		selectionId: string,
+		requestId?: string,
+	): Promise<DesktopAgentChatStatus | null>;
 	status(scope: DesktopAgentScope, selectionId: string, requestId?: string): Promise<DesktopAgentDelivery | null>;
 	checkAcpDelivery(
 		scope: DesktopAgentScope,

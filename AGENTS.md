@@ -77,7 +77,7 @@ Desktop 主进程部分目录还有更细规则；修改对应目录时必须继
 | 任务 | 首先阅读 |
 | --- | --- |
 | 选择质量门禁与测试范围 | [`docs/dev/quality-gates.md`](docs/dev/quality-gates.md) |
-| 检查上游增量 | [`docs/upstreams/README.md`](docs/upstreams/README.md)，用统一入口检查 OpenVetta、ZCode、Kettu、Magpie 和 RustDesk |
+| 检查上游增量 | [`docs/upstreams/README.md`](docs/upstreams/README.md)，用统一入口检查 `docs/upstreams/sources.json` 已登记的全部上游 |
 | 设计、编写或审查测试 | [`.agents/skills/agent567-testing/SKILL.md`](.agents/skills/agent567-testing/SKILL.md) |
 | Desktop 启动、调试与 UI 验证（仅在用户明确要求时） | [`docs/dev/README.md`](docs/dev/README.md) |
 | 新增 workspace 包 | [`docs/monorepo-new-package.md`](docs/monorepo-new-package.md) |

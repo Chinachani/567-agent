@@ -1,4 +1,17 @@
-export { AcpSessionListUnsupported, lookupAcpSessions, readAcpCatalog, readAcpHistory } from "./acp.js";
+export {
+	AcpSessionListUnsupported,
+	createAcpSession,
+	lookupAcpSessions,
+	readAcpCatalog,
+	readAcpHistory,
+	readAcpModels,
+} from "./acp.js";
+export { isAgentPathWithin, sameAgentPath } from "./agent-path.js";
+export type {
+	AgentApprovalMode,
+	RequestAgentApproval,
+} from "./approval.js";
+export { isAgentApprovalMode } from "./approval.js";
 export { readClaudeHistory } from "./claude.js";
 export {
 	type CodexTurnSnapshot,
@@ -6,6 +19,7 @@ export {
 	lookupCodexSessions,
 	readCodexCatalog,
 	readCodexHistory,
+	readCodexModels,
 	readCodexTurn,
 } from "./codex.js";
 export type { CodexRolloutReader, CodexRolloutReadRequest } from "./codex-history-usage.js";
@@ -22,9 +36,11 @@ export type {
 	AgentHistoryMessage,
 	AgentHistoryUsageSummary,
 	AgentHost,
+	AgentModelCatalog,
 	AgentProcessSpec,
 	AgentPromptOptions,
 	AgentProtocol,
+	AgentReasoningOptions,
 	AgentReplayState,
 	AgentSession,
 	AgentSessionHistory,
@@ -48,5 +64,6 @@ export {
 } from "./profiles.js";
 export type { OpenExternalAgentOptions } from "./session.js";
 export { openExternalAgentSession } from "./session.js";
+export { toolInputText, toolStatus } from "./tool-details.js";
 export type { AgentTurnObserver, ExternalAgentSession, ExternalTurnResult } from "./turn.js";
 export { type AgentTurnUsage, parseAgentTurnUsage } from "./usage.js";

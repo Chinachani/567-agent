@@ -48,7 +48,7 @@ it("opens flat plugin entries, preserves old deep links and removes uninstalled 
 			<>
 				<SettingsSidebar model={model} />
 				<output data-testid="page">
-					{model.embeddedAgentBridge ? "agent-bridge" : model.embeddedView ? `${model.embeddedView.pluginId}/${model.embeddedView.viewId}` : model.activeTab}
+					{model.embeddedView ? `${model.embeddedView.pluginId}/${model.embeddedView.viewId}` : model.activeNavigationKey}
 				</output>
 			</>
 		);
@@ -84,6 +84,14 @@ it("opens flat plugin entries, preserves old deep links and removes uninstalled 
 	await waitFor(() => expect(screen.getByTestId("page").textContent).toBe("browser/console"));
 	expect(router.state.location.pathname).toBe("/settings/extensions");
 	expect(screen.getAllByRole("button", { current: "page" })).toHaveLength(1);
+	const desktop = screen.getByRole("button", { name: "屏幕控制" });
+	const reveal = vi.fn();
+	desktop.scrollIntoView = reveal;
+	await user.click(desktop);
+	await waitFor(() => expect(screen.getByTestId("page").textContent).toBe("screen-control"));
+	expect(router.state.location.search).toEqual({ view: "screen-control" });
+	expect(screen.getByRole("button", { current: "page" })).toBe(desktop);
+	expect(reveal).toHaveBeenCalledWith({ block: "nearest" });
 	await user.click(screen.getByRole("button", { name: "通用设置" }));
 	await waitFor(() => expect(router.state.location.search).toEqual({}));
 	await act(async () => {
@@ -99,6 +107,7 @@ it("opens flat plugin entries, preserves old deep links and removes uninstalled 
 		store.set(pluginWorkspaceViewsAtom, []);
 	});
 	expect(screen.queryByRole("button", { name: "浏览器操作" })).toBeNull();
+	expect(screen.getByRole("button", { name: "屏幕控制" })).toBeTruthy();
 	expect(screen.getByRole("button", { name: "外部会话桥接" })).toBeTruthy();
 	expect(screen.queryByRole("button", { name: "更多选项" })).toBeNull();
 });

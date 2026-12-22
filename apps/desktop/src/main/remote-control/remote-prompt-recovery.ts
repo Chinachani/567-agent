@@ -17,6 +17,7 @@ interface Turn {
 	readonly fingerprint: string;
 	readonly owner?: string;
 	text: string;
+	thinking: string;
 	sources: readonly TextSource[];
 	state: string;
 	tools: Map<string, Record<string, unknown>>;
@@ -78,6 +79,7 @@ export class RemotePromptRecovery {
 			fingerprint,
 			owner,
 			text: "",
+			thinking: "",
 			sources: [],
 			state: "waiting_response",
 			tools: new Map(),
@@ -105,6 +107,8 @@ export class RemotePromptRecovery {
 				if (turn.tools.size > 32) turn.tools.delete(turn.tools.keys().next().value ?? "");
 			}
 		} else if (event.type === "state") {
+			if (value.state === "thinking" && typeof value.text === "string")
+				turn.thinking = (turn.thinking + value.text).slice(0, 32_000);
 			if (value.state === "usage") turn.usage = payload;
 			else if (typeof value.state === "string") turn.state = value.state;
 			if (isRemotePromptTerminal(turn.state)) this.finish(turnId, turn, turn.state);
@@ -164,6 +168,7 @@ export class RemotePromptRecovery {
 			truncated: false,
 			turnId,
 			text: turn.text,
+			thinking: turn.thinking,
 			...(turn.sources.length ? { sources: turn.sources } : {}),
 			state: turn.state,
 			tools: [...turn.tools.values()],

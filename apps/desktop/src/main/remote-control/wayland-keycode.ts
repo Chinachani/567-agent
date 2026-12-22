@@ -77,8 +77,8 @@ const namedCodes: Record<string, number> = {
 
 // Short confirmed Latin words should also work in terminals where Ctrl+V is quoted-insert.
 // Keep multiline drafts and non-Latin candidates on the explicit paste path.
-export function waylandTypingKeys(text: string): Array<[number, number]> | undefined {
-	if (!/^[A-Za-z0-9 ]{1,32}$/.test(text) || text.includes("\n")) return undefined;
+export function waylandTypingKeys(text: string, maxLength = 32): Array<[number, number]> | undefined {
+	if (text.length > maxLength || !/^[A-Za-z0-9 ]+$/.test(text) || text.includes("\n")) return undefined;
 	const events: Array<[number, number]> = [];
 	for (const character of text) {
 		const code =

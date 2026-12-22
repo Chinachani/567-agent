@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import type { MarketplaceSource } from "@preload/api";
+import type { MarketplaceSource, OpenMarketplaceSourceSnapshot } from "@preload/api";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -101,6 +101,34 @@ describe("MarketplaceSourcesDialog", () => {
 		expect(screen.getByText("abilities:sources.status.disabled")).toBeTruthy();
 		const buttons = screen.getAllByRole<HTMLButtonElement>("button", { name: "abilities:sources.actions.refresh" });
 		expect(buttons.map((button) => button.disabled)).toEqual([false, true]);
+	});
+
+	it("shows the concrete refresh error even when an older snapshot is available", () => {
+		const enabled = source({});
+		const snapshot: OpenMarketplaceSourceSnapshot = {
+			source: enabled,
+			sourceId: enabled.id,
+			abilities: [],
+			marketplaceVersion: "2026.12.20",
+			repository: enabled.repository,
+			syncedAt: "2026-12-19T00:00:00.000Z",
+			stale: true,
+			error: "not-found",
+		};
+		render(
+			<MarketplaceSourcesDialog
+				sources={[enabled]}
+				catalog={{ sources: [enabled], snapshots: [snapshot], abilities: [], failedSourceIds: [enabled.id] }}
+				onAdd={onAdd}
+				onUpdate={onUpdate}
+				onRemove={onRemove}
+				onClose={onClose}
+				onRefresh={onRefresh}
+			/>,
+		);
+
+		expect(screen.getByText("abilities:sources.status.notFound")).toBeTruthy();
+		expect(screen.queryByText("abilities:sources.status.cached")).toBeNull();
 	});
 
 	it("删除来源需要行内二次确认", async () => {

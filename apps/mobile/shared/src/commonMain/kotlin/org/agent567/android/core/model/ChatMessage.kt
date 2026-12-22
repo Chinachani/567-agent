@@ -105,6 +105,7 @@ sealed class ChatStreamEvent {
         val sources: List<ChatSource> = emptyList(),
         val historyRequired: Boolean = false,
         val remoteSessionId: String? = null,
+        val thinking: String? = null,
     ) : ChatStreamEvent()
 
     data class Tool(

@@ -18,6 +18,9 @@ export interface OpenExternalAgentOptions {
 	readonly dshProvider?: string;
 	readonly dshModel?: string;
 	readonly acpModel?: string;
+	readonly codexModel?: string;
+	readonly reasoningEffort?: string;
+	readonly idempotencyKey?: string;
 	readonly localManagedCodex?: boolean;
 	readonly requestApproval?: RequestAgentApproval;
 }
@@ -53,6 +56,8 @@ export async function openExternalAgentSession(
 					options.checkCwd,
 					options.localManagedCodex,
 					options.requestApproval,
+					options.codexModel,
+					options.reasoningEffort,
 				);
 			case "claude":
 				return await openClaude(process, { externalSessionId: resumeExternalSessionId ?? options.sessionId });
@@ -63,6 +68,8 @@ export async function openExternalAgentSession(
 					externalSessionId: resumeExternalSessionId,
 					checkCwd: options.checkCwd,
 					model: options.acpModel,
+					reasoningEffort: options.reasoningEffort,
+					idempotencyKey: options.idempotencyKey,
 					requestApproval: options.requestApproval,
 				});
 		}

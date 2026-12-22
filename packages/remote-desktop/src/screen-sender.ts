@@ -40,13 +40,14 @@ export class ScreenSender {
 	}
 
 	prefer(mode: RemoteVideoPreference): Promise<void> {
+		if (mode !== this.preference) this.adaptation.reset();
 		this.preference = mode;
 		if (this.sender.track) this.sender.track.contentHint = mode === "smooth" ? "motion" : "detail";
 		return this.update();
 	}
 
 	private preferredViewport(): ScreenSize | undefined {
-		// Clear retains source detail while the software and pressure caps still apply.
+		// Clear ignores the phone's viewport but retains the software encoder budget.
 		if (this.preference === "clear") return undefined;
 		if (this.preference === "smooth")
 			return { width: Math.min(this.shown?.width ?? 1280, 1280), height: Math.min(this.shown?.height ?? 800, 800) };
@@ -66,7 +67,10 @@ export class ScreenSender {
 		const sample = this.sampler.read(stats);
 		if (!sample) return undefined;
 		if (sample.encoder) this.setEncoder(sample.encoder);
-		this.adaptation.observe(sample, this.capture(), this.software, this.preferredViewport());
+		// In clear mode WebRTC can drop frames. Treating those drops as overload would
+		// shrink the image again on top of the browser's own congestion control.
+		if (this.preference !== "clear")
+			this.adaptation.observe(sample, this.capture(), this.software, this.preferredViewport());
 		await this.update();
 		return this.closed || generation !== this.generation ? undefined : sample;
 	}
@@ -109,11 +113,12 @@ export class ScreenSender {
 		const capture = this.capture();
 		const scale = evenScreenScale(capture, this.adaptation.scale(capture, this.software, this.preferredViewport()));
 		const maxBitrate = this.preference === "smooth" ? 4_000_000 : SCREEN_MAX_BITRATE;
+		const degradationPreference = this.preference === "clear" ? "maintain-resolution" : "maintain-framerate";
 		try {
 			const parameters = this.sender.getParameters();
 			if (!parameters.encodings?.length) return; // Negotiation has not allocated encodings yet.
 			if (
-				parameters.degradationPreference === "maintain-framerate" &&
+				parameters.degradationPreference === degradationPreference &&
 				parameters.encodings.every(
 					(encoding) =>
 						encoding.maxBitrate === maxBitrate &&
@@ -122,8 +127,7 @@ export class ScreenSender {
 				)
 			)
 				return;
-			// Chromium 132 maps balanced + screenshare to maintain-resolution, permanently sacrificing motion.
-			parameters.degradationPreference = "maintain-framerate";
+			parameters.degradationPreference = degradationPreference;
 			for (const encoding of parameters.encodings) {
 				encoding.maxBitrate = maxBitrate;
 				encoding.maxFramerate = SCREEN_TARGET_FPS;
@@ -132,6 +136,9 @@ export class ScreenSender {
 			await this.sender.setParameters(parameters);
 			this.lastError = undefined;
 			this.logger.info("remote desktop video parameters", {
+				degradationPreference,
+				captureWidth: capture?.width,
+				captureHeight: capture?.height,
 				scale,
 				maxFramerate: SCREEN_TARGET_FPS,
 				software: this.software,

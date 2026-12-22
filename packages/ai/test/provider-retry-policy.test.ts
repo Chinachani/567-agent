@@ -112,6 +112,41 @@ describe("provider retry ownership", () => {
 		expect(geminiFetch).toHaveBeenCalledTimes(1);
 	});
 
+	it("uses Codex Retry-After for an explicit retry and honors the retry delay cap", async () => {
+		const codexFetch = vi
+			.fn<
+				Parameters<typeof fetch>[0] extends never
+					? never
+					: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
+			>()
+			.mockResolvedValueOnce(
+				new Response('{"error":{"message":"busy"}}', {
+					status: 503,
+					headers: { "retry-after": "2" },
+				}),
+			)
+			.mockResolvedValueOnce(new Response("ok", { status: 200 }));
+		const sleep = vi.fn(async () => undefined);
+
+		await expect(
+			fetchCodexResponse("https://provider.test", new Headers(), "{}", undefined, codexFetch, 1, 3_000, sleep),
+		).resolves.toMatchObject({ status: 200 });
+		expect(sleep).toHaveBeenCalledWith(2_000, undefined);
+		expect(codexFetch).toHaveBeenCalledTimes(2);
+
+		const cappedFetch = vi.fn(
+			async () =>
+				new Response('{"error":{"message":"busy"}}', {
+					status: 503,
+					headers: { "retry-after": "120" },
+				}),
+		);
+		await expect(
+			fetchCodexResponse("https://provider.test", new Headers(), "{}", undefined, cappedFetch, 1, 5_000, sleep),
+		).rejects.toThrow("retry delay");
+		expect(cappedFetch).toHaveBeenCalledTimes(1);
+	});
+
 	it("preserves the native Google error body after one request by default", async () => {
 		const responseBody = {
 			error: {

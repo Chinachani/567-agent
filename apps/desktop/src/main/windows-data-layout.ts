@@ -1,4 +1,4 @@
-import { join, win32 } from "node:path";
+import { win32 } from "node:path";
 import { readWindowsRegisteredDataRoot } from "./windows-data-root.js";
 
 export const WINDOWS_DATA_ROOT_ENV = "AGENT567_WINDOWS_DATA_ROOT";
@@ -23,34 +23,31 @@ export function resolveWindowsDataLayout(
 		updaterCache?: string;
 		localAppData?: string;
 		appData?: string;
+		userProfile?: string;
+		programRoot?: string;
 	},
 	appName = "567-agent",
 ): WindowsDataLayout {
 	const dataRoot = options.dataRoot?.trim() ? win32.resolve(options.dataRoot.trim()) : null;
-	const localAppData = options.localAppData?.trim();
-	const localRoot = localAppData ? win32.join(localAppData, "567Agent") : "";
+	const defaultDataRoot = options.programRoot?.trim()
+		? win32.join(win32.resolve(options.programRoot.trim()), "data")
+		: options.userProfile?.trim()
+			? win32.join(win32.resolve(options.userProfile.trim()), ".567agent")
+			: win32.join(options.appData || process.env.APPDATA || "", appName);
 	const userData = options.userData?.trim()
 		? win32.resolve(options.userData.trim())
-		: dataRoot
-			? win32.join(dataRoot, "electron-user-data")
-			: win32.join(options.appData || process.env.APPDATA || "", appName);
+		: win32.join(dataRoot ?? defaultDataRoot, "electron-user-data");
 	return {
-		dataRoot,
+		dataRoot: dataRoot ?? defaultDataRoot,
 		userData,
 		sessionData: userData,
 		logs: win32.join(userData, "logs"),
 		updateStore: options.updateStore?.trim()
 			? win32.resolve(options.updateStore.trim())
-			: dataRoot
-				? win32.join(dataRoot, "windows-updates")
-				: localRoot,
+			: win32.join(dataRoot ?? defaultDataRoot, "windows-updates"),
 		updaterCache: options.updaterCache?.trim()
 			? win32.resolve(options.updaterCache.trim())
-			: dataRoot
-				? win32.join(dataRoot, "updater-cache")
-				: localAppData
-					? win32.resolve(localAppData)
-					: join(process.cwd(), "567-agent-updater"),
+			: win32.join(dataRoot ?? defaultDataRoot, "updater-cache"),
 	};
 }
 
@@ -64,6 +61,7 @@ export function resolveWindowsDataLayoutFromEnvironment(
 		updaterCache: environment[WINDOWS_UPDATER_CACHE_ENV],
 		localAppData: environment.LOCALAPPDATA,
 		appData: environment.APPDATA,
+		userProfile: environment.USERPROFILE,
 	});
 }
 

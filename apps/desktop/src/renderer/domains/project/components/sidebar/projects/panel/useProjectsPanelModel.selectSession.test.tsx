@@ -162,6 +162,25 @@ describe("useProjectsPanelModel.selectSession", () => {
 		expect(onOpenSession).toHaveBeenCalledWith(cwd, "s1");
 	});
 
+	it("opens an external session by stable target after painting the selection", async () => {
+		const cwd = "/repo/work #1";
+		const paint = deferred<"painted">();
+		waitForCommittedPaintSpy.mockReturnValueOnce(paint.promise);
+		useProjectsMock.mockReturnValue(projectsState(new Map()));
+		const onOpenSession = vi.fn();
+		const { result } = renderHook(() => useProjectsPanelModel({ filter: "all", onOpenSession }));
+		act(() => result.current.actions.selectSession(cwd, {
+			kind: "external", id: "target", path: "external:target", cwd, firstMessage: "Codex · Review", modifiedAt: 1,
+		}));
+		expect(result.current.activeSessionPath).toBe("external:target");
+		expect(navigateSpy).not.toHaveBeenCalled();
+		await act(async () => paint.resolve("painted"));
+		expect(navigateSpy).toHaveBeenCalledWith({
+			to: "/external/$cwd/$targetId", params: { cwd: encodeURIComponent(cwd), targetId: "target" },
+		});
+		expect(onOpenSession).not.toHaveBeenCalled();
+	});
+
 	it("Team 会话直接进入 Team 路由，不走普通会话恢复", async () => {
 		const cwd = "/repo/a";
 		const paint = deferred<"painted">();

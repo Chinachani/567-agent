@@ -2,9 +2,11 @@
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { ProjectCollaborationView } from "@vetta-org/theme-ui/project";
 import type { TFunction } from "i18next";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import type { ProjectCollaborationPatch, ProjectCollaborationSnapshot } from "@/shared/project-collaboration";
 import { useProjectCollaborationModel } from "./useProjectCollaborationModel";
+
+vi.mock("@tanstack/react-router", () => ({ useNavigate: () => vi.fn() }));
 
 const t = ((key: string) => key) as TFunction<"project">;
 afterEach(cleanup);

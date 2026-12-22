@@ -28,6 +28,8 @@ interface ExecuteOptions {
 	readonly dshProvider?: string;
 	readonly dshModel?: string;
 	readonly acpModel?: string;
+	readonly codexModel?: string;
+	readonly reasoningEffort?: string;
 	readonly readOnlyAntigravity?: boolean;
 	readonly taskId: string;
 	readonly requestId: string;
@@ -60,6 +62,7 @@ export function executeAgentTask(store: AgentTaskStore, options: ExecuteOptions)
 		dshProvider: options.dshProvider,
 		dshModel: options.dshModel,
 		acpModel: options.acpModel,
+		reasoningEffort: options.reasoningEffort,
 		readOnlyAntigravity: options.readOnlyAntigravity,
 		task: {
 			taskId,
@@ -161,6 +164,9 @@ async function runAgentTask(
 				dshProvider: options.dshProvider,
 				dshModel: options.dshModel,
 				acpModel: options.acpModel,
+				codexModel: options.codexModel,
+				reasoningEffort: options.reasoningEffort,
+				idempotencyKey: options.requestId,
 				localManagedCodex: existing?.localManagedCodex,
 				requestApproval: options.requestApproval,
 			});
@@ -204,6 +210,13 @@ async function runAgentTask(
 				attempt.native = nativeRecovery(coordinator.list(), delivered);
 				store.save(attempt);
 				publish({ type: "status", status: "running" });
+				const onStatus = (status: "running" | "waiting_user" | "waiting_external") => {
+					if (attempt.task.status === status) return;
+					attempt.task.status = status;
+					attempt.task.updatedAt = Date.now();
+					store.save(attempt);
+					publish({ type: "status", status });
+				};
 				if (signal.aborted) cancel();
 				signal.addEventListener("abort", cancel, { once: true });
 				try {
@@ -211,6 +224,7 @@ async function runAgentTask(
 						signal: abort.signal,
 						timeoutMs: options.timeoutMs,
 						emit: publish,
+						onStatus,
 						onAdmitted:
 							(existing?.localManagedCodex || existing?.captureDshReceipt) &&
 							(client === "codex" || client === "dsh")

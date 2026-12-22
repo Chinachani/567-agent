@@ -39,7 +39,9 @@ export function resolveProjectGoneCleanup(
 		(context.activeSessionPath !== "" && sessionPathsInProject.includes(context.activeSessionPath));
 
 	const onProjectScopedRoute =
-		(context.currentPath.startsWith("/project/") || context.currentPath.startsWith("/new-session/")) &&
+		(context.currentPath.startsWith("/external/") ||
+			context.currentPath.startsWith("/project/") ||
+			context.currentPath.startsWith("/new-session/")) &&
 		context.routeCwd === projectCwd;
 	const onViewerForProjectSession =
 		context.currentPath.startsWith("/viewer/") &&

@@ -73,18 +73,21 @@ export function CheckboxField({
 	checked,
 	onChange,
 	label,
+	disabled = false,
 }: {
 	checked: boolean;
 	onChange: (v: boolean) => void;
 	label: string;
+	disabled?: boolean;
 }): JSX.Element {
 	return (
-		<label className="flex cursor-pointer select-none items-center gap-2">
+		<label className={cn("flex select-none items-center gap-2", disabled ? "cursor-not-allowed opacity-50" : "cursor-pointer")}>
 			<button
 				type="button"
 				role="checkbox"
 				aria-checked={checked}
 				aria-label={label}
+				disabled={disabled}
 				onClick={() => onChange(!checked)}
 				className={cn(
 					"flex h-4 w-4 items-center justify-center rounded border transition-colors",

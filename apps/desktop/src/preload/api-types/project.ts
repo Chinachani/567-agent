@@ -80,7 +80,7 @@ export interface ProjectListSnapshot {
 }
 
 export interface DesktopProjectApi {
-	readCollaboration(cwd: string): Promise<ProjectCollaborationSnapshot>;
+	readCollaboration(cwd: string, refresh?: boolean): Promise<ProjectCollaborationSnapshot>;
 	updateCollaboration(cwd: string, patch: ProjectCollaborationPatch): Promise<ProjectCollaborationSnapshot>;
 	controlCollaboration(cwd: string, control: ProjectCollaborationControl): Promise<ProjectCollaborationSnapshot>;
 	readWorktrees(cwd: string): Promise<ProjectCollaborationWorktreesState>;

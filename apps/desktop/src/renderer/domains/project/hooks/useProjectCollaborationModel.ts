@@ -1,6 +1,8 @@
 import { isSshProjectUri } from "@567agent/ssh-transport/project-uri";
+import { externalSessionRoute, rememberExternalSession } from "@shared/agent-bridge/external-project";
 import { waitForCommittedPaint } from "@shared/lib/committed-paint";
 import { confirmDialogAtom, openSessionFnRef, sessionsMapAtom } from "@shared/store/atoms";
+import { useNavigate } from "@tanstack/react-router";
 import type {
 	ProjectCollaborationCandidateView,
 	ProjectCollaborationMemberView,
@@ -9,7 +11,7 @@ import type {
 	ProjectCollaborationViewProps,
 } from "@vetta-org/theme-ui/project";
 import type { TFunction } from "i18next";
-import { useAtomValue, useSetAtom } from "jotai";
+import { useAtomValue, useSetAtom, useStore } from "jotai";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
 	ProjectCollaborationCandidate,
@@ -53,6 +55,8 @@ function formatUpdatedAt(timestamp: number, locale: string): string {
 }
 
 function candidateName(candidate: ProjectCollaborationCandidate | undefined, sessionId: string): string {
+	if (candidate?.external)
+		return `${candidate.external.clientName} · ${candidate.title || candidate.external.session.displayId}`;
 	return candidate?.title || sessionId.split(/[\\/]/).filter(Boolean).at(-1) || sessionId;
 }
 
@@ -120,6 +124,8 @@ function createLabels(t: TFunction<"project">): ProjectCollaborationViewLabels {
 			next: t("collaboration.pagination.next"),
 			summary: (page, pages, total) => t("collaboration.pagination.summary", { page, pages, total }),
 		},
+		externalHelp: t("collaboration.externalHelp"),
+		discoveryWarning: t("collaboration.discoveryWarning"),
 	};
 }
 
@@ -128,6 +134,8 @@ export function useProjectCollaborationModel(
 	t: TFunction<"project">,
 	language: string,
 ): ProjectCollaborationViewModel {
+	const navigate = useNavigate();
+	const store = useStore();
 	const supportsCollaboration = !isSshProjectUri(cwd);
 	const sessionsMap = useAtomValue(sessionsMapAtom);
 	const setConfirm = useSetAtom(confirmDialogAtom);
@@ -167,7 +175,7 @@ export function useProjectCollaborationModel(
 				request === requestVersion.current;
 			setLoading(true);
 			try {
-				const next = await window.agent567.project.readCollaboration(cwd);
+				const next = await window.agent567.project.readCollaboration(cwd, discardDraft);
 				if (!isCurrentRequest()) return;
 				const currentDraft = draftRef.current;
 				const currentSnapshot = snapshotRef.current;
@@ -405,6 +413,8 @@ export function useProjectCollaborationModel(
 			responsibility: member.responsibility,
 			access: member.access,
 			model: candidate?.model ?? null,
+			canCoordinate: candidate?.canCoordinate ?? !member.sessionId.startsWith("external:"),
+			allowedAccess: candidate?.allowedAccess,
 			state: candidate?.state ?? "unavailable",
 			stateLabel: t(`collaboration.state.${candidate?.state ?? "unavailable"}`),
 		};
@@ -414,6 +424,7 @@ export function useProjectCollaborationModel(
 		name: candidateName(candidate, candidate.sessionId),
 		preview: candidate.preview,
 		model: candidate.model,
+		allowedAccess: candidate.allowedAccess,
 		state: candidate.state,
 		stateLabel: t(`collaboration.state.${candidate.state}`),
 		modifiedLabel: formatUpdatedAt(candidate.modifiedAt, language === "zh" ? "zh-CN" : "en-US"),
@@ -472,6 +483,7 @@ export function useProjectCollaborationModel(
 		controlTaskId,
 		error,
 		statusMessage,
+		discoveryErrors: snapshot?.discoveryErrors,
 		dirty: isDirty,
 		labels,
 		onConfirmStop: (taskId) =>
@@ -486,12 +498,16 @@ export function useProjectCollaborationModel(
 				},
 			}),
 		onSearchChange: setSearch,
-		onAdd: (sessionId) =>
+		onAdd: (sessionId) => {
+			const candidate = candidateMap.get(sessionId);
+			if (!candidate || candidate.state === "unavailable" || candidate.allowedAccess?.length === 0) return;
+			const access = candidate.allowedAccess?.[0] ?? "read";
 			updateDraft((current) =>
-				candidateMap.has(sessionId) && !current.members.some((member) => member.sessionId === sessionId)
-					? { ...current, members: [...current.members, { sessionId, responsibility: "", access: "read" }] }
-					: current,
-			),
+				current.members.some((member) => member.sessionId === sessionId)
+					? current
+					: { ...current, members: [...current.members, { sessionId, responsibility: "", access }] },
+			);
+		},
 		onRemove: (sessionId) =>
 			updateDraft((current) => ({
 				...current,
@@ -505,12 +521,22 @@ export function useProjectCollaborationModel(
 					member.sessionId === sessionId ? { ...member, responsibility } : member,
 				),
 			})),
-		onAccessChange: (sessionId, access) =>
+		onAccessChange: (sessionId, access) => {
+			if (!(candidateMap.get(sessionId)?.allowedAccess ?? ["read", "write"]).includes(access)) return;
 			updateDraft((current) => ({
 				...current,
 				members: current.members.map((member) => (member.sessionId === sessionId ? { ...member, access } : member)),
-			})),
-		onCoordinatorChange: (sessionId) => updateDraft((current) => ({ ...current, coordinatorSessionId: sessionId })),
+			}));
+		},
+		onCoordinatorChange: (sessionId) => {
+			if (sessionId && (candidateMap.get(sessionId)?.canCoordinate === false || sessionId.startsWith("external:")))
+				return;
+			updateDraft((current) =>
+				sessionId && !current.members.some((member) => member.sessionId === sessionId)
+					? current
+					: { ...current, coordinatorSessionId: sessionId },
+			);
+		},
 		onToggleEnabled: (enabled) => updateDraft((current) => ({ ...current, enabled })),
 		onControl,
 		onContinueTask,
@@ -521,6 +547,13 @@ export function useProjectCollaborationModel(
 		onSave,
 		onOpenSession: (sessionId) => {
 			const candidate = candidateMap.get(sessionId);
+			if (candidate?.external) {
+				const { scope, session, clientName } = candidate.external;
+				if (!session.targetId) return;
+				rememberExternalSession(store, { scope, session, clientName, targetId: session.targetId });
+				void navigate(externalSessionRoute(cwd, session.targetId));
+				return;
+			}
 			const session = projectSessionById.get(sessionId);
 			const path = candidate?.path ?? session?.path;
 			if (path && openSessionFnRef.current) void openSessionFnRef.current(cwd, path);

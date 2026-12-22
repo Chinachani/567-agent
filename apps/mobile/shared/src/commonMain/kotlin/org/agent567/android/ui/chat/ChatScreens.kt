@@ -1861,6 +1861,9 @@ internal fun MessageBubble(
                     Spacer(Modifier.height(6.dp))
                 }
             }
+            if (!isUser && message.thinking.isNotBlank()) {
+                RemoteThinkingSummary(message.thinking)
+            }
             val hasInlineTools = !isUser && message.toolEvents.any { it.textOffset != null }
             if (!isUser && message.toolEvents.isNotEmpty() && !hasInlineTools) {
                 ToolTraceGroup(message.toolEvents)
@@ -2587,6 +2590,23 @@ private fun InputDock(
                     FilledIconButton(onClick = onStop, colors = buttonColors, modifier = Modifier.size(48.dp)) { Icon(Icons.Default.Stop, contentDescription = Str.stop, modifier = Modifier.size(20.dp)) }
                 } else {
                     FilledIconButton(onClick = onSend, enabled = sendEnabled, colors = buttonColors, modifier = Modifier.size(48.dp)) { Icon(Icons.Default.ArrowUpward, contentDescription = Str.send, modifier = Modifier.size(22.dp)) }
+                }
+            }
+        }
+    }
+}
+
+
+@Composable
+internal fun RemoteThinkingSummary(thinking: String) {
+    var expanded by remember { mutableStateOf(false) }
+    Column {
+        TextButton(onClick = { expanded = !expanded }) { Text(Str.thinkingSummary) }
+        if (expanded) {
+            SelectionContainer {
+                Column(Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState())) {
+                    Text(thinking, style = MaterialTheme.typography.bodySmall)
+                    if (thinking.length >= 32_000) Text(Str.thinkingSummaryLimit, style = MaterialTheme.typography.bodySmall)
                 }
             }
         }

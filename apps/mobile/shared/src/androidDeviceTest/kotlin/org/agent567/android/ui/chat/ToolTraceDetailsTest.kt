@@ -15,6 +15,14 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class ToolTraceDetailsTest {
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
+    @Test fun publicThinkingCanBeExpandedAndCollapsed() {
+        rule.setContent { Agent567Theme(ThemeMode.Light) { RemoteThinkingSummary("公开摘要内容") } }
+        rule.onNodeWithText("公开摘要内容").assertDoesNotExist()
+        rule.onNodeWithText("思考摘要").performClick()
+        rule.onNodeWithText("公开摘要内容").assertIsDisplayed()
+        rule.onNodeWithText("思考摘要").performClick()
+        rule.onNodeWithText("公开摘要内容").assertDoesNotExist()
+    }
     @Test fun identicalResultAndDetailAreDisplayedOnlyOnceWhenExpanded() {
         rule.setContent { Agent567Theme(ThemeMode.Light) {
             ToolTraceRow(ToolTrace("completed", "image", "generate_image", detail = "Image saved", arguments = "draw a poster", result = "Image saved"))

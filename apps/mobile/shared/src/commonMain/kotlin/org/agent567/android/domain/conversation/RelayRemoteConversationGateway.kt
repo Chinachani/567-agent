@@ -559,12 +559,16 @@ class RelayRemoteConversationGateway(
                 val text = if (item["truncated"]?.jsonPrimitive?.booleanOrNull == true) {
                     sourceText + "\n\n" + Str.remoteHistoryTruncated
                 } else sourceText
-                if (text.isBlank()) return@mapNotNull null
+                val thinking = item.stringValue("thinking")?.take(32_000)
+                val tools = (item["tools"] as? JsonArray)?.mapNotNull { decodeConversationEvent(RemoteEventName.SessionTool, it) as? ChatStreamEvent.Tool }
+                if (text.isBlank() && thinking.isNullOrBlank() && tools.isNullOrEmpty()) return@mapNotNull null
                 RemoteDesktopHistoryMessage(
                     id = item.stringValue("id")?.takeIf(String::isNotBlank) ?: "${item.longValue("timestamp") ?: offset}",
                     role = role,
                     sources = if (role == ChatRole.Assistant) decodeMessageSources(item) else null,
                     text = text,
+                    thinking = thinking,
+                    tools = tools,
                     timestamp = item.longValue("timestamp") ?: now(),
                     status = if (item["failed"]?.jsonPrimitive?.booleanOrNull == true) MessageStatus.Error else MessageStatus.Complete,
                 )
@@ -1506,6 +1510,7 @@ class RelayRemoteConversationGateway(
                     historyRequired = historyRequired,
                     remoteSessionId = sessionId,
                     text = snapshot.stringValue("text").orEmpty(),
+                    thinking = snapshot.stringValue("thinking")?.take(32_000),
                     tools = (snapshot["tools"] as? JsonArray).orEmpty().mapNotNull { decodeConversationEvent(RemoteEventName.SessionTool, it) as? ChatStreamEvent.Tool },
                     input = decodeDesktopQuestion(snapshot["pendingQuestion"] ?: snapshot["input"]),
                     state = state,

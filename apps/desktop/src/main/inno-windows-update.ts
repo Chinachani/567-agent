@@ -7,7 +7,12 @@ import { getAgent567HomePath } from "@567agent/action-rpc";
 import type { ProgressInfo, UpdateInfo } from "builder-util-runtime";
 import { CancellationError } from "builder-util-runtime";
 import type { ResolvedUpdateFileInfo } from "electron-updater";
-import { resolveWindowsDataLayout, resolveWindowsDataLayoutForProcess } from "./windows-data-layout.js";
+import {
+	resolveWindowsDataLayout,
+	resolveWindowsDataLayoutForProcess,
+	WINDOWS_DATA_ROOT_ENV,
+	WINDOWS_UPDATE_STORE_ENV,
+} from "./windows-data-layout.js";
 
 const VERSION_PATTERN = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,63}$/;
 const WINDOWS_EXECUTABLE_NAME = "567-Agent.exe";
@@ -303,14 +308,14 @@ export function isVersionedWindowsExecutable(executablePath: string, version: st
 
 export function resolveInnoUpdateStoreRoot(
 	localAppData = process.env.LOCALAPPDATA,
-	dataRoot = process.env.AGENT567_HOME,
-	updateStore = process.env.AGENT567_WINDOWS_UPDATE_STORE,
+	dataRoot = process.env[WINDOWS_DATA_ROOT_ENV],
+	updateStore = process.env[WINDOWS_UPDATE_STORE_ENV],
 ): string {
 	if (updateStore?.trim() || dataRoot?.trim()) {
 		return resolveWindowsDataLayout({ localAppData, dataRoot, updateStore }).updateStore;
 	}
 	if (!localAppData) throw new Error("LOCALAPPDATA is unavailable");
-	return resolveWindowsDataLayout({ localAppData }).updateStore;
+	return win32.join(localAppData, "567Agent", "windows-updates");
 }
 
 export class InnoWindowsUpdateController {

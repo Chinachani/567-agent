@@ -21,7 +21,7 @@ const CHANNELS = {
 export function createProjectApi(ipc: IpcRenderer): Pick<DesktopApi, "project"> {
 	return {
 		project: {
-			readCollaboration: (cwd) => ipc.invoke(PROJECT_COLLABORATION_CHANNELS.read, cwd),
+			readCollaboration: (cwd, refresh) => ipc.invoke(PROJECT_COLLABORATION_CHANNELS.read, cwd, refresh),
 			updateCollaboration: (cwd, patch) => ipc.invoke(PROJECT_COLLABORATION_CHANNELS.update, cwd, patch),
 			controlCollaboration: (cwd, control) => ipc.invoke(PROJECT_COLLABORATION_CHANNELS.control, cwd, control),
 			readWorktrees: (cwd) => ipc.invoke(PROJECT_COLLABORATION_CHANNELS.readWorktrees, cwd),

@@ -20,7 +20,7 @@ func writeExecutable(t *testing.T, root string, version string) string {
 
 func TestResolveDataLayoutUsesSelectedRoot(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "Data")
-	dataRoot, updateStore, updaterCache := resolveDataLayout(root, "C:/Users/test/AppData/Local")
+	dataRoot, updateStore, updaterCache := resolveDataLayout(root, "C:/Program Files/567Agent")
 	if dataRoot != root || updateStore != filepath.Join(root, "windows-updates") || updaterCache != filepath.Join(root, "updater-cache") {
 		t.Fatalf("unexpected selected data layout: %q %q %q", dataRoot, updateStore, updaterCache)
 	}
@@ -28,8 +28,9 @@ func TestResolveDataLayoutUsesSelectedRoot(t *testing.T) {
 
 func TestResolveDataLayoutKeepsLegacyLocationsWithoutSelection(t *testing.T) {
 	localAppData := filepath.Join(t.TempDir(), "AppData", "Local")
-	dataRoot, updateStore, updaterCache := resolveDataLayout("", localAppData)
-	if dataRoot != "" || updateStore != filepath.Join(localAppData, "567Agent") || updaterCache != filepath.Join(localAppData, "567-agent-updater") {
+	dataRoot, updateStore, updaterCache := resolveDataLayout("", "C:/Users/test/AppData/Local/Programs/567Agent")
+	if dataRoot != filepath.Join("C:/Users/test/AppData/Local/Programs/567Agent", "data") ||
+		updateStore != filepath.Join(dataRoot, "windows-updates") || updaterCache != filepath.Join(dataRoot, "updater-cache") {
 		t.Fatalf("unexpected fallback layout: %q %q %q", dataRoot, updateStore, updaterCache)
 	}
 }

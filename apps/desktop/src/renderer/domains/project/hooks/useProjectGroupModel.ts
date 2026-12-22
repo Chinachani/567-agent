@@ -1,3 +1,4 @@
+import { externalSessionPath, useExternalProject } from "@shared/agent-bridge/external-project";
 import { notifyTeamSessionsChanged } from "@shared/agent-teams/team-session-events";
 import { pathBasename } from "@shared/lib/utils";
 import type { Project, ProjectType } from "@shared/store/atoms";
@@ -32,6 +33,7 @@ import { reuseUnchangedSessionViews } from "./stableSessionViews";
 
 export interface ProjectGroupSessionView extends AutomationGroupRowFields {
 	key: string;
+	showSource?: boolean;
 	path: string;
 	label: string;
 	active: boolean;
@@ -98,9 +100,27 @@ export function useProjectGroupModel({
 	);
 	// 同一自动化「每次新建会话」产生的会话折叠成一行，排序与「显示更多」都按折叠后的行数算。
 	const automationLinks = useAtomValue(automationSessionLinksAtom);
+	const showExternal = project.type === "normal" && !project.isDefault && !selectionMode;
+	const external = useExternalProject(project.cwd, showExternal && isExpanded);
+	const merged = useMemo(() => {
+		if (!showExternal || !external.sessions.length) return sessions;
+		return [
+			...sessions,
+			...external.sessions.map(
+				({ clientName, session, targetId }): SidebarConversationInfo => ({
+					kind: "external",
+					id: targetId,
+					path: externalSessionPath(targetId),
+					cwd: project.cwd,
+					firstMessage: `${clientName} · ${session.title || session.displayId}`,
+					modifiedAt: session.updatedAt ?? 0,
+				}),
+			),
+		];
+	}, [external.sessions, project.cwd, sessions, showExternal]);
 	const collapsed = useMemo(
-		() => collapseAutomationSessions(sessions, selectionMode ? new Map() : automationLinks, pinnedSessionPaths),
-		[automationLinks, pinnedSessionPaths, sessions, selectionMode],
+		() => collapseAutomationSessions(merged, selectionMode ? new Map() : automationLinks, pinnedSessionPaths),
+		[automationLinks, pinnedSessionPaths, merged, selectionMode],
 	);
 	const [expandedTaskIds, setExpandedTaskIds] = useState<ReadonlySet<string>>(() => new Set<string>());
 	const ordering = useMemo(
@@ -168,6 +188,7 @@ export function useProjectGroupModel({
 					scheduledBasenames.has(session.path.slice(session.path.lastIndexOf("/") + 1)));
 			return {
 				key: identity.key,
+				showSource: showExternal,
 				path: session.path,
 				label: identity.label,
 				active: isSessionActive,
@@ -202,6 +223,7 @@ export function useProjectGroupModel({
 		scheduledSessionPaths,
 		t,
 		ordering.visible,
+		showExternal,
 	]);
 
 	// per-row 回调必须引用稳定，否则行组件的 memo 永远命中不了。
@@ -225,6 +247,7 @@ export function useProjectGroupModel({
 	const openSessionContextMenu = useCallback(
 		(event: React.MouseEvent, session: SidebarConversationInfo) => {
 			event.preventDefault();
+			if (session.kind === "external") return;
 			setContextMenu({
 				x: event.clientX,
 				y: event.clientY,
@@ -242,6 +265,7 @@ export function useProjectGroupModel({
 				onRenameSession(projectCwd, session.path, name);
 				return;
 			}
+			if (session.kind !== "agent-team") return;
 			void window.agent567.agentTeams
 				.renameSession({ id: session.teamSessionId, coordinationSessionPath: session.path }, name)
 				.then(() => {
@@ -265,6 +289,7 @@ export function useProjectGroupModel({
 
 	return {
 		displayName,
+		external: showExternal ? external : undefined,
 		projectActionsTitle,
 		expanded: isExpanded,
 		hasMoreSessions: ordering.hasMore,

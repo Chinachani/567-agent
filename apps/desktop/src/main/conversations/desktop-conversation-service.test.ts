@@ -15,9 +15,10 @@ import { ManagedWorktreeService } from "../project-collaboration/worktree-servic
 import { onConversationListChanged } from "./conversation-list-events.js";
 import type { ConversationOwnershipCatalogPort } from "./conversation-ownership-catalog.js";
 import { type DesktopConversationError, DesktopConversationService } from "./desktop-conversation-service.js";
+import { resolveDesktopSessionConfig } from "./resolve-session-config.js";
 import { readSessionAgentBinding, recordSessionAgentBinding } from "./session-agent-binding-store.js";
 
-const managedProject = vi.hoisted(() => ({ path: "" }));
+const managedProject = vi.hoisted(() => ({ path: "", screenEnabled: false }));
 
 vi.mock("../models/model-settings-service.js", async (importOriginal) => ({
 	...(await importOriginal<typeof import("../models/model-settings-service.js")>()),
@@ -44,6 +45,10 @@ vi.mock("../567api/service-route-store.js", () => ({
 
 vi.mock("../config/desktop-config-store.js", async (importOriginal) => ({
 	...(await importOriginal<typeof import("../config/desktop-config-store.js")>()),
+	readScreenControlConfigSync: () => ({
+		observeEnabled: managedProject.screenEnabled,
+		inputEnabled: managedProject.screenEnabled,
+	}),
 	readDesktopConfig: async () => ({
 		projects: managedProject.path ? [{ path: managedProject.path }] : [],
 		archivedProjects: [],
@@ -72,6 +77,7 @@ vi.mock("../ipc/fs.js", () => ({
 	KB_PROCESSING_CWD: "C:/vetta/knowledge",
 	KB_PROCESSING_SESSION_DIR: "C:/vetta/knowledge/.vetta/sessions",
 	readDesktopConfig: async () => ({
+		screenControl: { observeEnabled: managedProject.screenEnabled, inputEnabled: managedProject.screenEnabled },
 		defaultAgentMode: "work",
 		defaultExecutionMode: "sandbox",
 		experimental: {},
@@ -113,6 +119,7 @@ function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
 
 afterEach(async () => {
 	managedProject.path = "";
+	managedProject.screenEnabled = false;
 	vi.unstubAllEnvs();
 	await Promise.all(temporaryRoots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
@@ -402,11 +409,49 @@ describe("DesktopConversationService conversation models", () => {
 });
 
 describe("DesktopConversationService session access", () => {
+	it("keeps team runtimes out of local screen control even though they use interactive project defaults", async () => {
+		managedProject.screenEnabled = true;
+		const cwd = await createTemporaryRoot();
+		const { config } = await resolveDesktopSessionConfig({ cwd, sessionRuntimeTools: [] }, "other", "interactive");
+		expect(config.agent).toMatchObject({ sessionConfiguration: { sessionRuntimeTools: [] } });
+	});
+	it.each([
+		["interactive", "conversation", true],
+		["interactive", "project", true],
+		["interactive", "batch", false],
+		["debug", "conversation", false],
+		["automation", "project", false],
+	] as const)(
+		"registers candidates for %s %s even when screen access starts off",
+		async (source, scenario, allowed) => {
+			const cwd = await createTemporaryRoot();
+			const runtime = {
+				createSession: vi.fn(async () => ({ sessionId: "local" })),
+				getSessionPath: () => join(cwd, "local.jsonl"),
+			};
+			const service = new DesktopConversationService(runtime as unknown as RuntimeHost);
+			await service.createSession({ cwd, scenario, executionMode: "full-access" }, "other", source);
+			const names = allowed ? ["screen_observe", "screen_input", "screen_locate", "screen_stop"] : [];
+			expect(runtime.createSession).toHaveBeenCalledWith(
+				expect.objectContaining({
+					agent: expect.objectContaining({
+						sessionConfiguration: expect.objectContaining({
+							sessionRuntimeTools: names.map((name) =>
+								expect.objectContaining({ tool: expect.objectContaining({ name }) }),
+							),
+						}),
+					}),
+				}),
+			);
+		},
+	);
+
 	it("starts an ordinary conversation in a registered SSH project and sends the first turn", async () => {
 		const root = await createTemporaryRoot();
 		vi.stubEnv("AGENT567_CODING_AGENT_DIR", join(root, "agent"));
 		const cwd = "ssh://host-id/home/dev/remote-project";
 		managedProject.path = cwd;
+		managedProject.screenEnabled = true;
 		const sessionPath = join(codingAgentSessionShardPath(cwd), "remote-session.conversation.jsonl");
 		const runtime = {
 			createSession: vi.fn(async () => ({ sessionId: "remote-session" })),
@@ -1035,3 +1080,61 @@ async function createTemporaryRoot(): Promise<string> {
 	temporaryRoots.push(root);
 	return root;
 }
+
+it("projects tool-only history with results beyond the dialogue page and public thinking", () => {
+	const message = {
+		role: "assistant",
+		timestamp: 10,
+		content: [
+			{ type: "thinking", thinking: "公开摘要", thinkingSignature: "opaque" },
+			{ type: "toolCall", id: "call", name: "read_file", arguments: { path: "a" } },
+		],
+	};
+	const runtime = {
+		getMessages: () => [
+			message,
+			{ role: "toolResult", toolCallId: "other", content: [{ type: "text", text: "wrong" }] },
+			{ role: "toolResult", toolCallId: "call", isError: true, content: [{ type: "text", text: "missing" }] },
+		],
+		getDialogueMessagePage: () => [{ index: 0, message }],
+	} as unknown as RuntimeHost;
+	const service = new DesktopConversationService(runtime);
+	expect(service.readRemoteSessionHistory("s", 0, 1)).toEqual([
+		{
+			id: "10-0",
+			role: "assistant",
+			text: "",
+			timestamp: 10,
+			thinking: "公开摘要",
+			tools: [
+				{ toolCallId: "call", toolName: "read_file", args: '{"path":"a"}', result: "missing", phase: "failed" },
+			],
+		},
+	]);
+});
+
+it("bounds tool history and isolates repeated IDs across user turns at raw message indices", () => {
+	const assistant = {
+		role: "assistant",
+		timestamp: 20,
+		content: Array.from({ length: 65 }, (_, i) => ({ type: "toolCall", id: String(i), name: "read", arguments: {} })),
+	};
+	const messages = [
+		{ role: "user", content: "earlier" },
+		{ role: "toolResult", toolCallId: "0", content: [{ type: "text", text: "old" }] },
+		assistant,
+		{ role: "toolResult", toolCallId: "1", isError: false, content: [{ type: "text", text: "current" }] },
+		{ role: "user", content: "next" },
+		{ role: "toolResult", toolCallId: "0", content: [{ type: "text", text: "wrong turn" }] },
+	];
+	const runtime = {
+		getMessages: () => messages,
+		getDialogueMessagePage: () => [{ index: 2, message: assistant }],
+	} as unknown as RuntimeHost;
+	const [row] = new DesktopConversationService(runtime).readRemoteSessionHistory("s", 1, 1);
+	expect(row.id).toBe("20-2");
+	expect(row.truncated).toBe(true);
+	expect(row.tools).toHaveLength(64);
+	expect(row.tools?.[0]).not.toHaveProperty("result");
+	expect(row.tools?.[1]).toMatchObject({ result: "current", phase: "completed" });
+});

@@ -4,11 +4,13 @@ import { join } from "node:path";
 import {
 	type AcpDeliveryCheck,
 	AcpSessionListUnsupported,
+	type AgentApprovalMode,
 	type AgentCatalogSession,
 	type AgentProcessSpec,
 	type AgentSessionHistory,
 	type AgentStateFreshness,
 	buildAgentProcess,
+	createAcpSession,
 	forkCodex,
 	type LineProcess,
 	listExternalAgentProfiles,
@@ -16,8 +18,10 @@ import {
 	lookupCodexSessions,
 	readAcpCatalog,
 	readAcpHistory,
+	readAcpModels,
 	readCodexCatalog,
 	readCodexHistory,
+	readCodexModels,
 	readCodexTurn,
 } from "@567agent/agent-bridge";
 import {
@@ -33,13 +37,16 @@ import { parseProjectLocation, type SshHost } from "@567agent/ssh-transport";
 import type {
 	DesktopAcpDeliveryCheckResult,
 	DesktopAgentCatalog,
+	DesktopAgentChatStatus,
 	DesktopAgentDelivery,
 	DesktopAgentScope,
 	DesktopAgentSend,
 	DesktopAgentSession,
 	DesktopAgentSources,
 } from "../../shared/agent-bridge-ipc.js";
+import { samePath } from "../conversations/session-paths.js";
 import { mainT } from "../i18n/messages.js";
+import { ChatTurnBuffer } from "./chat-turn-buffer.js";
 import { createCodexRolloutReader } from "./codex-rollout-file.js";
 import {
 	checkDatabaseSession,
@@ -71,6 +78,7 @@ interface BridgeDependencies {
 	readonly projects: () => Promise<readonly { readonly path: string; readonly name?: string }[]>;
 	readonly clients?: () => DesktopAgentSources["clients"];
 	readonly canSend: () => boolean;
+	readonly approvalMode?: () => AgentApprovalMode;
 	readonly approvals?: DesktopAgentApprovalBroker;
 	readonly executablePath?: (client: DesktopAgentScope["client"], host: SshHost | undefined) => string | undefined;
 	readonly execution: (host: SshHost | undefined, cwd: string) => HostExecution;
@@ -111,6 +119,7 @@ function selectionTargetId(scopeKey: string, selection: Selection): string {
 }
 
 const SELECTION_TTL = 2 * 60 * 60 * 1000;
+const CATALOG_SNAPSHOT_TTL = 10 * 60 * 1000;
 const PAGE_SIZE = 50;
 const MAX_ACTIVE = 3;
 class CatalogHandles<T> {
@@ -173,6 +182,7 @@ function snapshot(attempt: AgentAttempt, active = false, toolName?: string): Des
 		status: active ? attempt.task.status : agentTaskStatus(attempt.task),
 		prompt: attempt.task.prompt,
 		updatedAt: attempt.task.updatedAt,
+		model: attempt.reportedModel,
 		text: attempt.finalText,
 		usage: attempt.usage,
 		toolName,
@@ -201,12 +211,24 @@ function historySnapshot(history: AgentSessionHistory, selection: Selection): Ag
 export class DesktopAgentBridge {
 	private readonly sessions = new CatalogHandles<Selection>();
 	private readonly cursors = new CatalogHandles<CatalogCursor>();
+	private readonly catalogSnapshots = new Map<
+		string,
+		{ readonly sessions: readonly AgentCatalogSession[]; readonly observedAt: number }
+	>();
 	private readonly savedSessions: SavedAgentSessions;
 	private readonly reconciling = new Map<string, Promise<DesktopAgentDelivery>>();
 	private readonly checkingAcp = new Map<string, Promise<DesktopAcpDeliveryCheckResult>>();
+	// Keep the last few turns available for a renderer that missed the final poll.
+	private readonly finishedTurns = new Map<string, ChatTurnBuffer>();
 	private readonly active = new Map<
 		string,
-		{ readonly controller: AbortController; readonly registration: string; delivery: DesktopAgentDelivery }
+		{
+			readonly controller: AbortController;
+			readonly registration: string;
+			readonly turn: ChatTurnBuffer;
+			settled: Promise<unknown>;
+			delivery: DesktopAgentDelivery;
+		}
 	>();
 
 	constructor(private readonly dependencies: BridgeDependencies) {
@@ -251,47 +273,65 @@ export class DesktopAgentBridge {
 		if (client === "codex" || client === "opencode" || client === "antigravity") {
 			if (client !== "codex" && context.local && (!page || "database" in page.state)) {
 				const after = page && "database" in page.state ? page.state.database : undefined;
-				const found = await listDatabaseSessions(context.files, client, cwd, PAGE_SIZE + 1, after);
-				if (after || found.length > 0) {
-					const next = found.length > PAGE_SIZE ? found[PAGE_SIZE - 1] : undefined;
-					return {
-						sessions: found.slice(0, PAGE_SIZE).map((session) =>
-							this.select({
-								session,
-								registration,
-								scopeKey: key,
-								databaseSession: session,
-							}),
-						),
-						nextCursor: next ? this.cursors.issue({ scopeKey: key, state: { database: next } }, 128) : undefined,
-					};
+				try {
+					const found = await listDatabaseSessions(context.files, client, cwd, PAGE_SIZE + 1, after);
+					if (after || found.length > 0) {
+						const next = found.length > PAGE_SIZE ? found[PAGE_SIZE - 1] : undefined;
+						return {
+							sessions: found.slice(0, PAGE_SIZE).map((session) =>
+								this.select({
+									session,
+									registration,
+									scopeKey: key,
+									databaseSession: session,
+								}),
+							),
+							nextCursor: next
+								? this.cursors.issue({ scopeKey: key, state: { database: next } }, 128)
+								: undefined,
+						};
+					}
+				} catch (error) {
+					if (after) throw error;
+					// A first-page database failure can still be recovered from the live ACP catalog.
 				}
 			}
 			const native = page && "native" in page.state ? page.state.native : undefined;
-			const result =
-				client === "codex"
-					? await this.codexPage(context, native)
-					: await readAcpCatalog(
-							await context.open(buildAgentProcess({ client, cwd, executable: context.executable })),
-							client,
-							cwd,
-							native,
-						).catch((error: unknown) => {
-							if (error instanceof AcpSessionListUnsupported) {
-								throw new Error(
-									mainT(
-										context.local ? "agentBridge.acpListUnavailable" : "agentBridge.acpRemoteListUnavailable",
-									),
-								);
-							}
-							throw error;
-						});
-			return {
-				sessions: result.sessions.map((session) => this.select({ session, registration, scopeKey: key })),
-				nextCursor: result.nextCursor
-					? this.cursors.issue({ scopeKey: key, state: { native: result.nextCursor } }, 128)
-					: undefined,
-			};
+			try {
+				const result =
+					client === "codex"
+						? await this.codexPage(context, native)
+						: await readAcpCatalog(
+								await context.open(buildAgentProcess({ client, cwd, executable: context.executable })),
+								client,
+								cwd,
+								native,
+							).catch((error: unknown) => {
+								if (error instanceof AcpSessionListUnsupported) {
+									throw new Error(
+										mainT(
+											context.local
+												? "agentBridge.acpListUnavailable"
+												: "agentBridge.acpRemoteListUnavailable",
+										),
+									);
+								}
+								throw error;
+							});
+				if (!native) this.rememberCatalog(key, client, result.sessions);
+				return {
+					sessions: result.sessions.map((session) => this.select({ session, registration, scopeKey: key })),
+					nextCursor: result.nextCursor
+						? this.cursors.issue({ scopeKey: key, state: { native: result.nextCursor } }, 128)
+						: undefined,
+				};
+			} catch (error) {
+				if (!native) {
+					const fallback = await this.catalogFallback(context, client, registration);
+					if (fallback) return fallback;
+				}
+				throw error;
+			}
 		}
 		const found =
 			page && "files" in page.state
@@ -306,6 +346,88 @@ export class DesktopAgentBridge {
 				offset < found.files.length
 					? this.cursors.issue({ scopeKey: key, state: { files: found.files, offset } }, 128)
 					: undefined,
+		};
+	}
+
+	async create(scope: DesktopAgentScope): Promise<DesktopAgentSession> {
+		if (scope.client !== "opencode" && scope.client !== "antigravity") {
+			throw new Error(mainT("agentBridge.createUnsupported"));
+		}
+		const context = await this.resolve(scope);
+		const process = await context.open(
+			buildAgentProcess({ client: scope.client, cwd: context.cwd, executable: context.executable }),
+		);
+		const session = await createAcpSession(process, scope.client, { cwd: context.cwd });
+		try {
+			const selection = {
+				session: {
+					externalSessionId: session.externalSessionId,
+					cwd: context.cwd,
+					model: session.model,
+					stateFreshness: "live_rpc" as const,
+					observedAt: Date.now(),
+				},
+				registration: context.registration,
+				scopeKey: context.key,
+			};
+			this.rememberCatalog(context.key, scope.client, [
+				...(this.catalogSnapshots.get(`${context.key}:${scope.client}`)?.sessions ?? []),
+				selection.session,
+			]);
+			return this.select(selection);
+		} finally {
+			await session.close();
+		}
+	}
+
+	private rememberCatalog(
+		key: string,
+		client: DesktopAgentScope["client"],
+		sessions: readonly AgentCatalogSession[],
+	): void {
+		this.catalogSnapshots.set(`${key}:${client}`, { sessions, observedAt: Date.now() });
+		if (this.catalogSnapshots.size > 64)
+			this.catalogSnapshots.delete(this.catalogSnapshots.keys().next().value ?? "");
+	}
+
+	private async catalogFallback(
+		context: ScopeContext,
+		client: DesktopAgentScope["client"],
+		registration: string,
+	): Promise<DesktopAgentCatalog | undefined> {
+		if (context.local && (client === "opencode" || client === "antigravity")) {
+			try {
+				const found = await listDatabaseSessions(context.files, client, context.cwd, PAGE_SIZE + 1);
+				if (found.length > 0) {
+					const next = found.length > PAGE_SIZE ? found[PAGE_SIZE - 1] : undefined;
+					return {
+						sessions: found.slice(0, PAGE_SIZE).map((session) =>
+							this.select({
+								session,
+								registration,
+								scopeKey: context.key,
+								databaseSession: session,
+							}),
+						),
+						nextCursor: next
+							? this.cursors.issue({ scopeKey: context.key, state: { database: next } }, 128)
+							: undefined,
+					};
+				}
+			} catch {
+				// A broken local database must not hide a previously successful live catalog.
+			}
+		}
+		const cached = this.catalogSnapshots.get(`${context.key}:${client}`);
+		if (!cached || cached.observedAt + CATALOG_SNAPSHOT_TTL < Date.now()) return undefined;
+		return {
+			sessions: cached.sessions.map((session) =>
+				this.select({
+					session: { ...session, stateFreshness: "cached_snapshot", observedAt: cached.observedAt },
+					registration,
+					scopeKey: context.key,
+				}),
+			),
 		};
 	}
 
@@ -415,6 +537,50 @@ export class DesktopAgentBridge {
 		return context.open(buildAgentProcess({ client: "codex", cwd: context.cwd, executable: context.executable }));
 	}
 
+	async models(scope: DesktopAgentScope, selectionId: string) {
+		const context = await this.resolve(scope);
+		const { selection, targetId } = this.getSelection(selectionId, context.registration);
+		if (context.key !== selection.scopeKey) throw new Error(mainT("agentBridge.projectMoved"));
+		if (selection.historyOnly) throw new Error(mainT("agentBridge.archiveReadOnly"));
+		if (selection.databaseSession?.readOnly) throw new Error(mainT("agentBridge.desktopSessionReadOnly"));
+		if (this.active.has(targetId)) throw new Error(mainT("agentBridge.sessionBusy"));
+		const { client } = scope;
+		const { cwd, executable } = context;
+		const { externalSessionId } = selection.session;
+		if (client === "codex") return readCodexModels(await this.openCodexProcess(context), cwd, externalSessionId);
+		if (client !== "opencode" && client !== "antigravity") throw new Error(mainT("agentBridge.modelUnsupported"));
+		if (selection.databaseSession) await checkDatabaseSession(context.files, cwd, selection.databaseSession);
+		if (client === "opencode" && selection.databaseSession && !selection.session.model) {
+			try {
+				const history = await readDatabaseHistory(context.files, cwd, selection.databaseSession);
+				if (history?.model) {
+					return { current: history.model, options: [{ id: history.model, label: history.model }] };
+				}
+			} catch {
+				// Continue to ACP so a live model directory can still recover this session.
+			}
+		}
+		try {
+			const child = await context.open(buildAgentProcess({ client, cwd, executable }));
+			return await readAcpModels(child, client, cwd, externalSessionId);
+		} catch (error) {
+			if (client !== "opencode") throw error;
+			const knownModel = selection.session.model;
+			if (knownModel) return { current: knownModel, options: [{ id: knownModel, label: knownModel }] };
+			if (selection.databaseSession) {
+				try {
+					const history = await readDatabaseHistory(context.files, cwd, selection.databaseSession);
+					if (history?.model) {
+						return { current: history.model, options: [{ id: history.model, label: history.model }] };
+					}
+				} catch {
+					// Preserve the original ACP failure when the historical store cannot be read.
+				}
+			}
+			throw error;
+		}
+	}
+
 	async history(scope: DesktopAgentScope, selectionId: string): Promise<AgentSessionHistory> {
 		const context = await this.resolve(scope, scope.hostId === null && scope.client !== "codex");
 		const { selection } = this.getSelection(selectionId, context.registration);
@@ -503,7 +669,7 @@ export class DesktopAgentBridge {
 			? "deactivated_readonly"
 			: selection.databaseSession
 				? "cached_snapshot"
-				: "live_rpc";
+				: (selection.session.stateFreshness ?? "live_rpc");
 		return {
 			selectionId: this.sessions.issue(selection, 6_000),
 			targetId,
@@ -518,7 +684,7 @@ export class DesktopAgentBridge {
 			historyOnly: selection.historyOnly || undefined,
 			stateFreshness,
 			writerLockState: "unknown" as const,
-			observedAt: Date.now(),
+			observedAt: selection.session.observedAt ?? Date.now(),
 		};
 	}
 
@@ -527,7 +693,7 @@ export class DesktopAgentBridge {
 			throw new Error(mainT("agentBridge.clientUnavailable", { client: scope.client }));
 		}
 		const [hosts, projects] = await Promise.all([this.dependencies.hosts(), this.dependencies.projects()]);
-		const project = projects.find((entry) => entry.path === scope.project);
+		const project = projects.find((entry) => samePath(entry.path, scope.project));
 		if (!project) throw new Error(mainT("agentBridge.projectRequired"));
 		const location = parseProjectLocation(project.path);
 		const hostId = location.kind === "ssh" ? location.hostId : null;
@@ -630,6 +796,20 @@ export class DesktopAgentBridge {
 	private latest(store: AgentTaskStore): DesktopAgentDelivery | null {
 		const attempt = this.latestAttempt(store);
 		return attempt ? snapshot(attempt) : null;
+	}
+
+	async chatStatus(
+		scope: DesktopAgentScope,
+		selectionId: string,
+		requestId?: string,
+	): Promise<DesktopAgentChatStatus | null> {
+		const delivery = await this.status(scope, selectionId, requestId);
+		if (!delivery?.targetId) return null;
+		const active = this.active.get(delivery.targetId);
+		const turn =
+			active?.delivery.requestId === delivery.requestId ? active.turn : this.finishedTurns.get(delivery.targetId);
+		if (turn?.requestId !== delivery.requestId) return { delivery, messages: [], truncated: false };
+		return { delivery, messages: turn.messages, truncated: turn.truncated };
 	}
 
 	async status(
@@ -758,13 +938,22 @@ export class DesktopAgentBridge {
 		return snapshot(attempt);
 	}
 
-	async send(request: DesktopAgentSend): Promise<DesktopAgentDelivery> {
+	async send(request: DesktopAgentSend, readOnly = false): Promise<DesktopAgentDelivery> {
 		const { scope, selectionId, prompt, requestId, checkedUnconfirmedRequestId, expectedStateRevision } = request;
+		if (readOnly && scope.client !== "codex") throw new Error(mainT("projectCollaborationExternalReadOnly"));
 		const { registration, host } = await this.registration(scope);
 		const { selection, targetId, store } = this.getSelection(selectionId, registration);
 		if (request.targetId && request.targetId !== targetId) throw new Error(mainT("agentBridge.staleState"));
 		if (selection.historyOnly) throw new Error(mainT("agentBridge.archiveReadOnly"));
 		if (selection.databaseSession?.readOnly) throw new Error(mainT("agentBridge.desktopSessionReadOnly"));
+		if (
+			(request.model || request.reasoningEffort) &&
+			scope.client !== "codex" &&
+			scope.client !== "opencode" &&
+			scope.client !== "antigravity"
+		) {
+			throw new Error(mainT("agentBridge.modelUnsupported"));
+		}
 		const running = this.active.get(targetId)?.delivery;
 		const earlier = running?.requestId === requestId ? running : this.readDelivery(store, requestId);
 		if (earlier) {
@@ -793,11 +982,23 @@ export class DesktopAgentBridge {
 			return resolved;
 		};
 		const externalSessionId = selection.session.externalSessionId;
-		const presentApproval = this.dependencies.approvals?.forDelivery(
-			{ scope, requestId, hostLabel: host?.label, sessionTitle: selection.session.title || externalSessionId },
-			() => this.clientAvailable(client),
-		);
+		const approvalMode = this.dependencies.approvalMode?.() ?? "review";
+		const presentApproval = readOnly
+			? undefined
+			: approvalMode === "deny"
+				? undefined
+				: this.dependencies.approvals?.forDelivery(
+						{
+							scope,
+							requestId,
+							hostLabel: host?.label,
+							sessionTitle: selection.session.title || externalSessionId,
+						},
+						() => this.clientAvailable(client),
+					);
 		const execution = {
+			settled: Promise.resolve() as Promise<unknown>,
+			turn: new ChatTurnBuffer(requestId),
 			controller: new AbortController(),
 			registration,
 			delivery: {
@@ -818,6 +1019,9 @@ export class DesktopAgentBridge {
 		const runningTask = executeAgentTask(store, {
 			client,
 			cwd,
+			acpModel: client === "opencode" || client === "antigravity" ? request.model : undefined,
+			codexModel: client === "codex" ? request.model : undefined,
+			reasoningEffort: request.reasoningEffort,
 			dshProvider: client === "dsh" ? selection.session.modelProvider : undefined,
 			dshModel: client === "dsh" ? selection.session.model : undefined,
 			requestId,
@@ -828,6 +1032,7 @@ export class DesktopAgentBridge {
 			requestApproval:
 				presentApproval &&
 				(async (details, signal) => {
+					if (approvalMode === "review" && details.reviewable === true) return true;
 					const checkRegistration = () =>
 						this.registration(scope).then(
 							(current) => current.registration === registration,
@@ -888,20 +1093,49 @@ export class DesktopAgentBridge {
 					);
 				},
 			},
-			emit: ({ event }, attempt) => {
+			emit: (frame, attempt) => {
+				execution.turn.append(frame);
+				const { event } = frame;
 				const tool = event.type === "tool_started" ? event.toolName : execution.delivery.toolName;
 				execution.delivery = snapshot(attempt, true, tool);
 			},
 		});
 		this.active.set(targetId, execution);
-		void runningTask
+		execution.settled = runningTask
 			.catch(() => {
 				// A claimed record without a terminal write is recovered as unconfirmed by status().
 			})
 			.finally(() => {
 				this.active.delete(targetId);
+				this.finishedTurns.delete(targetId);
+				this.finishedTurns.set(targetId, execution.turn);
+				if (this.finishedTurns.size > 12) {
+					const oldest = this.finishedTurns.keys().next().value;
+					if (oldest) this.finishedTurns.delete(oldest);
+				}
 			});
 		return execution.delivery;
+	}
+
+	/** Host-only collaboration execution, sharing the normal send gate and durable receipts. */
+	async runCollaboration(
+		request: DesktopAgentSend,
+		access: "read" | "write",
+		signal: AbortSignal,
+	): Promise<DesktopAgentDelivery> {
+		signal.throwIfAborted();
+		const initial = await this.send(request, access === "read");
+		const execution = initial.targetId ? this.active.get(initial.targetId) : undefined;
+		if (!execution || execution.delivery.requestId !== request.requestId) return initial;
+		const abort = () => execution.controller.abort(signal.reason);
+		signal.addEventListener("abort", abort, { once: true });
+		try {
+			if (signal.aborted) abort();
+			await execution.settled;
+			return (await this.status(request.scope, request.selectionId, request.requestId)) ?? execution.delivery;
+		} finally {
+			signal.removeEventListener("abort", abort);
+		}
 	}
 
 	private readDelivery(store: AgentTaskStore, requestId: string): DesktopAgentDelivery | undefined {

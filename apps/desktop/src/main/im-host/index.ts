@@ -1,3 +1,4 @@
+import { electronProxyResolver, resolveChildProcessProxyEnv } from "../child-process-proxy.js";
 import { DEFAULT_IM_CONVERSATION_CWD } from "../ipc/fs.js";
 import { getAppLogger } from "../logger.js";
 import { probeModelProvider } from "../models/probe.js";
@@ -46,7 +47,6 @@ import type {
 } from "./host-protocol.js";
 import { LogBuffer } from "./log-buffer.js";
 import { archiveLegacyFiles, detectLegacyImGateway, type LegacyDetection } from "./migration.js";
-import { electronProxyResolver, resolveSidecarProxyEnv } from "./proxy-env.js";
 import { type SidecarConfig, SidecarManager } from "./sidecar-manager.js";
 import { detectSignalCli } from "./signal-cli-locator.js";
 import { applyStatePatch, defaultImStatePath, type ImStateFile, loadImState, saveImState } from "./state-store.js";
@@ -1332,7 +1332,7 @@ export class ImHost {
 	 * credential at a glance.
 	 */
 	private async refreshProxyEnv(): Promise<void> {
-		const resolved = await resolveSidecarProxyEnv(electronProxyResolver);
+		const resolved = await resolveChildProcessProxyEnv(electronProxyResolver, process.env, "https://discord.com");
 		this.proxyEnv = resolved.env;
 		if (resolved.source === "system") {
 			this.appendLog("info", `sidecar proxy: following system proxy ${resolved.proxy}`);

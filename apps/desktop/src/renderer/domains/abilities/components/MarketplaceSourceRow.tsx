@@ -13,9 +13,6 @@ type FailedStatusKey =
 	| "abilities:sources.status.failed";
 
 function failedStatusKey(snapshot?: OpenMarketplaceSourceSnapshot): FailedStatusKey {
-	// 版本过旧要盖过「正在显示缓存」：缓存能不能继续用是次要的，升级才是唯一出路。
-	if (snapshot?.error === "app-outdated") return "abilities:sources.status.appOutdated";
-	if (snapshot?.marketplaceVersion) return "abilities:sources.status.cached";
 	switch (snapshot?.error) {
 		case "auth-required":
 			return "abilities:sources.status.authRequired";
@@ -25,6 +22,10 @@ function failedStatusKey(snapshot?: OpenMarketplaceSourceSnapshot): FailedStatus
 			return "abilities:sources.status.notFound";
 		case "rate-limited":
 			return "abilities:sources.status.rateLimited";
+		case "app-outdated":
+			return "abilities:sources.status.appOutdated";
+		case "sync-failed":
+			return snapshot.marketplaceVersion ? "abilities:sources.status.cached" : "abilities:sources.status.failed";
 		default:
 			return "abilities:sources.status.failed";
 	}

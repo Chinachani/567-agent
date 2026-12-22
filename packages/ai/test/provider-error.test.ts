@@ -314,4 +314,56 @@ describe("normalizeProviderError", () => {
 			retryAfterMs: 1_000,
 		});
 	});
+
+	it("reads millisecond retry headers and preserves them as safe diagnostics", () => {
+		const source = Object.assign(new Error("temporary provider failure"), {
+			status: 503,
+			responseHeaders: {
+				"retry-after-ms": "1750",
+				"x-ratelimit-reset-after": "4",
+				"x-request-id": "req-ms",
+			},
+		});
+
+		expect(normalizeProviderError(source, model)).toMatchObject({
+			retryAfterMs: 1_750,
+			responseHeaders: {
+				"retry-after-ms": "1750",
+				"x-ratelimit-reset-after": "4",
+				"x-request-id": "req-ms",
+			},
+		});
+	});
+
+	it("honors a provider x-should-retry=false decision without dropping Retry-After", () => {
+		const source = Object.assign(new Error("server is busy"), {
+			status: 503,
+			responseHeaders: {
+				"x-should-retry": "false",
+				"retry-after": "2",
+			},
+		});
+
+		expect(normalizeProviderError(source, model)).toMatchObject({
+			code: "AI_TRANSPORT_FAILED",
+			retryable: false,
+			retryAfterMs: 2_000,
+		});
+	});
+
+	it.each(["credit_balance_exhausted", "organization_spend_limit_exceeded", "usage_limit_reached"] as const)(
+		"does not retry explicit provider billing code %s",
+		(providerCode) => {
+			const source = Object.assign(new Error("provider rejected the request"), {
+				status: 429,
+				code: providerCode,
+			});
+
+			expect(normalizeProviderError(source, model)).toMatchObject({
+				code: "AI_BILLING_REQUIRED",
+				retryable: false,
+				providerCode,
+			});
+		},
+	);
 });

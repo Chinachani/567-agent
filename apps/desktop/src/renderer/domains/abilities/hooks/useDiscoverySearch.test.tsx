@@ -153,3 +153,83 @@ it("does not start downloading if the page closes before its first paint", async
 	expect(search).not.toHaveBeenCalled();
 	expect(cancel).toHaveBeenCalledOnce();
 });
+
+it("reuses completed pages when navigating back without starting another discovery scan", async () => {
+	vi.useFakeTimers();
+	vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+	const frames: FrameRequestCallback[] = [];
+	vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+		frames.push(callback);
+		return frames.length;
+	});
+	let publish!: (value: OpenMarketplaceDiscoverySearch) => void;
+	const resolves: Array<(value: OpenMarketplaceDiscoverySearch) => void> = [];
+	const search = vi.fn().mockImplementation(
+		() => new Promise<OpenMarketplaceDiscoverySearch>((resolve) => resolves.push(resolve)),
+	);
+	const cancel = vi.fn().mockResolvedValue(undefined);
+	vi.stubGlobal("vetta", {
+		abilities: {
+			searchDiscovery: search,
+			cancelDiscoverySearch: cancel,
+			onDiscoverySearchUpdated: (listener: typeof publish) => {
+				publish = listener;
+				return () => undefined;
+			},
+		},
+	});
+	const view = renderHook(() => useDiscoverySearch(snapshots, { keyword: "cached", filters: {} }, true));
+	await act(async () => {
+		frames.shift()?.(1);
+		frames.shift()?.(2);
+	});
+	expect(search).toHaveBeenCalledOnce();
+
+	const first = {
+		requestId: search.mock.calls[0][0],
+		sourceId: "official",
+		abilities: [],
+		progress: {
+			revision: "a".repeat(40),
+			version: "v2",
+			matched: 120,
+			scanned: 1000,
+			total: 1000,
+			running: false,
+			complete: true,
+			failures: [],
+		},
+	} satisfies OpenMarketplaceDiscoverySearch;
+	await act(async () => {
+		publish(first);
+		resolves[0](first);
+		await Promise.resolve();
+	});
+
+	await act(async () => {
+		view.result.current.next();
+	});
+	await act(async () => {
+		frames.shift()?.(3);
+		frames.shift()?.(4);
+	});
+	expect(search).toHaveBeenCalledTimes(2);
+	expect(search.mock.calls[1][2]).toMatchObject({ keyword: "cached", offset: 60, limit: 60 });
+	const second = {
+		...first,
+		requestId: search.mock.calls[1][0],
+	};
+	await act(async () => {
+		publish(second);
+		resolves[1](second);
+		await Promise.resolve();
+	});
+	expect(view.result.current.pageNumber).toBe(2);
+
+	await act(async () => {
+		view.result.current.previous();
+	});
+	expect(view.result.current.pageNumber).toBe(1);
+	expect(view.result.current.running).toBe(false);
+	expect(search).toHaveBeenCalledTimes(2);
+});

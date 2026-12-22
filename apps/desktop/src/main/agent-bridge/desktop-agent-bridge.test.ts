@@ -19,6 +19,141 @@ import { openSshAgentProcess } from "./ssh-line-process.js";
 
 beforeAll(() => initializeMainMessages("en"));
 
+it("runs collaboration through durable receipts and enforces Codex read-only without approving writes", async () => {
+	const cwd = await directory();
+	const root = await directory();
+	const onPrompt = vi.fn();
+	const observe = vi.fn();
+	const approvals = new DesktopAgentApprovalBroker(() => true);
+	const bridge = new DesktopAgentBridge({
+		root,
+		canSend: () => true,
+		approvals,
+		projects: async () => [{ path: cwd }],
+		hosts: async () => [],
+		clients: () => TEST_CLIENTS,
+		execution: () => ({ files: localSessionFiles, open: async (spec) => localProcess(spec, { onPrompt, observe }) }),
+	});
+	const scope = { project: cwd, hostId: null, client: "codex" } as const;
+	const [session] = (await bridge.catalog(scope)).sessions;
+	const request = {
+		scope,
+		selectionId: session!.selectionId,
+		targetId: session!.targetId,
+		requestId: REQUEST,
+		prompt: "Review only",
+	};
+	const result = await bridge.runCollaboration(request, "read", new AbortController().signal);
+	expect(result.status).toBe("completed");
+	expect(observe.mock.calls.find(([method]) => method === "thread/resume")?.[1]).toMatchObject({
+		sandbox: "read-only",
+		approvalPolicy: "never",
+	});
+	expect(observe.mock.calls.find(([method]) => method === "turn/start")?.[1]?.approvalPolicy).toBeUndefined();
+	await expect(bridge.runCollaboration(request, "read", new AbortController().signal)).resolves.toMatchObject({
+		status: "completed",
+	});
+	expect(onPrompt).toHaveBeenCalledTimes(1);
+	bridge.stop();
+});
+
+it("accepts an equivalent registered project path when resolving a bridge scope", async () => {
+	const cwd = await directory();
+	const root = await directory();
+	const bridge = new DesktopAgentBridge({
+		root,
+		canSend: () => true,
+		projects: async () => [{ path: `${cwd}/` }],
+		hosts: async () => [],
+		clients: () => TEST_CLIENTS,
+		execution: () => ({ files: localSessionFiles, open: async (spec) => localProcess(spec, { onPrompt: () => {} }) }),
+	});
+
+	await expect(bridge.catalog({ project: cwd, hostId: null, client: "codex" })).resolves.toMatchObject({
+		sessions: [{ displayId: ID }],
+	});
+	bridge.stop();
+});
+
+it("keeps the last local catalog visible when a later session listing times out", async () => {
+	const cwd = await directory();
+	const root = await directory();
+	let unavailable = false;
+	const open = vi.fn(async (spec: AgentProcessSpec) => {
+		if (unavailable) throw new Error("thread/list timed out");
+		return localProcess(spec, { onPrompt: () => {} });
+	});
+	const bridge = new DesktopAgentBridge({
+		root,
+		canSend: () => true,
+		projects: async () => [{ path: cwd }],
+		hosts: async () => [],
+		clients: () => TEST_CLIENTS,
+		execution: () => ({ files: localSessionFiles, open }),
+	});
+	const first = await bridge.catalog({ project: cwd, hostId: null, client: "codex" });
+	unavailable = true;
+	const second = await bridge.catalog({ project: cwd, hostId: null, client: "codex" });
+	expect(second.sessions).toHaveLength(1);
+	expect(second.sessions[0]).toMatchObject({
+		displayId: first.sessions[0]!.displayId,
+		stateFreshness: "cached_snapshot",
+		observedAt: first.sessions[0]!.observedAt,
+	});
+	bridge.stop();
+});
+
+it("settles only the cancelled collaboration request before releasing its process", async () => {
+	const cwd = await directory();
+	const root = await directory();
+	const onPrompt = vi.fn();
+	const bridge = new DesktopAgentBridge({
+		root,
+		canSend: () => true,
+		projects: async () => [{ path: cwd }],
+		hosts: async () => [],
+		clients: () => TEST_CLIENTS,
+		execution: () => ({
+			files: localSessionFiles,
+			open: async (spec) => {
+				const base = localProcess(spec, { onPrompt, requestPermissionAfterAdmission: () => {} });
+				let notify: ((line: string) => void) | undefined;
+				return {
+					...base,
+					onLine(listener) {
+						notify = listener;
+						return base.onLine(listener);
+					},
+					async writeLine(line) {
+						const frame = JSON.parse(line);
+						if (frame.method !== "turn/interrupt") return base.writeLine(line);
+						queueMicrotask(() => {
+							notify?.(JSON.stringify({ jsonrpc: "2.0", id: frame.id, result: {} }));
+							notify?.(
+								JSON.stringify({
+									jsonrpc: "2.0",
+									method: "turn/completed",
+									params: { threadId: ID, turn: { id: "turn1", status: "interrupted" } },
+								}),
+							);
+						});
+					},
+				};
+			},
+		}),
+	});
+	const scope = { project: cwd, hostId: null, client: "codex" } as const;
+	const [session] = (await bridge.catalog(scope)).sessions;
+	const controller = new AbortController();
+	const request = { scope, selectionId: session!.selectionId, requestId: REQUEST, prompt: "Review only" };
+	const running = bridge.runCollaboration(request, "read", controller.signal);
+	await vi.waitFor(() => expect(onPrompt).toHaveBeenCalledOnce());
+	controller.abort();
+	await expect(running).resolves.toMatchObject({ status: "cancelled" });
+	expect((await bridge.status(scope, session!.selectionId, REQUEST))?.status).toBe("cancelled");
+	bridge.stop();
+});
+
 const trash: string[] = [];
 const HOST: SshHost = { id: "host-a", label: "Build host", target: "build", source: "manual" };
 const ID = "aa729b39-879a-4dfc-8387-90435fab08c8";
@@ -59,7 +194,7 @@ it("discovers OpenCode legacy sessions during migration, paginates, and reads hi
 			CREATE TABLE kv (key TEXT, value TEXT);
 			INSERT INTO message VALUES ('msg', 'legacy-0', 1, '{"role":"assistant","modelID":"example","providerID":"local","cost":0.012,"tokens":{"input":8,"cache":{"read":0}}}');
 			INSERT INTO part VALUES ('part-1', 'msg', 'legacy-0', '{"type":"text","text":"legacy answer"}');
-			INSERT INTO part VALUES ('part-2', 'msg', 'legacy-0', '{"type":"tool","tool":"read"}');
+			INSERT INTO part VALUES ('part-2', 'msg', 'legacy-0', '{"type":"tool","tool":"read","state":{"input":{"filePath":"notes.md"},"output":"Hello","status":"completed"}}');
 			INSERT INTO session_message VALUES ('legacy-1', 'assistant', 1, '{"model":{"id":"other","providerID":"test"},"time":{"created":1700000000000},"content":[{"type":"text","text":"migrated answer"}],"cost":0,"tokens":{"input":12,"cache":{"read":4,"write":0}}}');
 		`);
 		const add = database.prepare("INSERT INTO session VALUES (?, ?, ?, ?, ?, ?)");
@@ -91,6 +226,7 @@ it("discovers OpenCode legacy sessions during migration, paginates, and reads hi
 		expect(legacyHistory).toMatchObject({
 			model: "example",
 			modelProvider: "local",
+			usageSummary: { own: { turnsWithUsage: 1, complete: true, usage: { inputTokens: 8 } } },
 			messages: [
 				{
 					role: "assistant",
@@ -101,9 +237,14 @@ it("discovers OpenCode legacy sessions during migration, paginates, and reads hi
 					estimatedCostUsd: 0.012,
 					usage: { inputTokens: 8, cachedReadTokens: 0 },
 				},
-				{ role: "tool", text: "read" },
+				{ role: "tool", toolName: "read", text: expect.stringContaining("Hello") },
 			],
 		});
+		expect(await bridge.models(scope, legacy.selectionId)).toEqual({
+			current: "example",
+			options: [{ id: "example", label: "example" }],
+		});
+		expect(legacyHistory.messages[1]?.text).toContain("notes.md");
 		expect(legacyHistory.messages[1]?.estimatedCostUsd).toBeUndefined();
 		expect(first.nextCursor).toBeTruthy();
 		await expect(bridge.catalog(scope, first.nextCursor)).resolves.toMatchObject({
@@ -180,7 +321,16 @@ it("discovers Antigravity desktop history by local file URI and prevents deliver
 		transcript,
 		[
 			JSON.stringify({ type: "USER_INPUT", content: "a".repeat(8 * 1024 * 1024) }),
-			JSON.stringify({ type: "USER_INPUT", content: "hello" }),
+			JSON.stringify({
+				type: "USER_INPUT",
+				content: `<USER_REQUEST>
+hello
+</USER_REQUEST>
+<ADDITIONAL_METADATA>hidden</ADDITIONAL_METADATA>
+<USER_SETTINGS_CHANGE>
+The user changed setting \`Model Selection\` from None to Gemini 4 Hydrogen (High). No need to comment.
+</USER_SETTINGS_CHANGE>`,
+			}),
 			JSON.stringify({
 				source: "MODEL",
 				type: "PLANNER_RESPONSE",
@@ -191,6 +341,7 @@ it("discovers Antigravity desktop history by local file URI and prevents deliver
 				cache_read_tokens: 0,
 				created_at: "2026-11-30T19:27:00Z",
 			}),
+			JSON.stringify({ type: "RUN_COMMAND", source: "MODEL", content: "git status" }),
 			'{"type":"USER_INPUT","content":"still writing',
 		].join("\n"),
 	);
@@ -216,15 +367,18 @@ it("discovers Antigravity desktop history by local file URI and prevents deliver
 	const selected = page.sessions[0]!;
 	await expect(bridge.history(scope, selected.selectionId)).resolves.toMatchObject({
 		truncated: true,
+		model: "Gemini 4 Hydrogen (High)",
 		messages: [
 			{ role: "user", text: "hello" },
 			{ role: "thinking", text: "reasoning" },
 			{
 				role: "assistant",
 				text: "answer",
+				model: "Gemini 4 Hydrogen (High)",
 				at: Date.parse("2026-11-30T19:27:00Z"),
 				usage: { inputTokens: 32, outputTokens: 5, cachedReadTokens: 0 },
 			},
+			{ role: "tool", toolName: "run_command", text: "git status" },
 		],
 	});
 	await bridge.setSaved(scope, selected.selectionId, true);
@@ -233,8 +387,9 @@ it("discovers Antigravity desktop history by local file URI and prevents deliver
 	expect(saved).toMatchObject([{ displayId: ID, title: "Desktop conversation", readOnly: true }]);
 	await expect(
 		restarted.send({ scope, selectionId: saved[0]!.selectionId, requestId: REQUEST, prompt: "Test" }),
-	).rejects.toThrow(/original client/);
-	await expect(restarted.assertSendReady(scope, saved[0]!.selectionId)).rejects.toThrow(/original client/);
+	).rejects.toThrow(/new agy CLI session/u);
+	await expect(restarted.models(scope, saved[0]!.selectionId)).rejects.toThrow(/Antigravity Desktop session/);
+	await expect(restarted.assertSendReady(scope, saved[0]!.selectionId)).rejects.toThrow(/Antigravity Desktop session/);
 	expect(open).not.toHaveBeenCalled();
 	await expect(bridge.assertSendReady(scope, page.sessions[1]!.selectionId)).resolves.toBeUndefined();
 });
@@ -292,6 +447,7 @@ function wire(
 				break;
 			case "thread/list": {
 				expect(request.params.currentAccountOnly).toBe(true);
+				expect(request.params.modelProviders).toEqual([]);
 				if (request.params.ancestorThreadId) {
 					reply({ data: [] });
 					break;
@@ -318,6 +474,18 @@ function wire(
 				});
 				break;
 			}
+			case "model/list":
+				reply({
+					data: [
+						{
+							model: "other",
+							displayName: "Alternative",
+							supportedReasoningEfforts: [{ reasoningEffort: "high" }],
+						},
+						{ model: "removed", hidden: true },
+					],
+				});
+				break;
 			case "thread/read":
 				reply({
 					thread: {
@@ -411,6 +579,11 @@ function wire(
 			case "session/resume":
 				expect(request.params).toEqual(acp ? { sessionId: ID, cwd: spec.cwd, mcpServers: [] } : { sessionId: ID });
 				reply(acp ? { sessionId: ID, cwd: workingDirectory } : {});
+				break;
+			case "session/new":
+				expect(acp).toBe(true);
+				expect(request.params).toMatchObject({ cwd: spec.cwd, mcpServers: [] });
+				reply({ sessionId: ID, cwd: workingDirectory });
 				break;
 			case "session/working-directory/get":
 				reply({ cwd: workingDirectory });
@@ -534,6 +707,33 @@ function localProcess(spec: AgentProcessSpec, options: Parameters<typeof wire>[2
 		kill: async () => {},
 	};
 }
+
+it.each(["opencode", "antigravity"] as const)("creates a new controllable %s ACP session", async (client) => {
+	const cwd = await directory();
+	const root = await directory();
+	const opened = vi.fn();
+	const bridge = new DesktopAgentBridge({
+		canSend: () => true,
+		root,
+		clients: () => [{ id: client, label: client }],
+		hosts: async () => [],
+		projects: async () => [{ path: cwd }],
+		execution: () => ({
+			files: localSessionFiles,
+			open: async (spec) => {
+				opened(spec);
+				return localProcess(spec, { onPrompt: () => {} });
+			},
+		}),
+	});
+
+	const created = await bridge.create({ client, hostId: null, project: cwd });
+	expect(created).toMatchObject({ displayId: ID, sendable: true, readOnly: undefined });
+	expect(opened).toHaveBeenCalledWith(
+		expect.objectContaining({ command: client === "antigravity" ? "agy" : client, args: ["acp"] }),
+	);
+	bridge.stop();
+});
 
 it.each([
 	{ enabled: false, removeProject: false, decision: "decline" },
@@ -673,7 +873,7 @@ it.each(["opencode", "antigravity"] as const)(
 			"session/resume",
 			"session/prompt",
 		]);
-		expect(observe).toHaveBeenCalledWith("initialize", expect.objectContaining({ protocolVersion: 1 }));
+		expect(observe).toHaveBeenCalledWith("initialize", expect.objectContaining({ protocolVersion: 2 }));
 		expect(permission).toHaveBeenCalledWith({ outcome: { outcome: "cancelled" } });
 		canSend = false;
 		await expect(
@@ -1650,6 +1850,13 @@ it("exposes a stable target and rejects a stale cross-agent state revision", asy
 		expect(delivery).toMatchObject({ status: "completed", ackStage: "completed", stateFreshness: "cached_snapshot" });
 		return delivery!;
 	});
+	expect(await bridge.chatStatus(scope, second.sessions[0]!.selectionId, REQUEST)).toMatchObject({
+		delivery: { requestId: REQUEST, targetId: selected.targetId },
+		messages: [{ role: "assistant", text: "已收到" }],
+		truncated: false,
+	});
+	expect(await bridge.chatStatus(scope, selected.selectionId, NEXT)).toBeNull();
+	await expect(bridge.chatStatus({ ...scope, client: "pi" }, selected.selectionId, REQUEST)).rejects.toThrow();
 	expect(completed.stateRevision).toMatch(/^[a-f0-9]{64}$/u);
 	await expect(
 		bridge.send({
@@ -1660,4 +1867,52 @@ it("exposes a stable target and rejects a stale cross-agent state revision", asy
 			prompt: "过期状态",
 		}),
 	).rejects.toThrow(/external session state changed/u);
+});
+
+it("lists Codex models without starting a turn and submits the selected model to this thread only", async () => {
+	const cwd = await directory();
+	const scope = { project: cwd, hostId: null, client: "codex" } as const;
+	const onPrompt = vi.fn();
+	const observe = vi.fn();
+	const bridge = new DesktopAgentBridge({
+		root: await directory(),
+		canSend: () => true,
+		projects: async () => [{ path: cwd }],
+		hosts: async () => [],
+		clients: () => TEST_CLIENTS,
+		execution: () => ({ files: localSessionFiles, open: async (spec) => localProcess(spec, { onPrompt, observe }) }),
+	});
+	const [selected] = (await bridge.catalog(scope)).sessions;
+	const { selectionId } = selected;
+	await expect(bridge.models(scope, selectionId)).resolves.toEqual({
+		current: "gpt-6.1-sol",
+		options: [
+			{
+				id: "other",
+				label: "Alternative",
+				reasoning: { options: [{ id: "high", label: "high" }], default: undefined },
+			},
+		],
+	});
+	expect(onPrompt).not.toHaveBeenCalled();
+	await bridge.send({
+		scope,
+		selectionId,
+		prompt: "test",
+		requestId: REQUEST,
+		model: "other",
+		reasoningEffort: "high",
+	});
+	await vi.waitFor(async () =>
+		expect(await bridge.status(scope, selectionId, REQUEST)).toMatchObject({ status: "completed", model: "other" }),
+	);
+	expect(observe).toHaveBeenCalledWith(
+		"turn/start",
+		expect.objectContaining({ threadId: ID, model: "other", effort: "high" }),
+	);
+	await bridge.send({ scope, selectionId, prompt: "test", requestId: NEXT, model: "removed" });
+	await vi.waitFor(async () =>
+		expect(await bridge.status(scope, selectionId, NEXT)).toMatchObject({ status: "failed" }),
+	);
+	expect(onPrompt).toHaveBeenCalledOnce();
 });

@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Api, type AssistantMessage, type AssistantMessageEvent, EventStream, type Model } from "@567agent/ai";
@@ -24,7 +24,12 @@ import { DesktopRuntimeBackendPool } from "@567agent/runtime-desktop";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getDesktopUserQuestionBroker } from "../conversations/user-question-broker.js";
 import { DesktopRuntimeConfigurationService } from "../runtime-configuration/runtime-configuration-service.js";
+import { DesktopScreenControlService } from "../screen-control/desktop-screen-control-service.js";
+import { createScreenControlTools } from "../screen-control/screen-control-tools.js";
+import { screenPlatform } from "../screen-control/screen-platform.js";
+import { runLocalScreenTurn } from "../screen-control/screen-turn.js";
 import { createDesktopCodingAgentFunctionSource } from "./function-extension-source.js";
+import { createDesktopModelStream } from "./model-stream.js";
 import { createDesktopPromptRuntimeSources } from "./resource-runtime.js";
 
 const TEST_FUNCTION_LOGGER = { warn: vi.fn() };
@@ -38,6 +43,92 @@ describe("Desktop RuntimeHost capabilities", () => {
 		for (const directory of directories.splice(0).reverse()) {
 			await rm(directory, { recursive: true, force: true });
 		}
+	});
+
+	it("injects screen tools on the first request after enabling an open session and never replays its images", async () => {
+		const cwd = await temporaryDirectory("desktop-screen-workspace-");
+		const sessionDir = await temporaryDirectory("desktop-screen-sessions-");
+		const vision: Model<Api> = { ...MODEL, input: ["text", "image"] };
+		const png = Buffer.from("private-virtual-display-contents");
+		const capture = vi.fn(async () => ({
+			png,
+			display: "one",
+			width: 800,
+			height: 500,
+			sample: Buffer.alloc(0),
+			pointerOnly: false,
+		}));
+		const config = { observeEnabled: false, inputEnabled: false };
+		const service = new DesktopScreenControlService({
+			...screenPlatform,
+			openSession: () => undefined,
+			config: () => config,
+			confirm: async () => true,
+			capture,
+			displayIdentity: () => "one",
+		});
+		const requests: string[] = [];
+		const pool = new DesktopRuntimeBackendPool({
+			compositionDefaults: {
+				modelRegistry: modelRegistry(vision),
+				initialModel: vision,
+				initialThinkingLevel: "off",
+				resolveSystemPromptOptions: () => ({ customPrompt: "Base prompt", scenario: "conversation" }),
+				streamFn: createDesktopModelStream({ info: vi.fn() }, (_model, context) => {
+					requests.push(JSON.stringify(context));
+					return new RecordedAssistantStream(
+						requests.length === 2 ? assistantToolCall("screen_observe", {}) : assistantText("done"),
+					);
+				}),
+			},
+		});
+		const runtime = new RuntimeHost({ sessionBackend: pool, getDefaultExecutionMode: () => "full-access" });
+		registerDisposal(runtime, pool);
+		const { sessionId } = await runtime.createSession({
+			cwd,
+			sessionDir,
+			executionMode: "full-access",
+			agent: createCodingAgentRuntimeSessionSelection({
+				scenario: "conversation",
+				sessionRuntimeTools: createScreenControlTools(service),
+			}),
+		});
+		const prompt = () =>
+			runLocalScreenTurn(
+				sessionId,
+				config,
+				() => runtime.getState(sessionId).executionMode === "full-access",
+				() => runtime.prompt(sessionId, { text: "inspect the display" }),
+			);
+		function screenTools(index: number) {
+			return JSON.parse(requests[index])
+				.tools.map((tool: { name: string }) => tool.name)
+				.filter((name: string) => name.startsWith("screen_"));
+		}
+		await prompt();
+		expect(screenTools(0)).toEqual([]);
+		config.observeEnabled = true;
+		await prompt();
+		expect(screenTools(1)).toEqual(["screen_observe", "screen_locate", "screen_stop"]);
+		expect(JSON.parse(requests[1]).systemPrompt).toContain("screen_observe");
+		expect(JSON.parse(requests[1]).systemPrompt).not.toContain("screen_input");
+		expect(capture).toHaveBeenCalledOnce();
+		expect(requests[2]).toContain(png.toString("base64"));
+		config.inputEnabled = true;
+		await prompt();
+		expect(screenTools(3)).toEqual(["screen_observe", "screen_input", "screen_locate", "screen_stop"]);
+		expect(JSON.parse(requests[3]).systemPrompt).toContain("screen_input");
+		await runtime.prompt(sessionId, { text: "a separate turn" });
+		config.observeEnabled = false;
+		await prompt();
+		for (const index of [4, 5]) {
+			expect(screenTools(index)).toEqual([]);
+			expect(JSON.parse(requests[index]).systemPrompt).not.toContain("screen_observe");
+		}
+		const history = await readFile(runtime.getSessionPath(sessionId)!, "utf8");
+		expect(history).toContain("Screen observation");
+		for (const item of [history, JSON.stringify(runtime.getFullHistory(sessionId)), ...requests.slice(3)])
+			expect(item).not.toContain(png.toString("base64"));
 	});
 
 	it("passes plugin prompt, tool and continuation capabilities through the Desktop backend pool", async () => {
@@ -473,11 +564,11 @@ class RecordedAssistantStream extends EventStream<AssistantMessageEvent, Assista
 	}
 }
 
-function modelRegistry(): CodingAgentRuntimeModelSource {
+function modelRegistry(model = MODEL): CodingAgentRuntimeModelSource {
 	return {
 		refresh() {},
-		getAvailable: () => [MODEL],
-		find: (provider, modelId) => (provider === MODEL.provider && modelId === MODEL.id ? MODEL : undefined),
+		getAvailable: () => [model],
+		find: (provider, modelId) => (provider === model.provider && modelId === model.id ? model : undefined),
 		getApiKey: async () => "test-key",
 		setServerToken() {},
 		loadRemoteModels: async () => undefined,

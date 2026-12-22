@@ -39,14 +39,14 @@ afterEach(() => {
 	vi.unstubAllGlobals();
 });
 
-it("persists operation approvals independently of message sending and leaves the default off on save failure", async () => {
+it("persists the ACP permission mode independently of message sending and keeps the default review mode", async () => {
 	initI18n();
 	await i18n.changeLanguage("en");
-	let enabled: boolean | undefined;
-	const get = vi.fn(async () => ({ agentBridgeApprovalEnabled: enabled }));
+	let mode: "review" | "ask" | "deny" = "review";
+	const get = vi.fn(async () => ({ agentBridgeApprovalMode: mode }));
 	const set = vi
-		.fn(async (patch: { agentBridgeApprovalEnabled: boolean }) => {
-			enabled = patch.agentBridgeApprovalEnabled;
+		.fn(async (patch: { agentBridgeApprovalMode: typeof mode }) => {
+			mode = patch.agentBridgeApprovalMode;
 		})
 		.mockRejectedValueOnce(new Error("Write failed"));
 	vi.stubGlobal("agent567", {
@@ -55,28 +55,28 @@ it("persists operation approvals independently of message sending and leaves the
 	});
 	const user = userEvent.setup();
 	const page = render(<AgentBridgePage />);
-	const approvalLabel = "Review external client operations one at a time";
+	const approvalLabel = "External Agent operation access";
 	const sending = screen.getByRole("switch", { name: "Allow messages to external Agents" });
-	const approvals = screen.getByRole<HTMLButtonElement>("switch", { name: approvalLabel });
+	const approvals = screen.getByRole<HTMLSelectElement>("combobox", { name: approvalLabel });
 	await waitFor(() => expect(approvals.disabled).toBe(false));
-	expect(approvals.getAttribute("aria-checked")).toBe("false");
+	expect(approvals.value).toBe("review");
 	expect(sending.getAttribute("aria-checked")).toBe("false");
-	expect(screen.getByText(/Applies to new deliveries started after you turn it on/)).toBeTruthy();
-	await user.click(approvals);
+	expect(screen.getByText(/Review mode automatically allows verified read-only requests/)).toBeTruthy();
+	await user.selectOptions(approvals, "ask");
 	await screen.findByText("Could not save the operation approval setting. Try again.");
-	expect(approvals.getAttribute("aria-checked")).toBe("false");
-	await user.click(approvals);
-	await waitFor(() => expect(approvals.getAttribute("aria-checked")).toBe("true"));
+	expect(approvals.value).toBe("review");
+	await user.selectOptions(approvals, "ask");
+	await waitFor(() => expect(approvals.value).toBe("ask"));
 	expect(sending.getAttribute("aria-checked")).toBe("false");
-	expect(set.mock.calls).toEqual([[{ agentBridgeApprovalEnabled: true }], [{ agentBridgeApprovalEnabled: true }]]);
+	expect(set.mock.calls).toEqual([[{ agentBridgeApprovalMode: "ask" }], [{ agentBridgeApprovalMode: "ask" }]]);
 
 	page.unmount();
 	render(<AgentBridgePage />);
-	const restored = screen.getByRole("switch", { name: approvalLabel });
-	await waitFor(() => expect(restored.getAttribute("aria-checked")).toBe("true"));
-	await user.click(restored);
-	await waitFor(() => expect(restored.getAttribute("aria-checked")).toBe("false"));
-	expect(set).toHaveBeenLastCalledWith({ agentBridgeApprovalEnabled: false });
+	const restored = screen.getByRole<HTMLSelectElement>("combobox", { name: approvalLabel });
+	await waitFor(() => expect(restored.value).toBe("ask"));
+	await user.selectOptions(restored, "deny");
+	await waitFor(() => expect(restored.value).toBe("deny"));
+	expect(set).toHaveBeenLastCalledWith({ agentBridgeApprovalMode: "deny" });
 });
 
 it("distinguishes a missing Codex installation from a project that has no Codex sessions after refresh", async () => {
@@ -413,6 +413,24 @@ it("reads an existing session with sending off, enables a delivery and can still
 	expect(screen.getByText("Contract reviewed")).toBeTruthy();
 });
 
+it("sends a selected model ID to the chosen SSH session from settings", async () => {
+	const models = vi.fn<DesktopAgentBridgeApi["models"]>().mockResolvedValue({
+		options: [{ id: "model-two", label: "Second model" }],
+	});
+	const send = vi.fn<DesktopAgentBridgeApi["send"]>(async ({ requestId, prompt, model }) => ({
+		requestId, prompt, model, status: "completed", updatedAt: 12,
+	}));
+	const { user } = await openPage({ models, send }, true);
+	await user.click(screen.getByRole("button", { name: "Switch model" }));
+	await user.click(await screen.findByRole("button", { name: /Second model/ }));
+	const scope = { client: "codex", project, hostId: "build" };
+	expect(models).toHaveBeenCalledWith(scope, session.selectionId);
+	expect(send).not.toHaveBeenCalled();
+	await user.type(screen.getByRole("textbox", { name: "Message" }), "Review");
+	await user.click(screen.getByRole("button", { name: "Send to this session" }));
+	expect(send).toHaveBeenCalledWith(expect.objectContaining({ scope, selectionId: session.selectionId, model: "model-two" }));
+});
+
 it("groups history and lets users expand message metadata and auxiliary records independently", async () => {
 	const { user } = await openPage({
 		history: async () => {
@@ -447,7 +465,8 @@ it("groups history and lets users expand message metadata and auxiliary records 
 	expect(turn.getByText("Current plan")).toBeTruthy();
 	const reasoning = turn.getByText("Thinking summary");
 	const details = turn.getByText("Message details");
-	expect(reasoning.parentElement?.hasAttribute("open")).toBe(false);
+	const workProcess = reasoning.closest("details");
+	expect(workProcess?.hasAttribute("open")).toBe(false);
 	expect(details.parentElement?.hasAttribute("open")).toBe(false);
 	await user.click(details);
 	const values = within(details.parentElement!);
@@ -455,9 +474,9 @@ it("groups history and lets users expand message metadata and auxiliary records 
 	expect(values.getByText("Cache read tokens").nextElementSibling?.textContent).toBe("0");
 	expect(values.getByText("Cache write tokens").nextElementSibling?.textContent).toBe("Not reported");
 	expect(values.getByText("Cost recorded by OpenCode").nextElementSibling?.textContent).toMatch(/USD\s+0\.012/);
-	await user.click(reasoning);
-	expect(reasoning.parentElement?.hasAttribute("open")).toBe(true);
-	expect(turn.getByText("Tool").parentElement?.hasAttribute("open")).toBe(false);
+	await user.click(workProcess!.querySelector("summary")!);
+	expect(workProcess?.hasAttribute("open")).toBe(true);
+	expect(turn.getByText("Tool").closest("details")).toBe(workProcess);
 });
 
 it("shows saved sessions for a disabled client without exposing its catalog or send form", async () => {

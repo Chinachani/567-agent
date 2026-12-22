@@ -83,3 +83,12 @@ describe("task recovery snapshots", () => {
 		expect(recovery.read("t", "s")).toMatchObject({ truncated: true, state: "completed" });
 	});
 });
+
+it("recovers bounded public thinking independently from answer text", () => {
+	const recovery = new RemotePromptRecovery();
+	recovery.start("t", "s", "f");
+	recovery.record("t", { type: "state", payload: { state: "thinking", text: "摘要" } });
+	recovery.record("t", { type: "state", payload: { state: "thinking", text: "x".repeat(40_000) } });
+	recovery.record("t", { type: "delta", text: "answer" });
+	expect(recovery.read("t", "s")).toMatchObject({ text: "answer", thinking: `摘要${"x".repeat(31_998)}` });
+});

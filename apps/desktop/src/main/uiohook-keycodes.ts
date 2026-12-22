@@ -11,6 +11,7 @@
 // 数值与 uiohook-napi 的一致性由 uiohook-keycodes.test.ts 锁定。
 
 export const UIOHOOK_KEYCODE = {
+	Escape: 0x0001,
 	Ctrl: 0x001d,
 	CtrlRight: 0x0e1d,
 	Alt: 0x0038,

@@ -71,6 +71,8 @@ import { diffConsumedQueueEntries } from "../services/queue-mirror";
 import type { ActiveSessionHandle } from "./session-manager-types";
 
 const DELTA_FLUSH_INTERVAL_MS = 100;
+const STREAMING_STATE_RECONCILE_INTERVAL_MS = 5_000;
+const STREAMING_STATE_MISSES_REQUIRED = 2;
 // Keep a 100ms ceiling rather than rAF: markdown re-parse of the live tail is the
 // expensive work, and a 120Hz display would otherwise commit ~2× more parses.
 
@@ -113,6 +115,9 @@ export function useSessionEventController({ activeSessionRef }: SessionEventCont
 	const quotaRefreshTimerRef = useRef<number | null>(null);
 	const pendingDeltaSessionRef = useRef<string | null>(null);
 	const conversationProjectionRef = useRef(new ConversationProjection());
+	const streamingStateMissesRef = useRef<Map<string, number>>(new Map());
+	const streamingStateRecoveryRef = useRef<Set<string>>(new Set());
+	const streamingStateChecksRef = useRef<Set<string>>(new Set());
 
 	const markPredicting = useCallback(
 		(runtimeId: string, predicting: boolean) => {
@@ -179,9 +184,22 @@ export function useSessionEventController({ activeSessionRef }: SessionEventCont
 		}
 	}, [flushDeltas]);
 
+	// A terminal prompt receipt can settle the UI when the lifecycle event is lost.
+	// Commit buffered protocol events synchronously before the sender finalizes the tail.
+	useEffect(
+		() =>
+			getDefaultStore().sub(activeSessionStreamingAtom, () => {
+				if (!getDefaultStore().get(activeSessionStreamingAtom)) flushDeltas();
+			}),
+		[flushDeltas],
+	);
+
 	useEffect(
 		() => () => {
 			resetEventBuffers();
+			streamingStateMissesRef.current.clear();
+			streamingStateRecoveryRef.current.clear();
+			streamingStateChecksRef.current.clear();
 			if (quotaRefreshTimerRef.current !== null) {
 				window.clearTimeout(quotaRefreshTimerRef.current);
 				quotaRefreshTimerRef.current = null;
@@ -189,6 +207,101 @@ export function useSessionEventController({ activeSessionRef }: SessionEventCont
 		},
 		[resetEventBuffers],
 	);
+
+	// A renderer can miss the terminal lifecycle event when the runtime process,
+	// IPC subscription, or window is interrupted. Keep the visible busy state
+	// aligned with the runtime without using a silence timeout. A running model
+	// remains authoritative for as long as getState() reports isStreaming=true.
+	useEffect(() => {
+		const timer = window.setInterval(() => {
+			const sessionId = activeSessionRef.current?.runtimeId;
+			const store = getDefaultStore();
+			if (!sessionId || !store.get(activeSessionStreamingAtom)) {
+				streamingStateMissesRef.current.clear();
+				return;
+			}
+			if (streamingStateRecoveryRef.current.has(sessionId)) return;
+			if (streamingStateChecksRef.current.has(sessionId)) return;
+			streamingStateChecksRef.current.add(sessionId);
+
+			void window.agent567.session
+				.getState(sessionId)
+				.then((state) => {
+					if (
+						activeSessionRef.current?.runtimeId !== sessionId ||
+						!getDefaultStore().get(activeSessionStreamingAtom)
+					)
+						return;
+					if (state.isStreaming) {
+						streamingStateMissesRef.current.delete(sessionId);
+						return;
+					}
+
+					const misses = (streamingStateMissesRef.current.get(sessionId) ?? 0) + 1;
+					streamingStateMissesRef.current.set(sessionId, misses);
+					if (misses < STREAMING_STATE_MISSES_REQUIRED) return;
+					streamingStateMissesRef.current.delete(sessionId);
+					streamingStateRecoveryRef.current.add(sessionId);
+
+					const recoveryToken = getOpenSessionToken();
+					const dispatchSeq = getQueuedDispatchSeq(sessionId);
+					const liveMessages = getDefaultStore().get(chatMessagesAtom);
+					const liveStartedAt = getActiveAssistantTurnStartedAt(liveMessages);
+					void window.agent567.session
+						.getFullHistory(sessionId)
+						.then((history) => {
+							if (
+								recoveryToken !== getOpenSessionToken() ||
+								activeSessionRef.current?.runtimeId !== sessionId ||
+								!getDefaultStore().get(activeSessionStreamingAtom) ||
+								getQueuedDispatchSeq(sessionId) !== dispatchSeq
+							)
+								return;
+							flushDeltas();
+							const mapped = reconcileOptimisticUserMessages(
+								sessionId,
+								conversationProjectionRef.current.projectHistory(history),
+							);
+							const mappedTail = mapped.at(-1);
+							const hasCompletedTurn =
+								mappedTail?.kind === "agent" &&
+								mappedTail.endedAt !== undefined &&
+								(liveStartedAt === undefined ||
+									mappedTail.startedAt === liveStartedAt ||
+									mappedTail.endedAt >= liveStartedAt);
+							if (hasCompletedTurn) {
+								setChatMessages((current) => applyAgentEndHistoryRefresh(current, mapped));
+							} else {
+								setChatMessages((current) => finishAssistantTurn(current, Date.now(), true));
+							}
+							setActiveSessionStreaming(false);
+							setRetryProgress(null);
+						})
+						.catch((error) => {
+							console.warn("[useSessionEventController] streaming state recovery failed", error);
+							if (
+								recoveryToken !== getOpenSessionToken() ||
+								activeSessionRef.current?.runtimeId !== sessionId ||
+								!getDefaultStore().get(activeSessionStreamingAtom) ||
+								getQueuedDispatchSeq(sessionId) !== dispatchSeq
+							)
+								return;
+							// The runtime has already reported two idle states. If history cannot be
+							// recovered, preserve the visible draft and unblock the composer as an
+							// interrupted turn instead of leaving the session stuck in a busy state.
+							setChatMessages((current) => finishAssistantTurn(current, Date.now(), true));
+							setActiveSessionStreaming(false);
+							setRetryProgress(null);
+						})
+						.finally(() => streamingStateRecoveryRef.current.delete(sessionId));
+				})
+				.catch((error) => {
+					console.warn("[useSessionEventController] runtime state reconciliation failed", error);
+				})
+				.finally(() => streamingStateChecksRef.current.delete(sessionId));
+		}, STREAMING_STATE_RECONCILE_INTERVAL_MS);
+		return () => window.clearInterval(timer);
+	}, [activeSessionRef, flushDeltas, setActiveSessionStreaming, setChatMessages, setRetryProgress]);
 
 	const createSessionEventHandler = useCallback(
 		(sessionId: string) => (event: SessionEvent) => {
@@ -295,14 +408,26 @@ export function useSessionEventController({ activeSessionRef }: SessionEventCont
 					// Always reset streaming state first to unblock the UI
 					const endedAt = event.timestamp;
 					const startedAt = getActiveAssistantTurnStartedAt(getDefaultStore().get(chatMessagesAtom));
-					const elapsed = startedAt ? (endedAt - startedAt) / 1000 : 0;
+					const elapsed = startedAt !== undefined ? Math.max(0, endedAt - startedAt) / 1000 : 0;
 					conversationProjectionRef.current.reset();
 					setActiveSessionStreaming(false);
+					if (startedAt !== undefined) {
+						const previousUsage = getDefaultStore().get(lastTurnUsageAtom);
+						const finalTurnUsage = {
+							outputSpeed: previousUsage?.outputSpeed ?? 0,
+							durationSeconds: Math.max(0, endedAt - startedAt) / 1000,
+						};
+						setLastTurnUsage(finalTurnUsage);
+						const sessionPath = activeSessionRef.current?.sessionPath;
+						if (sessionPath) turnStatsCache.set(sessionPath, finalTurnUsage);
+					}
 					// 重试期也会走到这里（agent_end 先于 retry.start），随后的
 					// retry.start 会把进度重新点亮；真正结束时则不会，避免残留。
 					setRetryProgress(null);
 					// Write total duration onto the last assistant message
 					setChatMessages((prev) => finishAssistantTurn(prev, endedAt, event.phase === "aborted"));
+					const historyBase = getDefaultStore().get(chatMessagesAtom);
+					const dispatchSeq = turnStartDispatchSeqRef.current.get(sessionId) ?? 0;
 
 					// Reload history identities so user bubbles get session entryId / branch siblings
 					// (optimistic messages use synthetic ids and cannot be edited until this).
@@ -315,7 +440,11 @@ export function useSessionEventController({ activeSessionRef }: SessionEventCont
 							// 判活：本轮结束时/后若发生过队列派发（立即发送 / 自然出队），这次历史
 							// 回流已「跨到下一轮」——会冲掉下一轮的乐观用户气泡、令 draft 串台，或与
 							// 已抢先落盘的 mapped 重复。跳过，交由下一轮自己的 agent_end 安全重拉。
-							if (getQueuedDispatchSeq(sessionId) !== (turnStartDispatchSeqRef.current.get(sessionId) ?? 0)) {
+							if (
+								getQueuedDispatchSeq(sessionId) !== dispatchSeq ||
+								getDefaultStore().get(chatMessagesAtom) !== historyBase ||
+								getDefaultStore().get(activeSessionAtom)?.runtimeId !== sessionId
+							) {
 								return;
 							}
 							const mapped = reconcileOptimisticUserMessages(
@@ -533,7 +662,7 @@ export function useSessionEventController({ activeSessionRef }: SessionEventCont
 			// ── Usage update (emitted per assistant message) ──
 			if (event.type === "usage.update") {
 				const startedAt = getActiveAssistantTurnStartedAt(getDefaultStore().get(chatMessagesAtom));
-				const elapsed = startedAt ? (Date.now() - startedAt) / 1000 : 0;
+				const elapsed = startedAt !== undefined ? Math.max(0, event.timestamp - startedAt) / 1000 : 0;
 				const outputSpeed = elapsed > 0 ? event.output / elapsed : 0;
 				const turnStats = { outputSpeed, durationSeconds: elapsed };
 				setLastTurnUsage(turnStats);
@@ -589,10 +718,18 @@ export function useSessionEventController({ activeSessionRef }: SessionEventCont
 						event.reason === "manual" &&
 						getQueueForSession(getDefaultStore().get(messageQueueBySessionAtom), sessionId).length === 0
 					) {
+						const historyBase = getDefaultStore().get(chatMessagesAtom);
+						const dispatchSeq = getQueuedDispatchSeq(sessionId);
 						void window.agent567.session
 							.getFullHistory(sessionId)
 							.then((history) => {
 								if (openToken !== getOpenSessionToken() || activeSessionRef.current?.runtimeId !== sessionId)
+									return;
+								if (
+									getDefaultStore().get(chatMessagesAtom) !== historyBase ||
+									getQueuedDispatchSeq(sessionId) !== dispatchSeq ||
+									getDefaultStore().get(activeSessionAtom)?.runtimeId !== sessionId
+								)
 									return;
 								setChatMessages(
 									reconcileOptimisticUserMessages(

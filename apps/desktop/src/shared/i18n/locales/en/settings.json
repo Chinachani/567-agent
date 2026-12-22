@@ -491,8 +491,13 @@
 		"count": "{{count}} total",
 		"agentBridge": {
 			"approvalHeading": "Operation approvals",
-			"approvalTitle": "Review external client operations one at a time",
-			"approvalDescription": "Off by default. Applies to new deliveries started after you turn it on, for clients that support approvals. The desktop asks before each requested operation.",
+			"approvalTitle": "External Agent operation access",
+			"approvalDescription": "Review mode automatically allows verified read-only requests inside the selected project. Commands and changes still ask first. You can also ask every time or block operations.",
+			"approvalModes": {
+				"review": "Allow review",
+				"ask": "Ask every time",
+				"deny": "Block operations"
+			},
 			"approvalErrors": {
 				"load": "Could not read the operation approval setting. Try again.",
 				"save": "Could not save the operation approval setting. Try again."
@@ -2675,10 +2680,11 @@
 	"environmentRepairRestartDescription": "Stops tasks to repair the environment. Keeps chats and settings.",
 	"modelContext": {
 		"protocol": "API protocol",
-		"protocolAuto": "Automatic ({{protocol}})",
+		"protocolAuto": "Automatic",
 		"protocolResponses": "Responses",
 		"protocolCompletions": "Chat Completions",
-		"protocolHint": "Applies to future requests for this model. Responses requires provider support. Switching will not resend the current task.",
+		"protocolEffective": "Automatic mode currently uses {{protocol}}",
+		"protocolHint": "Automatic mode resolves from model metadata, the provider default, and the product default. It applies to future requests for this model and will not resend the current task.",
 		"protocolSaved": "API protocol saved for future requests.",
 		"protocolFailed": "Could not save the API protocol. The previous setting was kept.",
 		"title": "Model parameters",
@@ -3273,6 +3279,30 @@
 	"shortcutFocusInputDesc": "Move focus to the current conversation input",
 	"shortcutStopGenerationLabel": "Stop generation",
 	"shortcutStopGenerationDesc": "Stop the active conversation turn; do nothing when idle",
+	"screenControl": {
+		"title": "Screen control",
+		"description": "Let Agent see your primary display and operate desktop apps at your request.",
+		"permissions": "Permissions",
+		"observe": "Allow Agent to view this computer's screen",
+		"observeDesc": "Confirm before the first capture each turn. Screenshots go to your current model provider. Hide sensitive content first.",
+		"input": "Allow Agent to control the local mouse and keyboard",
+		"inputDesc": "Enable screen viewing first. You approve each movement, click, scroll or keystroke request. Turning off viewing also turns off control.",
+		"try": "Try it in a chat",
+		"requirements": "Choose an image-capable model and Full access in a local chat. Changes take effect with your next message, including in open chats.",
+		"exampleObserve": "Look at my screen and tell me what actions are available in the current window.",
+		"exampleInput": "Look at my screen, click the empty text field I opened, type Hello567 and check the result.",
+		"copy": "Copy example",
+		"copied": "Example copied. Paste it in your chat.",
+		"copyFailed": "Copy failed. Select and copy the text manually.",
+		"linux": "On one display, fields that support accessibility editing accept Unicode and punctuation. Other fields may only accept English letters, digits and spaces. With multiple displays, only the primary pointer is available. On Wayland, share the entire primary screen and allow remote interaction. Stop via the sharing indicator. On X11, press Esc twice to stop.",
+		"windows": "Use the mouse and keyboard on a single display. With multiple displays you can use the mouse on the primary display. Press Esc twice to stop control for this turn.",
+		"mac": "macOS currently supports screen viewing only.",
+		"loading": "Reading permissions…",
+		"saving": "Saving…",
+		"loadFailed": "Could not read screen permissions. Try again.",
+		"retry": "Retry",
+		"saveFailed": "Could not save changes. Previous permissions still apply. Try again."
+	},
 	"browserPage": {
 		"title": "Browser Control",
 		"description": "Connect your current browser for signed-in tabs, or run isolated task windows with the local runtime."
@@ -3558,5 +3588,19 @@
 		"sessionScope": "Session: {{name}}",
 		"currentSession": "Current session",
 		"backToSettings": "Back to settings"
+	},
+	"modelReasoning": {
+		"title": "Reasoning capability and effort",
+		"auto": "Follow model metadata",
+		"enabled": "Enable manually",
+		"disabled": "Disable manually",
+		"help": "Select the levels supported by the provider. Saved levels are available in conversations and take priority over synced metadata.",
+		"levels": "Supported reasoning levels",
+		"levelsEmpty": "This model has no reasoning levels to select. Sync model metadata first.",
+		"default": "Default reasoning level",
+		"invalid": "Enter 1 to 32 levels using letters, numbers, underscores or hyphens.",
+		"save": "Save reasoning settings",
+		"saved": "Reasoning settings saved",
+		"failed": "Could not save. Please retry."
 	}
 }

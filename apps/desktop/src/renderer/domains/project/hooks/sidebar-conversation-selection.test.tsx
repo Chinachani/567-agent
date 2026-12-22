@@ -223,3 +223,50 @@ describe("sidebar conversation selection", () => {
 		));
 	});
 });
+
+it("mixes external sessions by update time only in expanded ordinary projects", async () => {
+	const catalog = vi.fn(async () => ({
+		sessions: [{ displayId: "thread", targetId: "stable", selectionId: "short", updatedAt: 5, title: "Review" }],
+	}));
+	vi.stubGlobal("agent567", {
+		agentBridge: {
+			sources: async () => ({
+				projects: [{ path: ordinarySession.cwd, hostId: null }],
+				clients: [{ id: "codex", label: "Codex" }], hosts: [],
+			}),
+			saved: async () => [],
+			catalog,
+		},
+	});
+	try {
+		const { result, rerender, unmount } = renderHook(
+			({ selectionMode, isDefault, isExpanded }) => useProjectGroupModel({
+				activeSessionPath: "external:stable",
+				activeTeamSessionId: "",
+				isExpanded,
+				selectionMode,
+				onCollapse: noop,
+				onExpand: noop,
+				onNavigateProject: noop,
+				onNewSession: noop,
+				onRenameSession: noop,
+				onSelectSession: noop,
+				project: { cwd: ordinarySession.cwd, name: "Example", sessionCount: 1, type: "normal", isDefault },
+				sessions: [ordinarySession],
+			}),
+			{ wrapper, initialProps: { selectionMode: false, isDefault: false, isExpanded: false } },
+		);
+		expect(catalog).not.toHaveBeenCalled();
+		rerender({ selectionMode: false, isDefault: false, isExpanded: true });
+		await waitFor(() => expect(result.current.sessionViews).toHaveLength(2));
+		expect(result.current.sessionViews[0]).toMatchObject({ active: true, label: "Codex · Review" });
+		expect(result.current.sessionViews[1]).toMatchObject({ showSource: true, path: ordinarySession.path });
+		rerender({ selectionMode: true, isDefault: false, isExpanded: true });
+		expect(result.current.sessionViews.map((row) => row.path)).toEqual([ordinarySession.path]);
+		rerender({ selectionMode: false, isDefault: true, isExpanded: true });
+		expect(result.current.sessionViews.map((row) => row.path)).toEqual([ordinarySession.path]);
+		unmount();
+	} finally {
+		vi.unstubAllGlobals();
+	}
+});

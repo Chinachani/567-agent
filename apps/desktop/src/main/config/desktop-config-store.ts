@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { getAgent567HomePath } from "@567agent/action-rpc";
-import type { LocalAgentClientId } from "@567agent/agent-bridge";
+import { type AgentApprovalMode, isAgentApprovalMode, type LocalAgentClientId } from "@567agent/agent-bridge";
 import type { SshHost } from "@567agent/ssh-transport";
 import { atomicWriteJSON } from "@567agent/toolkit/atomic-write";
 import { type AppIconId, normalizeAppIconId } from "../../shared/app-icon.js";
@@ -72,12 +72,16 @@ export interface DesktopConfig {
 	externalAgentCliPaths?: Partial<Record<LocalAgentClientId, string>>;
 	/** Allow 567 Agent to send prompts to external Agent sessions. Defaults off. */
 	agentBridgeSendEnabled?: boolean;
-	/** Present supported external tool requests for a one-time decision. Defaults off. */
+	/** How ACP and other external clients may request operations. Defaults to project review. */
+	agentBridgeApprovalMode?: AgentApprovalMode;
+	/** @deprecated Use agentBridgeApprovalMode. Kept for migration of older config files. */
 	agentBridgeApprovalEnabled?: boolean;
 	knowledgeBase?: KnowledgeBaseConfig;
 	shortcuts?: ShortcutsConfig;
 	quickPanel?: QuickPanelConfig;
 	appshot?: AppshotConfig;
+	/** 本机 Agent 屏幕观察与输入控制。两个权限独立且默认关闭。 */
+	screenControl?: ScreenControlConfig;
 	/** Windows/Linux: hide the main window to the tray when the user closes it. Defaults on. */
 	hideToTrayOnClose?: boolean;
 	remoteControl?: {
@@ -98,6 +102,11 @@ export type AppshotGesture = "both-shift" | "both-mod" | "both-alt";
 export interface AppshotConfig {
 	enabled?: boolean;
 	gesture?: AppshotGesture;
+}
+
+export interface ScreenControlConfig {
+	observeEnabled?: boolean;
+	inputEnabled?: boolean;
 }
 
 export type QuickPanelTrigger = "none" | "mod" | "alt" | "shift";
@@ -136,11 +145,13 @@ const DEFAULT_CONFIG: DesktopConfig = {
 	notificationsEnabled: true,
 	experimental: { vettaCli: true, agentSkills: true },
 	agentBridgeSendEnabled: false,
+	agentBridgeApprovalMode: "review",
 	agentBridgeApprovalEnabled: false,
 	imageGeneration: {},
 	shortcuts: { bindings: {} },
 	quickPanel: { trigger: "none", postSendBehavior: "foreground" },
 	appshot: { enabled: false, gesture: "both-shift" },
+	screenControl: { observeEnabled: false, inputEnabled: false },
 	hideToTrayOnClose: true,
 };
 
@@ -214,6 +225,16 @@ export function normalizeAppshot(value: unknown): AppshotConfig {
 	};
 }
 
+export function normalizeScreenControl(value: unknown): ScreenControlConfig {
+	if (typeof value !== "object" || value === null) return { observeEnabled: false, inputEnabled: false };
+	const input = value as Record<string, unknown>;
+	const observeEnabled = input.observeEnabled === true;
+	return {
+		observeEnabled,
+		inputEnabled: observeEnabled && input.inputEnabled === true,
+	};
+}
+
 export function mergeAppshotConfig(current: AppshotConfig | undefined, patch: AppshotConfig): AppshotConfig {
 	return normalizeAppshot({ ...current, ...patch });
 }
@@ -282,10 +303,25 @@ export async function readDesktopConfig(): Promise<DesktopConfig> {
 		return parseStoredDesktopConfig(await readFile(CONFIG_PATH, "utf8"));
 	} catch {
 		try {
-			return parseStoredDesktopConfig(await readFile(CONFIG_BACKUP_PATH, "utf8"));
+			return restoreDesktopConfig(await readFile(CONFIG_BACKUP_PATH, "utf8"));
 		} catch {
 			return { ...DEFAULT_CONFIG, sshHosts: sshHostStore.readSync() };
 		}
+	}
+}
+
+/**
+ * Parse and rewrite the stored configuration through the current normalizer.
+ * Invalid files are left untouched so startup maintenance cannot replace user data with defaults.
+ */
+export async function normalizeDesktopConfigStorage(): Promise<DesktopConfig> {
+	try {
+		const raw = await readFile(CONFIG_PATH, "utf8");
+		const config = parseStoredDesktopConfig(raw);
+		await writeDesktopConfig(config);
+		return config;
+	} catch {
+		return readDesktopConfig();
 	}
 }
 
@@ -294,10 +330,26 @@ export function readConfigSync(): DesktopConfig {
 		return parseStoredDesktopConfig(readFileSync(CONFIG_PATH, "utf8"));
 	} catch {
 		try {
-			return parseStoredDesktopConfig(readFileSync(CONFIG_BACKUP_PATH, "utf8"));
+			return restoreDesktopConfig(readFileSync(CONFIG_BACKUP_PATH, "utf8"));
 		} catch {
 			return { ...DEFAULT_CONFIG, sshHosts: sshHostStore.readSync() };
 		}
+	}
+}
+
+function restoreDesktopConfig(raw: string): DesktopConfig {
+	// A backup can predate a revocation. Recover the workspace without reviving screen access.
+	return { ...parseStoredDesktopConfig(raw), screenControl: normalizeScreenControl(undefined) };
+}
+
+/** Read the current grant without loading projects, SSH hosts or historical permissions. */
+export function readScreenControlConfigSync(): ScreenControlConfig {
+	try {
+		const config = normalizeScreenControl(JSON.parse(readFileSync(CONFIG_PATH, "utf8"))?.screenControl);
+		if (process.platform !== "linux" && process.platform !== "win32") config.inputEnabled = false;
+		return config;
+	} catch {
+		return normalizeScreenControl(undefined);
 	}
 }
 
@@ -321,6 +373,7 @@ function backupValidDesktopConfig(): void {
 
 function parseDesktopConfig(parsed: Record<string, unknown>): DesktopConfig {
 	const migratedWorkspace = migrateLegacyWorkspace(parsed);
+	const agentBridgeApprovalMode = normalizeAgentBridgeApprovalMode(parsed);
 	return {
 		projects: migrateProjectEntries(migratedWorkspace.projects),
 		archivedProjects: migrateProjectEntries(migratedWorkspace.archivedProjects),
@@ -364,15 +417,46 @@ function parseDesktopConfig(parsed: Record<string, unknown>): DesktopConfig {
 		imageGeneration: normalizeImageGeneration(parsed.imageGeneration),
 		externalAgentCliPaths: normalizeExternalAgentCliPaths(parsed.externalAgentCliPaths),
 		agentBridgeSendEnabled: parsed.agentBridgeSendEnabled === true,
-		agentBridgeApprovalEnabled: parsed.agentBridgeApprovalEnabled === true,
+		agentBridgeApprovalMode,
+		// Keep the old boolean coherent for callers that still read it. New code should use the mode.
+		agentBridgeApprovalEnabled: agentBridgeApprovalMode === "ask",
 		knowledgeBase: normalizeKnowledgeBase(parsed.knowledgeBase),
 		shortcuts: normalizeShortcuts(parsed.shortcuts),
 		quickPanel: normalizeQuickPanel(parsed.quickPanel),
 		appshot: normalizeAppshot(parsed.appshot),
+		screenControl: normalizeScreenControl(parsed.screenControl),
 		hideToTrayOnClose:
 			typeof parsed.hideToTrayOnClose === "boolean" ? parsed.hideToTrayOnClose : DEFAULT_CONFIG.hideToTrayOnClose,
 		remoteControl: normalizeRemoteControl(parsed.remoteControl),
 		sshHosts: sshHostStore.readSync(parsed.sshHosts),
+	};
+}
+
+export function normalizeAgentBridgeApprovalMode(value: unknown): AgentApprovalMode {
+	if (isAgentApprovalMode(value)) return value;
+	if (typeof value !== "object" || value === null || Array.isArray(value)) return "review";
+	const input = value as Record<string, unknown>;
+	if (isAgentApprovalMode(input.agentBridgeApprovalMode)) return input.agentBridgeApprovalMode;
+	if (Object.hasOwn(input, "agentBridgeApprovalEnabled")) {
+		return input.agentBridgeApprovalEnabled === true ? "ask" : "deny";
+	}
+	return "review";
+}
+
+function normalizeAgentBridgeApprovalConfig(next: DesktopConfig, previous?: DesktopConfig): DesktopConfig {
+	const legacyChanged =
+		previous !== undefined &&
+		next.agentBridgeApprovalMode === previous.agentBridgeApprovalMode &&
+		next.agentBridgeApprovalEnabled !== previous.agentBridgeApprovalEnabled;
+	const mode = legacyChanged
+		? next.agentBridgeApprovalEnabled === true
+			? "ask"
+			: "deny"
+		: normalizeAgentBridgeApprovalMode(next);
+	return {
+		...next,
+		agentBridgeApprovalMode: mode,
+		agentBridgeApprovalEnabled: mode === "ask",
 	};
 }
 
@@ -420,7 +504,7 @@ export async function writeDesktopConfig(config: DesktopConfig): Promise<void> {
 export async function updateDesktopConfig(mutate: Parameters<DesktopConfigUpdater>[0]): Promise<DesktopConfig> {
 	return withDesktopConfigMutation(async () => {
 		const previous = await readDesktopConfig();
-		const next = await mutate(previous);
+		const next = normalizeAgentBridgeApprovalConfig(await mutate(previous), previous);
 		backupValidDesktopConfig();
 		atomicWriteJSON(CONFIG_PATH, { ...next, sshHosts: undefined });
 		emitConfigChanged(previous, next);

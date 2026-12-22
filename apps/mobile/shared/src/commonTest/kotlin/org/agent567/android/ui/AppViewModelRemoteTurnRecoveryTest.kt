@@ -92,6 +92,34 @@ class AppViewModelRemoteTurnRecoveryTest : AppViewModelTestFixture() {
             assertTrue(gateway.streamCalls.isEmpty())
         }
 
+
+    @Test
+    fun openingUncachedDesktopHistoryRetainsToolOnlyRowsAndSummary() = runTest(dispatcher) {
+        val settings = MapSettings()
+        val store = SettingsSessionStore(settings, dispatcher)
+        val session = store.createSession(title = "历史", origin = ConversationOrigin.Desktop,
+            remoteDeviceId = "desktop-1", remoteSessionId = "remote-1")
+        val gateway = RecoveryGateway().apply {
+            history = listOf(
+                RemoteDesktopHistoryMessage("u", ChatRole.User, "读取", 1L),
+                RemoteDesktopHistoryMessage("a", ChatRole.Assistant, "", 2L,
+                    thinking = "公开摘要",
+                    tools = listOf(ChatStreamEvent.Tool("completed", "call", "read_file", result = "结果"))),
+            )
+        }
+        val vm = createViewModel(container(settings, store, gateway))
+        advanceUntilIdle()
+        vm.openChat(session.id, ChatSurface.Desktop, session.title, "desktop-1")
+        advanceUntilIdle()
+        val rows = SettingsSessionStore(settings, dispatcher).getMessages(session.id)
+        assertEquals(2, rows.size)
+        assertEquals("", rows.last().content)
+        assertEquals("公开摘要", rows.last().thinking)
+        assertEquals("call", rows.last().toolEvents.single().toolCallId)
+        assertEquals("结果", rows.last().toolEvents.single().result)
+        assertTrue(rows.last().hasVisualContent)
+    }
+
     @Test
     fun desktopExecutionErrorDuringRecoveryClearsPendingTurnWithoutShowingUnconfirmedError() =
         runTest(dispatcher) {
@@ -300,13 +328,14 @@ class AppViewModelRemoteTurnRecoveryTest : AppViewModelTestFixture() {
             // The OS can resume the app without any network or device state transitions.
             gateway.recoverError = null
             gateway.recoverHandler = {
-                listOf(ChatStreamEvent.Snapshot("后台完成", emptyList(), null, "completed", null), ChatStreamEvent.Done)
+                listOf(ChatStreamEvent.Snapshot("后台完成", emptyList(), null, "completed", null, thinking = "恢复摘要"), ChatStreamEvent.Done)
             }
             val attempts = gateway.recoverCalls.size
             vm.recoverConnections()
             vm.recoverConnections()
             advanceUntilIdle()
             assertEquals(attempts + 1, gateway.recoverCalls.size)
+            assertEquals("恢复摘要", store.getMessages(session.id).last().thinking)
             assertEquals("turn-missing", gateway.recoverCalls.last().turnId)
             assertNull(store.getSession(session.id)?.pendingRemoteTurn)
             assertTrue(gateway.streamCalls.isEmpty())
@@ -328,7 +357,7 @@ class AppViewModelRemoteTurnRecoveryTest : AppViewModelTestFixture() {
             store.upsertMessage(LocalMessage(
                 "a1", session.id, ChatRole.Assistant,
                 "本机已有部分\n\n[恢复内容较长，任务结束后将读取完整记录]",
-                MessageStatus.Aborted, 2L, toolEvents = listOf(tool),
+                MessageStatus.Aborted, 2L, toolEvents = listOf(tool), thinking = "缓存摘要",
             ))
             store.updateSession(session.copy(pendingRemoteTurn = pending))
             val gateway = RecoveryGateway().apply {
@@ -370,6 +399,7 @@ class AppViewModelRemoteTurnRecoveryTest : AppViewModelTestFixture() {
             assertEquals(listOf("desktop-remote-1-remote-user", "desktop-remote-1-remote-assistant"), finalRows.map { it.id })
             assertEquals("电脑历史中的完整回复", finalRows.last().content)
             assertEquals(listOf(tool), finalRows.last().toolEvents)
+            assertEquals("缓存摘要", finalRows.last().thinking)
             assertNull(store.getSession(session.id)?.pendingRemoteTurn)
             assertNull(vm.state.value.chatError)
             assertEquals(listOf(pending.turnId, pending.turnId), gateway.recoverCalls.map { it.turnId })
@@ -397,6 +427,8 @@ class AppViewModelRemoteTurnRecoveryTest : AppViewModelTestFixture() {
             gateway.historyCalls.clear()
             gateway.streamHandler = {
                 listOf(
+                    ChatStreamEvent.State("thinking", detail = "公开"),
+                    ChatStreamEvent.State("thinking", detail = "摘要"),
                     ChatStreamEvent.Delta("已收到的部分"),
                     ChatStreamEvent.Tool("completed", "tool-1", "read_file", result = "已读取"),
                     ChatStreamEvent.State("reconnecting"),
@@ -412,6 +444,7 @@ class AppViewModelRemoteTurnRecoveryTest : AppViewModelTestFixture() {
             assertEquals(listOf("remote-1"), gateway.historyCalls)
             val cached = store.getMessages(session.id).single { it.role == ChatRole.Assistant }
             assertEquals("已收到的部分", cached.content)
+            assertEquals("公开摘要", cached.thinking)
             assertEquals("tool-1", cached.toolEvents.single().toolCallId)
             assertEquals(MessageStatus.Aborted, cached.status)
             assertNull(store.getSession(session.id)?.pendingRemoteTurn)

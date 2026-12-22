@@ -14,9 +14,11 @@ const fake = vi.hoisted(() => ({
 	bridge: {
 		sources: vi.fn(),
 		catalog: vi.fn(),
+		models: vi.fn(),
 		recent: vi.fn(),
 		assertSendReady: vi.fn(),
 		send: vi.fn(),
+		chatStatus: vi.fn(),
 		status: vi.fn(),
 		checkAcpDelivery: vi.fn(),
 		saved: vi.fn(),
@@ -68,12 +70,28 @@ it("connects preload to the trusted window and rejects foreign frames and caller
 		}
 		const scope: DesktopAgentScope = { hostId: null, project: "/work", client: "codex" };
 		const id = "aa729b39-879a-4dfc-8387-90435fab08c8";
-		const request = { scope, selectionId: id, requestId: id, prompt: "check the build" };
+		const request = {
+			scope,
+			selectionId: id,
+			requestId: id,
+			prompt: "check the build",
+			model: "other",
+			reasoningEffort: "high",
+		};
 		await api.sources();
 		await api.catalog(scope);
 		await api.assertSendReady(scope, id);
+		await api.models(scope, id);
+		expect(fake.bridge.models).toHaveBeenCalledExactlyOnceWith(scope, id);
+		await expect(api.models(scope, "invalid")).rejects.toThrow();
+		await expect(api.send({ ...request, model: "invalid\nvalue" })).rejects.toThrow();
+		await expect(api.send({ ...request, reasoningEffort: "high\ninvalid" })).rejects.toThrow();
 		await api.send(request);
 		await api.status(scope, id, id);
+		await api.chatStatus(scope, id, id);
+		expect(fake.bridge.chatStatus).toHaveBeenCalledExactlyOnceWith(scope, id, id);
+		await expect(api.chatStatus(scope, "native-id", id)).rejects.toThrow();
+		await expect(api.chatStatus(scope, id, "bad-request")).rejects.toThrow();
 		const acpScope = { ...scope, client: "opencode" as const };
 		await api.checkAcpDelivery(acpScope, id, id);
 		await expect(api.checkAcpDelivery(acpScope, id, "not-a-request-id")).rejects.toThrow();

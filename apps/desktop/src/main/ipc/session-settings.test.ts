@@ -3,7 +3,13 @@ import { expect, it, vi } from "vitest";
 import { registerSessionIpc } from "./session.js";
 
 const { handle, updateSettings } = vi.hoisted(() => ({ handle: vi.fn(), updateSettings: vi.fn() }));
-vi.mock("electron", () => ({ ipcMain: { handle }, app: {}, BrowserWindow: {}, dialog: {} }));
+vi.mock("electron", () => ({
+	ipcMain: { handle },
+	app: {},
+	BrowserWindow: {},
+	dialog: {},
+	safeStorage: undefined,
+}));
 vi.mock("../logger.js", () => ({ getAppLogger: () => ({ info: vi.fn(), warn: vi.fn() }) }));
 vi.mock("./session-workbench.js", () => ({ registerSessionWorkbenchIpc: () => vi.fn() }));
 vi.mock("../agent-teams/team-session-service.js", () => ({

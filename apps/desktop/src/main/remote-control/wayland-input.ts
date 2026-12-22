@@ -451,10 +451,23 @@ function matchPortalMonitor(value: unknown, target: RemoteCaptureTarget): Portal
 	const props = properties as Record<string, unknown>;
 	// Older portals omit optional identifying fields. Only a monitor-only request on
 	// a single-display desktop is unambiguous without them. Never infer the size.
-	const position = props.position instanceof Variant ? props.position.value : undefined;
-	const size = props.size instanceof Variant ? props.size.value : undefined;
-	const type = props.source_type instanceof Variant ? props.source_type.value : undefined;
-	if (type !== 1 && !(target.soleMonitor && !("source_type" in props))) return undefined;
+	const property = (key: string) => {
+		const entry = props[key];
+		return entry instanceof Variant ? entry.value : key in props ? null : undefined;
+	};
+	return matchMonitorGeometry(Number(id), target, {
+		size: property("size"),
+		position: property("position"),
+		source_type: property("source_type"),
+	});
+}
+
+export function matchMonitorGeometry(
+	stream: number,
+	target: RemoteCaptureTarget,
+	{ size, position, source_type: type }: { size: unknown; position?: unknown; source_type?: unknown },
+) {
+	if (type !== 1 && !(target.soleMonitor && type === undefined)) return undefined;
 	if (!Array.isArray(size) || size.length !== 2) return undefined;
 	const [portalWidth, portalHeight] = size;
 	if (![portalWidth, portalHeight].every((entry) => Number.isSafeInteger(entry) && entry > 0)) return undefined;
@@ -464,10 +477,10 @@ function matchPortalMonitor(value: unknown, target: RemoteCaptureTarget): Portal
 	// Uniform compositor scaling is expected. Keep the tolerance tight enough to
 	// reject a different monitor while accepting integer logical/physical ratios.
 	if (Math.abs(scaleX - scaleY) > 0.01 || scaleX < 0.5 || scaleX > 4) return undefined;
-	if ("position" in props) {
+	if (position !== undefined) {
 		if (!Array.isArray(position) || position.length !== 2 || !position.every(Number.isSafeInteger)) return undefined;
 		const [portalX, portalY] = position;
 		if (Math.abs(portalX - target.x * scaleX) > 1 || Math.abs(portalY - target.y * scaleY) > 1) return undefined;
 	} else if (!target.soleMonitor) return undefined;
-	return { stream: Number(id), width: portalWidth, height: portalHeight };
+	return { stream, width: portalWidth, height: portalHeight };
 }

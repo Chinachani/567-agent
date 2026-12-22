@@ -13,6 +13,8 @@ export interface ProjectCollaborationMemberView {
 	model: string | null;
 	state: ProjectCollaborationMemberState;
 	stateLabel: string;
+	canCoordinate?: boolean;
+	allowedAccess?: readonly ("read" | "write")[];
 }
 
 export interface ProjectCollaborationCandidateView {
@@ -23,6 +25,7 @@ export interface ProjectCollaborationCandidateView {
 	state: ProjectCollaborationMemberState;
 	stateLabel: string;
 	modifiedLabel: string;
+	allowedAccess?: readonly ("read" | "write")[];
 }
 
 export interface ProjectCollaborationTaskView {
@@ -101,6 +104,8 @@ export interface ProjectCollaborationViewLabels {
 	taskSearch: string;
 	noTasksMatch: string;
 	pagination: ListPaginationLabels;
+	externalHelp?: string;
+	discoveryWarning?: string;
 }
 
 export interface ProjectCollaborationViewProps {
@@ -128,6 +133,7 @@ export interface ProjectCollaborationViewProps {
 	controlTaskId: string | null;
 	error: string | null;
 	statusMessage: string | null;
+	discoveryErrors?: readonly string[];
 	dirty: boolean;
 	labels: ProjectCollaborationViewLabels;
 	onSearchChange: (value: string) => void;
@@ -164,6 +170,7 @@ export function ProjectCollaborationView({
 	controlTaskId,
 	error,
 	statusMessage,
+	discoveryErrors,
 	dirty,
 	createExpert,
 	labels,
@@ -243,6 +250,15 @@ export function ProjectCollaborationView({
 						</div>
 					</div>
 
+					{!!discoveryErrors?.length && (
+						<div role="status" className="text-[12px] text-muted-foreground">
+							<p>{labels.discoveryWarning}</p>
+							{discoveryErrors.map((message) => <p key={message} className="break-words">{message}</p>)}
+						</div>
+					)}
+					{candidates.some((candidate) => candidate.allowedAccess !== undefined) && labels.externalHelp && (
+						<p className="text-[12px] text-muted-foreground">{labels.externalHelp}</p>
+					)}
 					{loading && (
 						<p className="text-[12px] text-muted-foreground" role="status">
 							{labels.loading}
@@ -310,8 +326,8 @@ export function ProjectCollaborationView({
 													aria-label={`${labels.access}: ${member.name}`}
 													className="h-7 max-w-full rounded-md border border-border/60 bg-background px-1.5 text-[11px] text-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring"
 												>
-													<option value="read">{labels.read}</option>
-													<option value="write">{labels.write}</option>
+													<option value="read" disabled={member.allowedAccess !== undefined && !member.allowedAccess.includes("read")}>{labels.read}</option>
+													<option value="write" disabled={member.allowedAccess !== undefined && !member.allowedAccess.includes("write")}>{labels.write}</option>
 												</select>
 											</td>
 											<td
@@ -399,9 +415,10 @@ export function ProjectCollaborationView({
 									className="flex min-w-0 items-center gap-2 rounded-lg border border-border/50 px-2.5 py-2"
 								>
 									<div className="min-w-0 flex-1">
-										<p className="truncate text-[12px] font-medium text-foreground" title={candidate.name}>
+										<button type="button" className="block max-w-full truncate text-left text-[12px] font-medium text-foreground hover:underline"
+											title={candidate.name} onClick={() => onOpenSession(candidate.sessionId)}>
 											{candidate.name}
-										</p>
+										</button>
 										<p className="truncate text-[10px] text-muted-foreground" title={candidate.preview}>
 											{candidate.preview || candidate.modifiedLabel}
 											{candidate.model ? ` · ${candidate.model}` : ""}
@@ -410,7 +427,8 @@ export function ProjectCollaborationView({
 									<Button
 										variant="outline"
 										size="sm"
-										disabled={saving || loading}
+										disabled={saving || loading || candidate.state === "unavailable" || candidate.allowedAccess?.length === 0}
+										title={candidate.state === "unavailable" ? candidate.stateLabel : undefined}
 										onClick={() => onAdd(candidate.sessionId)}
 									>
 										{labels.add}
@@ -584,7 +602,7 @@ export function ProjectCollaborationView({
 							className="h-8 min-w-0 rounded-md border border-border bg-background px-2 text-[12px] text-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring"
 						>
 							<option value="">{labels.noCoordinator}</option>
-							{members.map((member) => (
+							{members.filter((member) => member.canCoordinate !== false).map((member) => (
 								<option key={member.sessionId} value={member.sessionId}>
 									{member.name}
 								</option>

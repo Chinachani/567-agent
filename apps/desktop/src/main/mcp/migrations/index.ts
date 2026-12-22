@@ -11,6 +11,11 @@ export function ensureMcpFileMigrations(): Promise<void> {
 		root: getAgent567HomePath(),
 		migrations: MCP_FILE_MIGRATIONS,
 		statePath: "agent/mcp-migrations.json",
-	}).then(() => undefined);
+	})
+		.then(() => undefined)
+		.catch((error: unknown) => {
+			migrationPromise = undefined;
+			throw error;
+		});
 	return migrationPromise;
 }

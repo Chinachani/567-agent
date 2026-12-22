@@ -6,6 +6,8 @@ import org.agent567.android.AppVersion
  * 用户可见文案。对齐设计图「AI 应用 APP 与 Desktop 无缝对接」。
  */
 object Str {
+    const val thinkingSummary = "思考摘要"
+    const val thinkingSummaryLimit = "摘要显示已达长度上限，可在原会话查看完整记录。"
     const val shareQueueFull = "待处理分享已达上限（3 份、文件合计 48 MB），刚收到的分享未加入。请先处理已有内容，再重新分享。"
     const val shareTextTooLong = "分享文本超过 10 万字符，本次分享的文本和文件均未导入。请缩短文本后重新分享。"
     fun shareQueued(count: Int) = "还有 $count 份分享待处理"

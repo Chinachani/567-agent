@@ -90,6 +90,14 @@ const abilitiesRoute = createRoute({
 	}),
 });
 
+const externalSessionRoute = createRoute({
+	getParentRoute: () => rootRoute,
+	path: "/external/$cwd/$targetId",
+	component: lazyRoutePage("ExternalChatPage", async () => ({
+		default: (await import("./domains/agent-bridge/ExternalChatPage")).ExternalChatPage,
+	})),
+});
+
 const agentBridgeRoute = createRoute({
 	getParentRoute: () => rootRoute,
 	path: "/agent-bridge",
@@ -321,6 +329,7 @@ const routeTree = rootRoute.addChildren([
 	batchTasksRoute,
 	agentCenterRoute,
 	agentBridgeRoute,
+	externalSessionRoute,
 	teamListRedirectRoute,
 	teamChatRoute,
 	teamNewSessionRoute,

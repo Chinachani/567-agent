@@ -363,6 +363,22 @@ class RelayRemoteConversationGatewayTest {
         }
 
     @Test
+    fun streamPreservesLiveThinkingStateAlongsideToolEvents() =
+        runTest {
+            val transport = FakeGatewayTransport(richEvents = true, thinkingEvent = true)
+            val gateway = RelayRemoteConversationGateway(scope = backgroundScope, transportFactory = { transport }, now = { 1_000L })
+            gateway.connect("fake-relay")
+
+            val events = mutableListOf<ChatStreamEvent>()
+            gateway.stream("local", "desktop-1", null, listOf(ChatMessage(ChatRole.User, "hello"))).collect { events += it }
+
+            val thinking = events.filterIsInstance<ChatStreamEvent.State>().first { it.value == "thinking" }
+            assertEquals("正在检查项目", thinking.detail)
+            assertTrue(events.any { it is ChatStreamEvent.Tool && it.toolCallId == "call-1" })
+            assertEquals(ChatStreamEvent.Done, events.last())
+        }
+
+    @Test
     fun terminalRemoteErrorKeepsTheDesktopErrorCategory() =
         runTest {
             val transport = FakeGatewayTransport(terminalErrorCode = "unauthorized")
@@ -523,6 +539,35 @@ class RelayRemoteConversationGatewayTest {
         gateway.disconnect("desktop-1")
     }
 
+
+    @Test
+    fun retainsToolOnlyAndThinkingOnlyHistoryWithLegacyDefaults() = runTest {
+        val transport = FakeGatewayTransport(historyPage = {
+            buildJsonObject {
+                put("messages", buildJsonArray {
+                    add(buildJsonObject {
+                        put("id", "tool"); put("role", "assistant"); put("text", "")
+                        put("tools", buildJsonArray { add(buildJsonObject {
+                            put("toolCallId", "call"); put("toolName", "read"); put("phase", "completed"); put("result", "contents")
+                        }) })
+                    })
+                    add(buildJsonObject { put("id", "summary"); put("role", "assistant"); put("thinking", "公开摘要") })
+                    add(buildJsonObject { put("id", "old"); put("role", "assistant"); put("text", "old answer") })
+                })
+            }
+        })
+        val gateway = RelayRemoteConversationGateway(scope = backgroundScope, transportFactory = { transport })
+        gateway.connect("fake-relay")
+        val messages = gateway.readDesktopSessionHistory("local", "remote")!!
+        assertEquals(3, messages.size)
+        assertEquals("call", messages[0].tools!!.single().toolCallId)
+        assertEquals("contents", messages[0].tools!!.single().result)
+        assertEquals("公开摘要", messages[1].thinking)
+        assertEquals(null, messages[2].tools)
+        assertEquals(null, messages[2].thinking)
+        gateway.disconnect("desktop-1")
+    }
+
     @Test
     fun followsByteBoundedPagesAndLabelsOversizedMessages() = runTest {
         val offsets = mutableListOf<Int>()
@@ -635,6 +680,7 @@ private class FakeGatewayTransport(
     private val connectError: Throwable? = null,
     private val connectGate: CompletableDeferred<Unit>? = null,
     private val richEvents: Boolean = false,
+    private val thinkingEvent: Boolean = false,
     private val terminalErrorCode: String? = null,
     private val disconnectOnPrompt: Boolean = false,
     private val acceptHello: Boolean = true,
@@ -728,24 +774,31 @@ private class FakeGatewayTransport(
                     return
                 }
                 if (richEvents) {
-                    channel.send(RemoteEvent("tool-1", 1, RemoteEventName.SessionTool, "runtime-session-1", buildJsonObject {
+                    val sequenceOffset = if (thinkingEvent) 1L else 0L
+                    if (thinkingEvent) {
+                        channel.send(RemoteEvent("thinking-1", 1, RemoteEventName.SessionState, "runtime-session-1", buildJsonObject {
+                            put("state", "thinking")
+                            put("text", "正在检查项目")
+                        }))
+                    }
+                    channel.send(RemoteEvent("tool-1", 1 + sequenceOffset, RemoteEventName.SessionTool, "runtime-session-1", buildJsonObject {
                         put("phase", "started")
                         put("toolCallId", "call-1")
                         put("toolName", "read_file")
                         put("args", "{\"path\":\"README.md\"}")
                     }))
-                    channel.send(RemoteEvent("phase-1", 2, RemoteEventName.SessionTool, "runtime-session-1", buildJsonObject {
+                    channel.send(RemoteEvent("phase-1", 2 + sequenceOffset, RemoteEventName.SessionTool, "runtime-session-1", buildJsonObject {
                         put("phase", "phase")
                         put("toolCallId", "call-1")
                         put("toolName", "read_file")
                         put("label", "读取文件内容")
                     }))
-                    channel.send(RemoteEvent("input-1", 3, RemoteEventName.SessionInput, "runtime-session-1", buildJsonObject {
+                    channel.send(RemoteEvent("input-1", 3 + sequenceOffset, RemoteEventName.SessionInput, "runtime-session-1", buildJsonObject {
                         put("kind", "question")
                         put("requestId", "req-1")
                         put("questions", buildJsonArray { add(buildJsonObject { put("question", "继续吗？"); put("header", "确认"); put("options", buildJsonArray { add(buildJsonObject { put("label", "继续") }) }) }) })
                     }))
-                    channel.send(RemoteEvent("usage-1", 4, RemoteEventName.SessionState, "runtime-session-1", buildJsonObject {
+                    channel.send(RemoteEvent("usage-1", 4 + sequenceOffset, RemoteEventName.SessionState, "runtime-session-1", buildJsonObject {
                         put("state", "usage")
                         put("input", 100)
                         put("output", 25)
@@ -755,7 +808,7 @@ private class FakeGatewayTransport(
                 } else {
                     channel.send(RemoteEvent("event-1", 1, RemoteEventName.SessionMessage, "runtime-session-1", buildJsonObject { put("text", "answer") }))
                 }
-                channel.send(RemoteEvent("state-1", if (richEvents) 5 else 2, RemoteEventName.SessionState, "runtime-session-1", buildJsonObject {
+                channel.send(RemoteEvent("state-1", (if (richEvents) 5L else 2L) + if (thinkingEvent) 1L else 0L, RemoteEventName.SessionState, "runtime-session-1", buildJsonObject {
                     put("state", if (terminalErrorCode == null) "completed" else "error")
                     terminalErrorCode?.let { put("code", it) }
                     terminalErrorCode?.let { put("message", "Desktop model authentication failed") }

@@ -63,6 +63,7 @@ export function toExtensionEntry(
 }
 
 export const AGENT_BRIDGE_SETTINGS_VIEW = "agent-bridge";
+export const SCREEN_CONTROL_SETTINGS_VIEW = "screen-control";
 
 export function useExtensionsSettingsModel(): ExtensionsSettingsModel {
 	const { t } = useTranslation("settings");
@@ -74,40 +75,41 @@ export function useExtensionsSettingsModel(): ExtensionsSettingsModel {
 	 * 只需要一次点击，不必退回设置再展开一遍。
 	 */
 	const open = useCallback(
-		(pluginId: string, viewId: string) => {
+		(view: string) => {
 			void navigate({
 				to: "/settings/$tab",
 				params: { tab: "extensions" },
-				search: { view: workspaceViewRef(pluginId, viewId) },
+				search: { view },
 			});
 		},
 		[navigate],
 	);
-	const openAgentBridge = useCallback(() => {
-		void navigate({
-			to: "/settings/$tab",
-			params: { tab: "extensions" },
-			search: { view: AGENT_BRIDGE_SETTINGS_VIEW },
+	const entries = useMemo(() => {
+		const views = sortWorkspaceViews(workspaceViews.filter((view) => !view.sidebar));
+		const plugins = views.map((view) =>
+			toExtensionEntry(view, resolvePluginText, () => open(workspaceViewRef(view.pluginId, view.viewId))),
+		);
+		const browser = views.findIndex((view) => view.pluginId === "browser" && view.viewId === "console");
+		plugins.splice(browser + 1, 0, {
+			key: SCREEN_CONTROL_SETTINGS_VIEW,
+			label: t("screenControl.title"),
+			description: t("screenControl.description"),
+			pluginName: t("extensions.agentBridge.owner"),
+			icon: "icon-[solar--monitor-linear]",
+			open: () => open(SCREEN_CONTROL_SETTINGS_VIEW),
 		});
-	}, [navigate]);
-
-	const entries = useMemo(
-		() => [
+		return [
 			{
 				key: AGENT_BRIDGE_SETTINGS_VIEW,
 				label: t("extensions.agentBridge.label"),
 				description: t("extensions.agentBridge.description"),
 				pluginName: t("extensions.agentBridge.owner"),
 				icon: "icon-[solar--transfer-horizontal-linear]",
-				open: openAgentBridge,
+				open: () => open(AGENT_BRIDGE_SETTINGS_VIEW),
 			},
-			// 只收不上栏的视图：上栏的在侧边栏里已经有稳定位置，两处重复只会让人犹豫点哪个。
-			...sortWorkspaceViews(workspaceViews.filter((view) => !view.sidebar)).map((view) =>
-				toExtensionEntry(view, resolvePluginText, () => open(view.pluginId, view.viewId)),
-			),
-		],
-		[open, openAgentBridge, resolvePluginText, t, workspaceViews],
-	);
+			...plugins,
+		];
+	}, [open, resolvePluginText, t, workspaceViews]);
 
 	return {
 		entries,

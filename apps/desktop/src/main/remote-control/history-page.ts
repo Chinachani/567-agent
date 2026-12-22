@@ -19,6 +19,13 @@ function fitMessage(message: HistoryMessage, budget: number): HistoryMessage {
 		while (n > 0 && bytes({ ...plain, sources: sources.slice(0, n) }) > budget) n--;
 		return n ? { ...plain, sources: sources.slice(0, n) } : plain;
 	}
+	// Bound optional display details within the same budget as text.
+	if (message.tools?.length) {
+		const tools = [...message.tools];
+		while (tools.length && bytes({ ...message, tools, truncated: true }) > budget) tools.pop();
+		return fitMessage({ ...message, tools, truncated: true }, budget);
+	}
+	if (message.thinking) return fitMessage({ ...message, thinking: undefined, truncated: true }, budget);
 	let low = 0;
 	let high = message.text.length;
 	while (low < high) {

@@ -3,6 +3,7 @@ import { BROWSER_TARGETS_CHANNEL, PREPARE_BROWSER_TARGET_CHANNEL } from "../../s
 import { PERSIST_IMAGE_FILES_CHANNEL } from "../../shared/image-cache.js";
 import { MODEL_CONTEXT_SET_CHANNEL } from "../../shared/model-context.js";
 import { MODEL_INFERENCE_API_SET_CHANNEL } from "../../shared/model-inference-api.js";
+import { MODEL_REASONING_SET_CHANNEL } from "../../shared/model-reasoning.js";
 import { PROJECTS_CHANNELS } from "../../shared/projects-ipc.js";
 import { RUNTIMES_STATUS_CHANGED_CHANNEL } from "../../shared/runtime-install-progress.js";
 import type { DesktopApi } from "../api.js";
@@ -221,6 +222,8 @@ export function createSystemApi(
 			onStatusesChanged: (handler) => onIpcEvent(ipc, "vetta:kb:statuses-changed", handler),
 		},
 		models: {
+			setReasoning: (providerId, modelId, settings) =>
+				ipc.invoke(MODEL_REASONING_SET_CHANNEL, providerId, modelId, settings),
 			setInferenceApi: (providerId, modelId, api) =>
 				ipc.invoke(MODEL_INFERENCE_API_SET_CHANNEL, providerId, modelId, api),
 			setContextWindow: (providerId, modelId, capacity) =>

@@ -109,7 +109,9 @@ function MessageFeedNavigationRecipeContent({
 	const activeTurnNumber = turns[findActiveMessageFeedNavigationTurnIndex(turns, activeItemIndex)]?.turnNumber;
 	const activeItem = outline.find((item) => item.turnNumber === activeTurnNumber);
 	const activeDate = activeItem?.day !== undefined ? dates.get(activeItem.day) : undefined;
-	const activeMarkerId = activeDate?.id ?? activeItem?.id;
+	const activeMarkerId = markers.some((marker) => marker.id === activeItem?.id)
+		? activeItem?.id
+		: activeDate?.id;
 	const openerMarkerId = anchor ? dates.get(anchor.day)?.id : undefined;
 	const ticks = useMemo(
 		() => (showRail ? selectMessageFeedNavigationMarkers(markers, [activeMarkerId, focusedMarkerId, openerMarkerId]) : []),

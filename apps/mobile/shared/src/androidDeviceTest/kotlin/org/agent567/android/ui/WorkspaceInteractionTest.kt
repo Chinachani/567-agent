@@ -495,9 +495,15 @@ class WorkspaceInteractionTest {
         rule.runOnIdle { permissionRequired = true }
         rule.onNodeWithText("运行").assertIsDisplayed().performClick()
         rule.onNodeWithText("复制命令").assertDoesNotExist()
-        rule.onNodeWithText("打开 Termux").assertDoesNotExist()
+        rule.onNodeWithText("打开 Termux").assertIsDisplayed()
         rule.onNodeWithText("确认并执行").assertDoesNotExist()
-        rule.onNodeWithText("申请命令权限").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("申请 Android 授权（系统支持时）").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("复制配置命令").performScrollTo().performClick()
+        rule.runOnIdle {
+            assertTrue(copied.orEmpty().contains("allow-external-apps=true"))
+            assertTrue(copied.orEmpty().contains("termux-reload-settings"))
+            assertFalse(executions.isNotEmpty())
+        }
         rule.onNodeWithText("生成手动命令").performScrollTo().assertIsDisplayed().performClick()
         rule.onNodeWithText("test: git status --short").performScrollTo().assertIsDisplayed()
         rule.onNodeWithText("复制命令").performScrollTo().assertIsDisplayed().performClick()

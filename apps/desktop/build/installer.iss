@@ -287,7 +287,7 @@ begin
   Result := '';
   if not RegQueryStringValue(HKCU, AppRegistrySubkey, DataRootValueName, Result) or
      (Trim(Result) = '') then
-    Result := AddBackslash(GetUserProfileDirectory()) + '.567agent';
+    Result := AddBackslash(ExpandConstant('{app}')) + 'data';
 end;
 
 function GetDataRoot(Value: String): String;
@@ -513,11 +513,17 @@ begin
   WizardForm.Update;
   BackedUp := False;
   try
-    LegacyDataRoot := AddBackslash(GetUserProfileDirectory()) + '.vetta';
-    { The legacy root is used only when no current data exists at all. }
-    if not DirectoryHasData(PreviousDataRoot) and InitialMigration then
+    LegacyDataRoot := AddBackslash(GetUserProfileDirectory()) + '.567agent';
+    { The legacy root is used only when the new program data directory is empty. }
+    if not DirectoryHasData(PreviousDataRoot) and InitialMigration and DirectoryHasData(LegacyDataRoot) then
     begin
       if not CopyDataDirectory(LegacyDataRoot, StagingRoot, ErrorMessage) then
+        RaiseException(ErrorMessage);
+    end
+    else if not DirectoryHasData(PreviousDataRoot) and InitialMigration and
+      DirectoryHasData(AddBackslash(GetUserProfileDirectory()) + '.vetta') then
+    begin
+      if not CopyDataDirectory(AddBackslash(GetUserProfileDirectory()) + '.vetta', StagingRoot, ErrorMessage) then
         RaiseException(ErrorMessage);
     end
     else if not CopyDataDirectory(PreviousDataRoot, StagingRoot, ErrorMessage) then

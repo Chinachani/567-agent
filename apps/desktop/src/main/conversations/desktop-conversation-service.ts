@@ -33,6 +33,7 @@ import { getApi567RouteStore } from "../567api/service-route-store.js";
 import { agentTeamStore } from "../agent-teams/agent-team-store.js";
 import { ensureLegacyAgentTeamOwnershipCatalog } from "../agent-teams/team-ownership-backfill.js";
 import { monitorRuntimeSession } from "../app-monitor/app-monitor-service.js";
+import { readScreenControlConfigSync } from "../config/desktop-config-store.js";
 import { allowProjectRoot, readDesktopConfig } from "../ipc/fs.js";
 import { getAppLogger } from "../logger.js";
 import { type ModelsConfig, readModelsConfigSync } from "../models/model-settings-service.js";
@@ -42,6 +43,7 @@ import { ensureMobileImportProject } from "../projects/mobile-import-project.js"
 import { getSharedRuntime } from "../runtime.js";
 import { assertSandboxAvailableForMode } from "../sandbox/capability.js";
 import { notifyAutomationSessionsDeleted } from "../scheduler/session-deletion.js";
+import { disposeScreenSession, runLocalScreenTurn } from "../screen-control/screen-turn.js";
 import { emitConversationListChanged } from "./conversation-list-events.js";
 import {
 	assertConversationModelAllowed,
@@ -154,6 +156,9 @@ export interface DesktopConversationRemoteHistoryMessage {
 	readonly text: string;
 	readonly timestamp: number;
 	readonly failed?: boolean;
+	readonly truncated?: boolean;
+	readonly thinking?: string;
+	readonly tools?: readonly { phase: string; toolCallId: string; toolName: string; args?: string; result?: string }[];
 }
 
 export interface DesktopConversationTurnResult {
@@ -403,7 +408,7 @@ export class DesktopConversationService {
 						: { ...config, bindPinnedModelContext, sessionRuntimeTools },
 					kind,
 					source,
-					{ cwd: existingCwd },
+					{ cwd: existingCwd, allowScreenTools: true },
 				),
 			);
 			const result = await trace.measure("runtime-create", () => this.runtime.createSession(resolvedConfig.config));
@@ -589,6 +594,7 @@ export class DesktopConversationService {
 		return this.turnFiles.get(sessionId)?.isRestoring ?? false;
 	}
 	releaseSessionWorkbench(sessionId: string): void {
+		disposeScreenSession(sessionId);
 		unbindTurnFileCheckpoints(sessionId);
 		this.turnFiles.delete(sessionId);
 		this.workbenches.delete(sessionId);
@@ -724,7 +730,57 @@ export class DesktopConversationService {
 		if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
 			throw new DesktopConversationError("INVALID_SESSION_PATH", "Invalid remote history page.");
 		}
+		const messages = this.runtime.getMessages(sessionId);
 		return this.runtime.getDialogueMessagePage(sessionId, offset, limit).map(({ index, message }) => {
+			let truncated = false;
+			const bounded = (value: string, max: number) => {
+				if (value.length > max) truncated = true;
+				return value.slice(0, max).replace(/[\uD800-\uDBFF]$/, "");
+			};
+			const thinking =
+				message.role === "assistant"
+					? bounded(
+							message.content
+								.filter((part) => part.type === "thinking")
+								.map((part) => part.thinking)
+								.join("\n"),
+							32_000,
+						)
+					: "";
+			const calls = message.role === "assistant" ? message.content.filter((part) => part.type === "toolCall") : [];
+			if (calls.length > 64) truncated = true;
+			const retainedCalls = calls.slice(0, 64);
+			const pendingIds = new Set(retainedCalls.map((call) => call.id));
+			const results = new Map<string, Extract<(typeof messages)[number], { role: "toolResult" }>>();
+			// Dialogue indices refer to the original message array. Stop at the next
+			// user turn so reused call IDs cannot adopt a later turn's result.
+			for (let cursor = index + 1; cursor < messages.length && pendingIds.size > 0; cursor++) {
+				const candidate = messages[cursor];
+				if (candidate.role === "user") break;
+				if (candidate.role === "toolResult" && pendingIds.delete(candidate.toolCallId)) {
+					results.set(candidate.toolCallId, candidate);
+				}
+			}
+			const tools = retainedCalls.map((call) => {
+				const result = results.get(call.id);
+				return {
+					toolCallId: call.id,
+					toolName: call.name,
+					args: bounded(JSON.stringify(call.arguments), 1200),
+					phase: result ? (result.isError ? "failed" : "completed") : "arguments",
+					...(result
+						? {
+								result: bounded(
+									result.content
+										.filter((part) => part.type === "text")
+										.map((part) => part.text)
+										.join("\n"),
+									1200,
+								),
+							}
+						: {}),
+				};
+			});
 			const sources = message.role === "assistant" ? collectTextSources(message.content) : [];
 			const text =
 				typeof message.content === "string"
@@ -737,6 +793,9 @@ export class DesktopConversationService {
 			return {
 				...(sources.length ? { sources } : {}),
 				id: `${message.timestamp}-${index}`,
+				...(thinking ? { thinking } : {}),
+				...(truncated ? { truncated: true } : {}),
+				...(tools.length ? { tools } : {}),
 				role: message.role,
 				text: hasImage ? `${text}${text ? "\n" : ""}[图片附件]` : text,
 				timestamp: message.timestamp,
@@ -989,7 +1048,16 @@ export class DesktopConversationService {
 				},
 				prompt,
 			);
-		return this.runInteractiveOperation(sessionId, run, prompt.modelKey);
+		return this.runInteractiveOperation(sessionId, () => this.runLocalPrompt(sessionId, run), prompt.modelKey);
+	}
+
+	private runLocalPrompt<T>(sessionId: string, run: () => Promise<T>): Promise<T> {
+		return runLocalScreenTurn(
+			sessionId,
+			readScreenControlConfigSync(),
+			() => this.runtime.getState(sessionId).executionMode === "full-access",
+			run,
+		);
 	}
 
 	private async promptWithAutoTitle(
@@ -1055,7 +1123,9 @@ export class DesktopConversationService {
 		);
 	}
 	async continueInteractiveSession(sessionId: string): Promise<void> {
-		return this.runInteractiveOperation(sessionId, () => this.runtime.continue(sessionId));
+		return this.runInteractiveOperation(sessionId, () =>
+			this.runLocalPrompt(sessionId, () => this.runtime.continue(sessionId)),
+		);
 	}
 	private async executeTurn(options: RunDesktopConversationTurnOptions): Promise<DesktopConversationTurnResult> {
 		if (this.runtime.getState(options.session.sessionId).isStreaming) {

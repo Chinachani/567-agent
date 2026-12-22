@@ -283,6 +283,23 @@ describe("MessageTimeline", () => {
 		expect(document.activeElement).toBe(date);
 	});
 
+	it("keeps recent questions reachable when a day first crosses the grouping threshold", async () => {
+		const day = new Date(2026, 10, 4, 12).getTime();
+		const onNavigate = vi.fn();
+		const { rerender } = render(<MessageTimeline activeMessageIndex={22} messages={conversation(12, () => day)} onNavigate={onNavigate} />);
+		const rail = within(screen.getByRole("navigation", { name: "View questions" }));
+		expect(rail.queryByRole("button", { name: /questions from/ })).toBeNull();
+		expect(rail.getAllByRole("button", { name: /^Jump to / })).toHaveLength(12);
+		rerender(<MessageTimeline activeMessageIndex={24} messages={conversation(13, () => day)} onNavigate={onNavigate} />);
+		expect(rail.getByRole("button", { name: "View 13 questions from Nov 4, 2026" })).toBeTruthy();
+		for (const index of [10, 11, 12]) {
+			expect(rail.getByRole("button", { name: "Jump to Question " + index })).toBeTruthy();
+		}
+		const latest = rail.getByRole("button", { name: "Jump to Question 12", current: "location" });
+		await userEvent.setup().click(latest);
+		expect(onNavigate).toHaveBeenCalledWith(24);
+	});
+
 	it("keeps the first, current and last questions reachable on a dense rail even without timestamps", () => {
 		render(<MessageTimeline activeMessageIndex={86} messages={conversation(100)} onNavigate={vi.fn()} />);
 		const rail = within(screen.getByRole("navigation", { name: "View questions" }));
@@ -300,7 +317,8 @@ describe("MessageTimeline", () => {
 		const label = "View 13 questions from Nov 3, 2026";
 		const dateButtons = () => rail.getAllByRole("button", { name: /^View 13 questions/ });
 		expect(rail.queryByRole("button", { name: label })).toBeNull();
-		expect(dateButtons()).toHaveLength(12);
+		expect(dateButtons()).toHaveLength(9);
+		expect(rail.getByRole("button", { name: "Jump to Question 246" })).toBeTruthy();
 
 		rerender(<MessageTimeline activeMessageIndex={56} messages={messages} onNavigate={onNavigate} />);
 		const date = rail.getByRole("button", { name: label, current: "location" });
@@ -308,7 +326,7 @@ describe("MessageTimeline", () => {
 
 		rerender(<MessageTimeline activeMessageIndex={0} messages={messages} onNavigate={onNavigate} />);
 		expect(document.activeElement).toBe(date);
-		expect(dateButtons()).toHaveLength(12);
+		expect(dateButtons()).toHaveLength(9);
 
 		const user = userEvent.setup();
 		await user.keyboard("{Enter}");

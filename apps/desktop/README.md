@@ -107,6 +107,29 @@ Electron/Chromium keeps system proxy handling, with an isolated cookie-free down
 Repeated redirect discovery is cached briefly per URL and request-header identity. Full updates still
 require the official checksum and retain electron-updater's differential and installation pipeline.
 
+## Local screen control
+
+In **Settings → Extensions → Screen control**, enable screen observation and optionally
+mouse and keyboard control. In a local full-access chat with an image-capable model, ask
+what is visible in the current window. The next message in an existing or new chat includes
+the built-in screen tools. The assistant can request a capture directly.
+On Wayland, choose the entire primary monitor in the system dialog and enable remote interaction for input.
+Review each action and release keys and mouse buttons before approving. To stop, cancel an
+action or end sharing from the desktop's sharing indicator. The session expires after 60 seconds
+of inactivity. Phone pairing grants are separate.
+
+With multiple displays, only mouse actions on a uniquely identified primary monitor are available.
+X11 checks the primary monitor's pixel bounds via XRandR. Windows uses primary-display absolute
+coordinates. On Windows and X11 press Esc twice to stop. Keyboard actions require a single display.
+
+Wayland requires a desktop portal with ScreenCast and RemoteDesktop, PipeWire, system Python 3
+with PyGObject, GStreamer with PipeWire and JPEG support, and AT-SPI to identify the active window.
+Linux text input requires an accessible, focused, editable field without a selection, AT-SPI
+and PyGObject (also Gdk 3 and Wnck 3 on X11). EditableText fields accept Unicode at the caret.
+Verified fields without EditableText support English letters, digits and spaces via physical keys.
+If the field cannot be verified, complete that step manually. The assistant receives the current
+limits with the observation. The text helper uses neither the clipboard nor the field's existing text.
+
 ## Remote tablet input
 
 Linux remote desktop capture runs in a separate Electron process so a native capture crash
@@ -123,6 +146,12 @@ portal. Unknown/window sources remain in trackpad mode; changing display geometr
 mapping. Linux X11 hosts advertise absolute input for the primary display, so the phone can use
 tablet taps after the desktop grants remote input. No input permission is requested or granted by
 merely selecting a phone-side input mode.
+
+## External conversations in the project sidebar
+
+Expanded, registered projects mix local and external sessions by update time. Rows show the client name and original title. The default conversation list and batch selection use local entries only. The external chat route resolves the project and stable target ID against the catalog before reading history or sending a new prompt. Codex is built in. Other providers require an enabled extension with `agent.session.read`. Saved archives and Antigravity desktop sessions open read-only.
+
+Sending and operation approvals have independent settings. A busy Codex session can be forked. The chat view polls active requests, displays the client's public summaries and tool output, and reconciles a lost receipt by request ID. A new turn sends only the new prompt. See [ADR 0169](../../docs/adr/0169-desktop-external-agent-sessions.md).
 
 ## Reading and comparing replies
 

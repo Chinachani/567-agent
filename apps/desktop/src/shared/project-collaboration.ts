@@ -1,3 +1,4 @@
+import type { DesktopAgentScope, DesktopAgentSession } from "./agent-bridge-ipc.js";
 export type CollaborationAccess = "read" | "write";
 export interface ProjectCollaborationMember {
 	readonly sessionId: string;
@@ -33,6 +34,7 @@ export interface ProjectCollaborationTask {
 	readonly rootId: string;
 	readonly parentId?: string;
 	readonly requestKey: string;
+	readonly externalRequestId?: string;
 	readonly sourceSessionId: string;
 	readonly targetSessionId: string;
 	readonly kind: "task" | "question" | "notice" | "result";
@@ -53,6 +55,13 @@ export interface ProjectCollaborationTask {
 	readonly resultVersion?: number;
 }
 export interface ProjectCollaborationCandidate {
+	readonly external?: {
+		readonly scope: DesktopAgentScope;
+		readonly session: DesktopAgentSession;
+		readonly clientName: string;
+	};
+	readonly canCoordinate?: boolean;
+	readonly allowedAccess?: readonly CollaborationAccess[];
 	readonly sessionId: string;
 	readonly path: string;
 	readonly title: string;
@@ -101,6 +110,7 @@ export type ManagedWorktreeActionResult =
 			};
 	  };
 export interface ProjectCollaborationSnapshot {
+	readonly discoveryErrors?: readonly string[];
 	readonly cwd: string;
 	readonly config: ProjectCollaborationConfig;
 	readonly candidates: readonly ProjectCollaborationCandidate[];

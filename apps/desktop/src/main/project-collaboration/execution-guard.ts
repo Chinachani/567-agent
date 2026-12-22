@@ -91,6 +91,24 @@ async function acquireWriter(cwd: string, sessionId: string, signal: AbortSignal
 	});
 }
 
+/** External clients hold the project writer for their complete foreground turn. */
+export async function withExternalCollaborationWriter<T>(
+	cwd: string,
+	sessionId: string,
+	signal: AbortSignal,
+	run: () => Promise<T>,
+): Promise<T> {
+	registerCollaborationSession(sessionId, cwd, () => true);
+	beginCollaborationTurn(sessionId);
+	try {
+		await acquireWriter(cwd, sessionId, signal);
+		signal.throwIfAborted();
+		return await run();
+	} finally {
+		unregisterCollaborationSession(sessionId);
+	}
+}
+
 /** Every tool, including dynamic plugins, passes this host policy before execution. */
 export async function authorizeCollaborationTool(request: ToolPolicyRequest, signal: AbortSignal): Promise<boolean> {
 	signal.throwIfAborted();

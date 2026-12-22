@@ -2,6 +2,7 @@ import type { SessionInfo } from "@shared/store/atoms";
 import type { DesktopTeamSidebarConversation } from "../../../../shared/sidebar-conversation";
 
 export type SidebarConversationInfo =
+	| ({ readonly kind: "external" } & SessionInfo)
 	| ({ readonly kind: "conversation" } & SessionInfo)
 	| {
 			readonly kind: "agent-team";
@@ -71,6 +72,9 @@ export function sidebarConversationIdentity(
 	session: SidebarConversationInfo,
 	labels: SidebarConversationIdentityLabels,
 ): SidebarConversationIdentity {
+	if (session.kind === "external") {
+		return { key: sidebarConversationKey(session), label: session.firstMessage, mutable: false };
+	}
 	if (session.kind === "conversation") {
 		return {
 			key: sidebarConversationKey(session),
@@ -95,7 +99,7 @@ export function isSidebarConversationActive(
 	if (activeTeamSessionId) {
 		return session.kind === "agent-team" && activeTeamSessionId === session.teamSessionId;
 	}
-	return session.kind === "conversation" && activeSessionPath === session.path;
+	return session.kind !== "agent-team" && activeSessionPath === session.path;
 }
 
 function samePlacement(

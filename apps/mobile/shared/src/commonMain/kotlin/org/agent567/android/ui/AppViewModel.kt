@@ -3274,7 +3274,7 @@ class AppViewModel(
                         ?: cachedMessageList.asSequence()
                             .filter { !it.awaitingDesktopHistory && it.id !in matchedCachedMessageIds && it.role == item.role }
                             .filter {
-                                it.content == item.text ||
+                                (item.text.isNotBlank() && it.content == item.text) ||
                                     (it.role == ChatRole.User && it.images.isNotEmpty() && item.text.contains("[图片附件]"))
                             }
                             .sortedWith(
@@ -3291,13 +3291,17 @@ class AppViewModel(
                         errorMessage = receiptMessage?.errorMessage,
                         createdAtEpochMs = item.timestamp,
                         processingDurationMs = cached?.processingDurationMs,
-                        // Tool traces and usage arrive live and are cached locally; the
-                        // compact remote history endpoint only returns text and timestamps.
+                        // Preserve cached details when an older desktop omits display fields.
                         sources = item.sources.orEmpty().ifEmpty { receiptMessage?.sources.orEmpty() },
                         images = cached?.images.orEmpty(),
                         files = cached?.takeIf { it.id == messageId || (it.role == ChatRole.User && it.content == item.text &&
                             localUserTexts[item.text] == 1 && remoteUserTexts[item.text] == 1) }?.files.orEmpty(),
-                        toolEvents = cached?.toolEvents.orEmpty(),
+                        thinking = item.thinking ?: cached?.thinking.orEmpty(),
+                        toolEvents = item.tools?.map { tool ->
+                            ToolTrace(tool.phase, tool.toolCallId, tool.toolName, tool.detail?.take(1200), tool.durationMs,
+                                tool.arguments?.take(1200), tool.result?.take(1200), tool.phaseLabel,
+                                textOffset = cached?.toolEvents?.firstOrNull { it.toolCallId == tool.toolCallId }?.textOffset)
+                        }?.takeIf { it.isNotEmpty() } ?: cached?.toolEvents.orEmpty(),
                         usage = cached?.usage,
                         contextPercent = cached?.contextPercent,
                     )
@@ -5308,6 +5312,7 @@ class AppViewModel(
             val streamJob = viewModelScope.launch(start = CoroutineStart.LAZY) {
                     taskNotifications.started(sid, assistantId)
                     val assembledBuilder = StringBuilder()
+                    var thinking = ""
                     var toolEvents = emptyList<ToolTrace>()
                     fun toolPosition(id: String): Int? {
                         val existing = toolEvents.find { it.toolCallId == id }
@@ -5360,6 +5365,7 @@ class AppViewModel(
                             images = assistantImages,
                             sources = assistantSources,
                             toolEvents = toolEvents,
+                            thinking = thinking,
                             usage = usage,
                             contextPercent = contextPercent,
                             pendingQuestion = pendingQuestion.forMessage(),
@@ -5495,6 +5501,7 @@ class AppViewModel(
                                             return@collect
                                         }
                                         assistantSources = event.sources
+                                        thinking = event.thinking ?: thinking
                                         assembledBuilder.clear()
                                         assembledBuilder.append(event.text.take(MAX_ASSISTANT_MESSAGE_CHARS))
                                         if (event.truncated) assembledBuilder.append(RECOVERY_TRUNCATION_NOTICE)
@@ -5780,7 +5787,13 @@ class AppViewModel(
                                                     )
                                                 }
                                             }
-                                            "thinking", "reconnecting", "waiting_response" -> setStreamStatus(sid, event.value)
+                                            "thinking" -> {
+                                                thinking = (thinking + event.detail.orEmpty()).take(32_000)
+                                                setStreamStatus(sid, event.value)
+                                                ui.request()
+                                                disk.request()
+                                            }
+                                            "reconnecting", "waiting_response" -> setStreamStatus(sid, event.value)
                                             "running" -> setStreamStatus(sid, if (hasPublishedDelta) "running" else "waiting_response")
                                             "retrying", "compacting", "preparing", "background" -> setStreamStatus(sid, event.value)
                                             "aborted" -> {
@@ -7009,6 +7022,7 @@ class AppViewModel(
                                             textOffset = assistant.toolEvents.firstOrNull { it.toolCallId == tool.toolCallId }?.textOffset,
                                         )
                                     },
+                                    thinking = event.thinking ?: assistant.thinking,
                                     usage = event.usage?.usage ?: assistant.usage,
                                     contextPercent = event.usage?.contextPercent ?: assistant.contextPercent,
                                     pendingQuestion = turnQuestion.forMessage(),
@@ -7040,6 +7054,10 @@ class AppViewModel(
                             }
                             is ChatStreamEvent.State -> when (event.value) {
                                 "reconnecting", "waiting_response", "thinking", "running", "retrying", "compacting", "preparing", "background" -> {
+                                    if (event.value == "thinking" && !event.detail.isNullOrEmpty()) {
+                                        assistant = assistant.copy(thinking = (assistant.thinking + event.detail).take(32_000))
+                                        container.sessionStore.upsertStreamingMessage(assistant)
+                                    }
                                     val mapped = if (event.value == "running" && assistant.content.isEmpty()) "waiting_response" else event.value
                                     updateVisibleSession(sessionId) { it.copy(isStreaming = true, streamingStatus = mapped) }
                                 }

@@ -26,6 +26,39 @@ const COMMON_USER_PATHS = [
 	"bin",
 ] as const;
 
+function desktopClientExecutables(command: string, home: string, env: NodeJS.ProcessEnv): readonly string[] {
+	if (command !== "opencode") return [];
+	if (process.platform === "darwin") {
+		return [
+			"/Applications/OpenCode.app/Contents/Resources/opencode-cli",
+			join(home, "Applications", "OpenCode.app", "Contents", "Resources", "opencode-cli"),
+			"/Applications/OpenCode (Rune).app/Contents/Resources/opencode-cli",
+			join(home, "Applications", "OpenCode (Rune).app", "Contents", "Resources", "opencode-cli"),
+		];
+	}
+	if (process.platform === "win32") {
+		const base = env.LOCALAPPDATA ? join(env.LOCALAPPDATA, "Programs") : undefined;
+		return [
+			...(base
+				? [
+						join(base, "OpenCode", "resources", "opencode-cli.exe"),
+						join(base, "OpenCode Beta", "resources", "opencode-cli.exe"),
+						join(base, "OpenCode Dev", "resources", "opencode-cli.exe"),
+						join(base, "OpenCode Rune", "resources", "opencode-cli.exe"),
+						join(base, "OpenCode Rune Stable", "resources", "opencode-cli.exe"),
+						join(base, "OpenCode Rune Beta", "resources", "opencode-cli.exe"),
+					]
+				: []),
+		];
+	}
+	return [
+		"/opt/OpenCode/resources/opencode-cli",
+		"/opt/OpenCode Beta/resources/opencode-cli",
+		"/opt/OpenCode Dev/resources/opencode-cli",
+		"/usr/share/opencode-rune/opencode-cli",
+	];
+}
+
 function unique(values: readonly string[]): string[] {
 	return [...new Set(values.filter(Boolean))];
 }
@@ -66,6 +99,10 @@ export function agentCliFallbacks(command: string): readonly string[] {
 					env.USERPROFILE && join(env.USERPROFILE, ".gemini", "antigravity-cli", "bin"),
 				]
 			: ["/opt/homebrew/bin", "/usr/local/bin"]),
+		...(command === "codex" && process.platform === "linux" ? ["/usr/lib/chatgpt/resources"] : []),
 	].filter((directory): directory is string => typeof directory === "string" && directory.length > 0);
-	return unique(directories.flatMap((directory) => names.map((name) => join(directory, name))));
+	return unique([
+		...directories.flatMap((directory) => names.map((name) => join(directory, name))),
+		...desktopClientExecutables(command, home, env),
+	]);
 }

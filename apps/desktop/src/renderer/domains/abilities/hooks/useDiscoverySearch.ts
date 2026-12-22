@@ -1,12 +1,13 @@
 import type { OpenMarketplaceDiscoverySearch, OpenMarketplaceSourceSnapshot } from "@preload/api";
 import { waitForCommittedPaint } from "@shared/lib/committed-paint";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { McpDiscoveryQuery } from "../../../../shared/mcp-discovery";
 
 const PAGE_SIZE = 60;
 type SourceResults = Record<string, OpenMarketplaceDiscoverySearch>;
 type ResultPage = { offset: number; results: SourceResults };
 type ResultState = ResultPage & { key: string; queryKey: string; cancelled: boolean; previous?: ResultPage };
+const MAX_CACHED_RESULT_PAGES = 8;
 
 /** Main owns scanning and paging; replace a complete page only after the requested page loads. */
 export function useDiscoverySearch(
@@ -30,6 +31,7 @@ export function useDiscoverySearch(
 	const [attempt, setAttempt] = useState(0);
 	const key = `${queryKey}:${offset}:${attempt}`;
 	const [state, setState] = useState<ResultState>({ key: "", queryKey: "", offset: 0, results: {}, cancelled: false });
+	const pageCacheRef = useRef(new Map<string, Map<number, SourceResults>>());
 	const cancelRef = useRef<() => void>(() => undefined);
 	const sourceRef = useRef(sources);
 	sourceRef.current = sources;
@@ -37,6 +39,24 @@ export function useDiscoverySearch(
 	queryRef.current = query;
 	const stateRef = useRef(state);
 	stateRef.current = state;
+
+	const cacheCompletedPage = useCallback(
+		(pageOffset: number, results: SourceResults): void => {
+			let pages = pageCacheRef.current.get(queryKey);
+			if (!pages) {
+				pages = new Map<number, SourceResults>();
+				pageCacheRef.current.set(queryKey, pages);
+			}
+			pages.delete(pageOffset);
+			pages.set(pageOffset, results);
+			while (pages.size > MAX_CACHED_RESULT_PAGES) {
+				const oldest = pages.keys().next().value;
+				if (oldest === undefined) break;
+				pages.delete(oldest);
+			}
+		},
+		[queryKey],
+	);
 	useEffect(() => {
 		if (!enabled || !sourceRef.current.length) return;
 		if (stateRef.current.key === key && completed(stateRef.current.results)) return;
@@ -79,6 +99,7 @@ export function useDiscoverySearch(
 				if (old.key !== key) return old;
 				if (result.progress.running && !old.results[result.sourceId]?.progress.running) return old;
 				const results = { ...old.results, [result.sourceId]: result };
+				if (completed(results)) cacheCompletedPage(offset, results);
 				return { ...old, results, previous: completed(results) ? undefined : old.previous };
 			});
 		};
@@ -147,7 +168,7 @@ export function useDiscoverySearch(
 			unsubscribe();
 			cancelRef.current = () => undefined;
 		};
-	}, [key, queryKey, enabled, offset]);
+	}, [cacheCompletedPage, key, queryKey, enabled, offset]);
 	const current = state.key === key && enabled;
 	const running =
 		enabled &&
@@ -162,6 +183,16 @@ export function useDiscoverySearch(
 			setAttempt((value) => value + 1);
 		} else {
 			setPage({ queryKey, offset: targetOffset });
+			const cached = pageCacheRef.current.get(queryKey)?.get(targetOffset);
+			if (cached) {
+				setState({
+					key: `${queryKey}:${targetOffset}:${attempt}`,
+					queryKey,
+					offset: targetOffset,
+					results: cached,
+					cancelled: false,
+				});
+			}
 		}
 	};
 	return {

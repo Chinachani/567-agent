@@ -21,6 +21,14 @@ in the [CLI host guide](../../apps/cli-host/README.md).
 The Desktop cross-agent workflow and SSH delivery rules are described in
 [ADR-0169](../../docs/adr/0169-desktop-external-agent-sessions.md).
 
+Model catalogs may include per-model reasoning choices (Codex) or session
+reasoning choices (ACP). The desktop forwards an optional reasoningEffort to the
+executor. Codex validates it against the effective model and sends turn/start.effort.
+ACP applies and confirms its advertised thought_level select before prompting,
+using the updated configuration after any model switch. Unsupported choices fail
+before sending a prompt. Omitting the field follows the client's configuration.
+Existing persisted delivery records do not require this optional field.
+
 ACP v1 settles a delivery through the original `session/prompt` response. After a
 disconnect, Desktop can explicitly inspect the selected local client's saved
 history and record the check on the original delivery. The check preserves the
@@ -31,6 +39,13 @@ Without it, incoming approvals are declined. The host presents the supplied deta
 and decides whether to allow the exact operation once. The signal is aborted when
 an outstanding approval expires, is withdrawn, or loses its live turn or connection.
 Read-only recovery never reopens an approval or sends another prompt.
+
+Desktop ACP permissions have three host-controlled modes. `review` automatically
+accepts only a verified read-only file request inside the selected project, while
+commands and changes still use the host approval UI. `ask` presents every supported
+operation to the user. `deny` declines external operation requests. ACP responses
+always use the `allow_once` option ID advertised by the server, so adapters may use
+any valid identifier instead of a fixed `once` string.
 
 An existing Codex thread must pass project and directory checks before the bridge
 requests the `on-request` policy at turn start. The bridge resumes the thread with

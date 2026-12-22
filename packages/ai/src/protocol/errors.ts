@@ -82,6 +82,23 @@ const VALIDATION_MESSAGE_LIMIT = 500;
 const VALIDATION_RECEIVED_LIMIT = 120;
 const VALIDATION_PAYLOAD_TYPE_LIMIT = 120;
 
+const NON_RETRYABLE_PROVIDER_BILLING_CODES = new Set([
+	"credit_balance_exhausted",
+	"organization_spend_limit_exceeded",
+	"project_spend_limit_exceeded",
+	"organization_usage_limit_exceeded",
+	"exceeded_current_quota_error",
+	"usage_limit_reached",
+	"usage_not_included",
+]);
+
+const EXPLICIT_RETRYABLE_PROVIDER_CODES = new Set([
+	"engine_overloaded_error",
+	"overloaded_error",
+	"rate_limit_error",
+	"rate_limit_reached_error",
+]);
+
 export class AIError extends Error {
 	readonly [AI_ERROR_MARKER] = true;
 	readonly code: AIErrorCode;
@@ -299,13 +316,15 @@ export function createAIErrorFromDetails(details: AIErrorDetails): AIError {
  */
 export function isProviderBillingFailure(message: string, statusCode?: number, providerCode?: string): boolean {
 	if (statusCode === 402) return true;
+	if (providerCode && NON_RETRYABLE_PROVIDER_BILLING_CODES.has(providerCode.trim().toLowerCase())) return true;
 	return /额度已用尽|额度不足|窗口额度|余额不足|余额已用尽|insufficient[_ .-]?(quota|balance|credits?)|quota[_ .-]?(exhausted|exceeded)|out of quota|no remaining credits?|billing required|payment required|account suspended/i.test(
 		`${message} ${providerCode ?? ""}`,
 	);
 }
 
-export function isRetryableProviderFailure(message: string, statusCode?: number): boolean {
-	if (isProviderBillingFailure(message, statusCode)) return false;
+export function isRetryableProviderFailure(message: string, statusCode?: number, providerCode?: string): boolean {
+	if (isProviderBillingFailure(message, statusCode, providerCode)) return false;
+	if (providerCode && EXPLICIT_RETRYABLE_PROVIDER_CODES.has(providerCode.trim().toLowerCase())) return true;
 	if (statusCode === 408 || statusCode === 409 || statusCode === 429) return true;
 	return statusCode !== undefined && statusCode >= 500;
 }

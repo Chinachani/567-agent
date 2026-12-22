@@ -1,10 +1,14 @@
-export type SidebarSelectionTarget = { kind: "conversation"; path: string } | { kind: "agent-team"; sessionId: string };
+export type SidebarSelectionTarget =
+	| { kind: "conversation"; path: string }
+	| { kind: "external"; path: string }
+	| { kind: "agent-team"; sessionId: string };
 
 interface SidebarSelectionSources {
 	currentPath: string;
 	activeSessionPath: string;
 	pendingSessionPath: string;
 	viewerSessionPath: string;
+	externalPath?: string;
 	routeTeamSessionId: string;
 }
 
@@ -13,6 +17,10 @@ export function resolveSidebarSelectionState(sources: SidebarSelectionSources): 
 	fallbackSelection: SidebarSelectionTarget | null;
 	settledSelection: SidebarSelectionTarget | null;
 } {
+	if (sources.currentPath.startsWith("/external/") && sources.externalPath) {
+		const selection: SidebarSelectionTarget = { kind: "external", path: sources.externalPath };
+		return { fallbackSelection: selection, settledSelection: selection };
+	}
 	if (sources.currentPath.startsWith("/agent-teams/")) {
 		const selection: SidebarSelectionTarget | null = sources.routeTeamSessionId
 			? { kind: "agent-team", sessionId: sources.routeTeamSessionId }

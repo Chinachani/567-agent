@@ -10,9 +10,14 @@ const tokenFields = [
 	"totalTokens",
 ] as const;
 
-export function UsageDetails({ usage, estimatedCostUsd, offlineEstimateUsd }: { usage?: AgentTurnUsage; estimatedCostUsd?: number; offlineEstimateUsd?: number }) {
+export function UsageDetails({ usage, estimatedCostUsd, offlineEstimateUsd, client }: { client?: string; usage?: AgentTurnUsage; estimatedCostUsd?: number; offlineEstimateUsd?: number }) {
 	const { t, i18n } = useTranslation("project");
 	const number = new Intl.NumberFormat(i18n.resolvedLanguage);
+	const input = usage?.inputTokens;
+	const cached = usage?.cachedReadTokens;
+	const hitRate = client === "codex" && input !== undefined && input > 0 && cached !== undefined && cached >= 0 && cached <= input
+		? new Intl.NumberFormat(i18n.resolvedLanguage, { style: "percent", maximumFractionDigits: 1 }).format(cached / input)
+		: undefined;
 	const cost = new Intl.NumberFormat(i18n.resolvedLanguage, {
 		style: "currency",
 		currency: "USD",
@@ -30,6 +35,12 @@ export function UsageDetails({ usage, estimatedCostUsd, offlineEstimateUsd }: { 
 						</dd>
 					</div>
 				))}
+			{hitRate && (
+				<>
+					<dt>{t("bridge.usage.cacheHitRate")}</dt>
+					<dd className="text-end tabular-nums">{hitRate}</dd>
+				</>
+			)}
 			{estimatedCostUsd !== undefined ? (
 				<>
 					<dt>{t("bridge.usage.openCodeEstimate")}</dt>

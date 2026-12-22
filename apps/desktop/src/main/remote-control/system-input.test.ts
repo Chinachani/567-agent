@@ -10,8 +10,32 @@ import {
 	windowsInputType,
 	windowsPointerInput,
 } from "./system-input.js";
+import { matchX11Primary } from "./x11-primary.js";
 
 afterEach(() => vi.unstubAllEnvs());
+
+it("matches the actual X11 primary pixels with a left-hand and rotated upper display", () => {
+	const primary = { x: 1920, y: 1920, width: 2560, height: 1600, primary: 1 };
+	const left = { x: 0, y: 1920, width: 1920, height: 1080, primary: 0 };
+	const top = { x: 1920, y: 0, width: 1080, height: 1920, primary: 0 };
+	const expected = { scaleFactor: 2, bounds: { width: 1280, height: 800, x: 0, y: 0 } } as Electron.Display;
+	const displays = [expected, { bounds: { x: -960, y: 0 } }, { bounds: { x: 0, y: -960 } }] as Electron.Display[];
+	expect(matchX11Primary([left, primary, top], expected, displays)).toEqual({
+		x: 1920,
+		y: 1920,
+		width: 2560,
+		height: 1600,
+	});
+	for (const monitors of [
+		[left, top],
+		[left, primary, { ...top, primary: 1 }],
+		[left, primary, { ...top, y: 1 }],
+		[left, { ...primary, x: 4480 }, top],
+		[left, { ...primary, width: 1600, height: 2560 }, top],
+		[left, { ...primary, primary: 0 }, top],
+	])
+		expect(matchX11Primary(monitors, expected, displays)).toBeUndefined();
+});
 
 describe("createSystemInputAdapter", () => {
 	it("encodes Win32 INPUT with the native pointer alignment across repeated pairings", () => {

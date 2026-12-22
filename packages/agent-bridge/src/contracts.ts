@@ -75,6 +75,8 @@ export interface AgentApprovalRequest {
 	readonly operationId: string;
 	readonly title: string;
 	readonly details: string;
+	/** A verified read-only operation inside the selected project. */
+	readonly reviewable?: boolean;
 }
 
 export type AcpDeliveryCheck = { readonly checkedAt: number } & (
@@ -113,7 +115,7 @@ export interface AgentSession {
 	readonly targetId: string;
 	readonly externalSessionId: string;
 	readonly cwd: string;
-	readonly status: "idle" | "running" | "waiting_user" | "completed" | "failed" | "closed";
+	readonly status: "idle" | "running" | "waiting_user" | "waiting_external" | "completed" | "failed" | "closed";
 	readonly lastEventSequence: number;
 }
 
@@ -123,7 +125,14 @@ export type AgentEvent =
 	| { readonly type: "text_delta"; readonly text: string }
 	| { readonly type: "thinking_delta"; readonly text: string }
 	| { readonly type: "tool_started"; readonly toolName: string; readonly callId?: string }
-	| { readonly type: "tool_output"; readonly text: string; readonly isError?: boolean; readonly callId?: string }
+	| {
+			readonly type: "tool_output";
+			readonly text: string;
+			readonly isError?: boolean;
+			readonly callId?: string;
+			/** ACP updates replace the previous display state of this call. Other protocols send deltas. */
+			readonly snapshot?: Pick<AgentHistoryMessage, "toolName" | "toolStatus">;
+	  }
 	| {
 			readonly type: "subagent";
 			readonly childSessionId: string;
@@ -165,7 +174,28 @@ export interface AgentCatalogSession {
 	readonly observedAt?: number;
 }
 
+export interface AgentReasoningOptions {
+	readonly current?: string;
+	readonly default?: string;
+	readonly options: readonly { readonly id: string; readonly label: string }[];
+}
+
+export interface AgentModelCatalog {
+	readonly current?: string;
+	readonly reasoning?: AgentReasoningOptions;
+	readonly options: readonly {
+		readonly id: string;
+		readonly label: string;
+		readonly reasoning?: AgentReasoningOptions;
+	}[];
+}
+
 export interface AgentHistoryMessage {
+	readonly toolName?: string;
+	readonly toolStatus?: "pending" | "in_progress" | "completed" | "failed";
+	readonly callId?: string;
+	/** Native turn identity when the history protocol provides it. */
+	readonly turnId?: string;
 	readonly role: "user" | "assistant" | "tool" | "thinking";
 	readonly text: string;
 	readonly at?: number;

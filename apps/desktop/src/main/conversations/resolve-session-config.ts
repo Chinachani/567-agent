@@ -6,7 +6,9 @@ import type {
 	CodingAgentRuntimeToolRegistration,
 } from "@567agent/coding-agent/runtime";
 import type { SessionConfig } from "@567agent/runtime-core";
+import { isSshProjectUri } from "@567agent/ssh-transport";
 import { allowProjectRoot, readDesktopConfig } from "../ipc/fs.js";
+import { createScreenControlTools } from "../screen-control/screen-control-tools.js";
 import { type DesktopAgentMode, LEGACY_SESSION_AGENT_MODE, readSessionAgentMode } from "./session-agent-mode-store.js";
 import {
 	ensureConversationSubCwd,
@@ -70,13 +72,13 @@ export async function resolveDesktopSessionConfig(
 	config: DesktopCodingAgentSessionConfig | undefined,
 	kind: DesktopSessionKind,
 	source: DesktopConversationSource,
-	existingCwd?: { cwd: string | undefined },
+	conversation?: { cwd: string | undefined; allowScreenTools?: boolean },
 ): Promise<ResolvedDesktopSessionConfig> {
 	const requestedCwd = config?.cwd ?? process.cwd();
 	allowProjectRoot(requestedCwd);
 	const injectedSessionDir = config?.sessionDir ?? resolveSessionDirForCwd(requestedCwd);
-	const cwdFromExistingHeader = existingCwd
-		? existingCwd.cwd
+	const cwdFromExistingHeader = conversation
+		? conversation.cwd
 		: config?.sessionPath
 			? await readSessionCwdFromHeader(config.sessionPath)
 			: undefined;
@@ -89,6 +91,15 @@ export async function resolveDesktopSessionConfig(
 	const isConversation = kind === "conversation";
 	const scenario: ConversationScenario = config?.scenario ?? (isConversation ? "conversation" : "project");
 	const desktopConfig = await readDesktopConfig();
+	// The host stays alive when a conversation is restored or the settings panel opens.
+	// Register candidates once and check permissions for each new local turn.
+	const localScreenSession =
+		conversation?.allowScreenTools === true &&
+		source === "interactive" &&
+		(scenario === "project" || scenario === "conversation") &&
+		!isSshProjectUri(effectiveCwd) &&
+		!isSshProjectUri(requestedCwd) &&
+		process.env.AGENT567_UI_VERIFICATION !== "1";
 	const enableBackgroundTasks = source === "interactive" && scenario !== "batch";
 	const includeAgentSkills = config?.includeAgentSkills ?? desktopConfig.experimental?.agentSkills !== false;
 	const appendSystemPrompt =
@@ -137,7 +148,9 @@ export async function resolveDesktopSessionConfig(
 					includeAgentSkills,
 					automaticRetry: config?.automaticRetry,
 					agentConfiguration: config?.agentConfiguration,
-					sessionRuntimeTools: config?.sessionRuntimeTools,
+					sessionRuntimeTools: localScreenSession
+						? [...(config?.sessionRuntimeTools ?? []), ...createScreenControlTools()]
+						: config?.sessionRuntimeTools,
 					bindPinnedModelContext: config?.bindPinnedModelContext,
 					promptCacheKey: config?.promptCacheKey,
 				},

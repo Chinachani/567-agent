@@ -86,7 +86,8 @@ it("saves the selected model's protocol, survives reopening and preserves it on 
 		},
 	});
 	let view = render(<ModelContextSettings config={saved} />);
-	expect(screen.getByRole("button", { name: "调用协议" }).textContent).toContain("Responses");
+	expect(screen.getByRole("button", { name: "调用协议" }).textContent).toBe("自动");
+	expect(screen.getByText("自动模式当前使用：Responses")).toBeDefined();
 	await user.click(screen.getByRole("button", { name: "调用协议" }));
 	await user.click(screen.getByRole("button", { name: "Chat Completions" }));
 	await waitFor(() => expect(screen.getByRole("status").textContent).toContain("调用协议已保存"));
@@ -101,8 +102,48 @@ it("saves the selected model's protocol, survives reopening and preserves it on 
 	expect(screen.getByRole("button", { name: "调用协议" }).textContent).toBe("Chat Completions");
 	fail = false;
 	await user.click(screen.getByRole("button", { name: "调用协议" }));
-	await user.click(screen.getByRole("button", { name: /自动.*Responses/ }));
+	await user.click(screen.getByRole("button", { name: "自动" }));
 	await waitFor(() => expect(saved.providers.custom.modelOverrides?.codex).toEqual({ contextWindow: 64000 }));
 	expect(screen.getByRole("button", { name: "调用协议" }).textContent).toContain("自动");
 	view.unmount();
+});
+
+it("enables manual reasoning metadata, chooses a default, reopens and restores automatic detection", async () => {
+	const user = userEvent.setup();
+	let saved: ModelsConfigData = {
+		providers: {
+			builtin: {
+				models: [{ id: "m", reasoning: true, reasoningLevels: ["low", "high"], defaultReasoningLevel: "low" }],
+			},
+		},
+	};
+	const setReasoning = vi.fn(async (provider: string, id: string, value: unknown) => {
+		const next = structuredClone(saved);
+		next.providers[provider].modelOverrides = value === null ? {} : { [id]: value as Record<string, unknown> };
+		saved = next;
+	});
+	Object.defineProperty(window, "agent567", { configurable: true, value: { models: {
+		onChanged: () => () => {}, get: async () => saved, setReasoning,
+	} } });
+	let view = render(<ModelContextSettings config={saved} />);
+	await user.click(screen.getByRole("button", { name: "思考能力与强度" }));
+	await user.click(screen.getByRole("button", { name: "手动启用" }));
+	expect(screen.getByRole("checkbox", { name: "low" }).getAttribute("aria-checked")).toBe("true");
+	await user.click(screen.getByRole("checkbox", { name: "high" }));
+	expect(screen.getByRole("checkbox", { name: "high" }).getAttribute("aria-checked")).toBe("false");
+	await user.click(screen.getByRole("checkbox", { name: "high" }));
+	await user.click(screen.getByRole("button", { name: "默认思考等级" }));
+	await user.click(screen.getByRole("button", { name: "high" }));
+	await user.click(screen.getByRole("button", { name: "保存思考设置" }));
+	await screen.findByText("思考设置已保存");
+	expect(setReasoning).toHaveBeenCalledWith("builtin", "m", { reasoning: true, reasoningLevels: ["low", "high"], defaultReasoningLevel: "high" });
+	view.unmount();
+	view = render(<ModelContextSettings config={saved} />);
+	expect(screen.getByRole("checkbox", { name: "low" }).getAttribute("aria-checked")).toBe("true");
+	expect(screen.getByRole("checkbox", { name: "high" }).getAttribute("aria-checked")).toBe("true");
+	expect(screen.getByRole("button", { name: "默认思考等级" }).textContent).toBe("high");
+	await user.click(screen.getByRole("button", { name: "思考能力与强度" }));
+	await user.click(screen.getByRole("button", { name: "跟随模型元数据" }));
+	await user.click(screen.getByRole("button", { name: "保存思考设置" }));
+	await waitFor(() => expect(setReasoning).toHaveBeenLastCalledWith("builtin", "m", null));
 });

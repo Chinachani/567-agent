@@ -7,6 +7,7 @@ import {
 } from "../../shared/current-browser-connection.js";
 import { MODEL_CONTEXT_SET_CHANNEL } from "../../shared/model-context.js";
 import { isModelInferenceApi, MODEL_INFERENCE_API_SET_CHANNEL } from "../../shared/model-inference-api.js";
+import { MODEL_REASONING_SET_CHANNEL } from "../../shared/model-reasoning.js";
 import { readAgentSettingsDocument, updateAgentSettingsDocument } from "../agent-settings/settings-document-store.js";
 import { getBrowserTargets, prepareBrowserTarget } from "../browser/browser-targets.js";
 import { DEFAULT_SERVER_URL } from "../constants.js";
@@ -55,6 +56,11 @@ export function registerSettingsIpc(owner: WebContents): () => void {
 		if (typeof providerId !== "string" || typeof modelId !== "string" || (api !== null && !isModelInferenceApi(api)))
 			throw new Error("Invalid model inference settings");
 		return getDesktopModelSettingsService().setInferenceApi(providerId, modelId, api);
+	});
+	ipcMain.handle(MODEL_REASONING_SET_CHANNEL, (event, providerId: unknown, modelId: unknown, settings: unknown) => {
+		assertTrustedMainRenderer(event, owner);
+		if (typeof providerId !== "string" || typeof modelId !== "string") throw new Error("Invalid model identity");
+		return getDesktopModelSettingsService().setReasoning(providerId, modelId, settings);
 	});
 	ipcMain.handle(MODEL_CONTEXT_SET_CHANNEL, (event, providerId: unknown, modelId: unknown, capacity: unknown) => {
 		assertTrustedMainRenderer(event, owner);
@@ -121,6 +127,7 @@ export function registerSettingsIpc(owner: WebContents): () => void {
 		ipcMain.removeHandler(PREPARE_BROWSER_TARGET_CHANNEL);
 		ipcMain.removeHandler(MODEL_INFERENCE_API_SET_CHANNEL);
 		ipcMain.removeHandler(MODEL_CONTEXT_SET_CHANNEL);
+		ipcMain.removeHandler(MODEL_REASONING_SET_CHANNEL);
 		stopPresetAutoSync();
 		stopModelsConfigWatcher();
 		ipcMain.removeHandler("vetta:models:sync-adopted");

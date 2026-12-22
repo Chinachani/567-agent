@@ -186,6 +186,24 @@ describe("scheduler RuntimeHost consumer", () => {
 		});
 	});
 
+	it("records an invalid runtime prompt receipt as a failed turn instead of throwing while reading status", async () => {
+		const runtime = {
+			getState: () => ({ executionMode: "full-access", isStreaming: false }),
+			getMessages: () => [],
+			createSession: vi.fn(async () => ({ sessionId: "automation-session" })),
+			renameSessionById: vi.fn(async () => {}),
+			getSessionPath: () => "C:/desktop/conversations/.vetta/sessions/automation.jsonl",
+			prompt: vi.fn(async () => undefined),
+		} as unknown as RuntimeHost;
+
+		await executeTask(scheduledTask(), runtime, { trigger: "manual" });
+
+		expect(mocks.writeRecord.mock.calls.at(-1)?.[0]).toMatchObject({
+			status: "failed",
+			error: "模型没有返回可识别的执行结果，请重试",
+		});
+	});
+
 	it("aborts active work, releases subscriptions, and rejects work after shutdown", async () => {
 		const handlers = new Set<(event: SessionEvent) => void>();
 		let finishPrompt: () => void = () => {};

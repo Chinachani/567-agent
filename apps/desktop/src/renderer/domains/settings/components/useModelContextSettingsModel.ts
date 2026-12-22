@@ -6,9 +6,9 @@ import type { ModelsConfigData } from "../../../../preload/api-types/models";
 import { parseContextCapacityInput, resolveModelContext } from "../../../../shared/model-context";
 import { getModelContextReference } from "../../../../shared/model-context-reference";
 import {
-	DEFAULT_CHAT_INFERENCE_API,
 	isModelInferenceApi,
 	type ModelInferenceApi,
+	resolveAutomaticModelInferenceApi,
 } from "../../../../shared/model-inference-api";
 import { modelOutputKind } from "../../../../shared/model-output-kind";
 
@@ -65,7 +65,7 @@ export function useModelContextSettingsModel(config: ModelsConfigData, providerI
 	}, [key, selection]);
 	const provider = selected ? current.providers[selected.providerId] : undefined;
 	const apiOverride = selected ? provider?.modelOverrides?.[selected.model.id]?.api : undefined;
-	const automaticApi = selected?.model.api ?? provider?.api ?? DEFAULT_CHAT_INFERENCE_API;
+	const automaticApi = resolveAutomaticModelInferenceApi(selected?.model.api, provider?.api);
 	const effectiveApi = typeof apiOverride === "string" ? apiOverride : automaticApi;
 	const saveProtocol = async (api: ModelInferenceApi | null): Promise<void> => {
 		if (!selected || pending.current) return;
@@ -118,6 +118,14 @@ export function useModelContextSettingsModel(config: ModelsConfigData, providerI
 		}
 	};
 	return {
+		reasoningTarget: selected
+			? {
+					providerId: selected.providerId,
+					modelId: selected.model.id,
+					metadata: selected.model,
+					override: provider?.modelOverrides?.[selected.model.id],
+				}
+			: undefined,
 		options,
 		protocolSupported: isModelInferenceApi(effectiveApi),
 		protocol: isModelInferenceApi(apiOverride) ? apiOverride : "auto",

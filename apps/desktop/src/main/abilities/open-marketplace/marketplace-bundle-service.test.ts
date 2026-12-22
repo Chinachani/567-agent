@@ -85,6 +85,7 @@ it("keeps installed identities and disabled state when top-level entries become 
 		sourceId: "test-source",
 		repository: "https://github.com/example/market",
 		fetchArchive: async () => new Response(new Uint8Array(data)),
+		fetchManifest: async () => new Response(null, { status: 503 }),
 		installAbility: async (snapshot, ability, origin) => {
 			if (ability.type !== "skill") throw new Error("Unexpected install type");
 			await installOpenMarketplaceAbility(snapshot, ability, origin, {

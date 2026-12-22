@@ -16,6 +16,9 @@ const RESPONSE_BODY_PREVIEW_LIMIT = 1_000;
 const SAFE_RESPONSE_HEADERS = new Set([
 	"content-type",
 	"retry-after",
+	"retry-after-ms",
+	"x-should-retry",
+	"x-ratelimit-reset-after",
 	"x-request-id",
 	"request-id",
 	"trace-id",
@@ -62,7 +65,7 @@ export function normalizeProviderError<TApi extends Api>(error: unknown, model: 
 	const responseBodyPreview = readResponseBodyPreview(error) ?? structuredError?.responseBodyPreview;
 	const url = readUrl(error);
 	const phase = readPhase(error);
-	const retryableOverride = readRetryableOverride(error);
+	const retryableOverride = readRetryableOverride(error, responseHeaders);
 	const knownNetworkFailure = isKnownNetworkFailure(error);
 	const options: AIErrorOptions = {
 		provider: model.provider,
@@ -94,10 +97,14 @@ export function normalizeProviderError<TApi extends Api>(error: unknown, model: 
 	if (statusCode === 429) {
 		return new AIError(AI_ERROR_CODES.RATE_LIMITED, message, {
 			...options,
-			retryable: isRetryableProviderFailure(message, statusCode),
+			retryable: retryableOverride ?? isRetryableProviderFailure(message, statusCode, providerCode),
 		});
 	}
-	if (statusCode === 408) return new AIError(AI_ERROR_CODES.TIMEOUT, message, { ...options, retryable: true });
+	if (statusCode === 408)
+		return new AIError(AI_ERROR_CODES.TIMEOUT, message, {
+			...options,
+			retryable: retryableOverride ?? true,
+		});
 	if (statusCode === 400 || statusCode === 404 || statusCode === 409 || statusCode === 422) {
 		return new AIError(AI_ERROR_CODES.INVALID_REQUEST, message, { ...options, retryable: false });
 	}
@@ -108,7 +115,7 @@ export function normalizeProviderError<TApi extends Api>(error: unknown, model: 
 			knownNetworkFailure ??
 			(isTransientStreamClosureMessage(message) ||
 				/^Retryable HTTP Error:/i.test(message) ||
-				isRetryableProviderFailure(message, statusCode)),
+				isRetryableProviderFailure(message, statusCode, providerCode)),
 	});
 }
 
@@ -311,6 +318,16 @@ function readRetryAfterMs(error: unknown, headers?: Readonly<Record<string, stri
 	const record = asRecord(error);
 	const direct = record?.retryAfterMs;
 	if (typeof direct === "number" && direct >= 0) return direct;
+	const retryAfterMs = headers?.["retry-after-ms"];
+	if (retryAfterMs !== undefined) {
+		const milliseconds = Number(retryAfterMs);
+		if (Number.isFinite(milliseconds)) return Math.max(0, Math.round(milliseconds));
+	}
+	const resetAfter = headers?.["x-ratelimit-reset-after"];
+	if (resetAfter !== undefined) {
+		const seconds = Number(resetAfter);
+		if (Number.isFinite(seconds)) return Math.max(0, Math.round(seconds * 1_000));
+	}
 	const retryAfter = headers?.["retry-after"];
 	if (!retryAfter) return undefined;
 	const seconds = Number(retryAfter);
@@ -347,9 +364,13 @@ function readPhase(error: unknown): AIErrorOptions["phase"] {
 		: undefined;
 }
 
-function readRetryableOverride(error: unknown): boolean | undefined {
+function readRetryableOverride(error: unknown, headers?: Readonly<Record<string, string>>): boolean | undefined {
 	const record = asRecord(error);
-	return typeof record?.retryable === "boolean" ? record.retryable : undefined;
+	if (typeof record?.retryable === "boolean") return record.retryable;
+	const header = headers?.["x-should-retry"]?.trim().toLowerCase();
+	if (header === "true" || header === "1") return true;
+	if (header === "false" || header === "0") return false;
+	return undefined;
 }
 
 function isKnownNetworkFailure(error: unknown): boolean | undefined {

@@ -1,4 +1,4 @@
-import type { JSX } from "react";
+import { type JSX, useLayoutEffect, useRef } from "react";
 import { cn } from "@vetta-org/ui";
 
 export interface SettingsSidebarTabItem {
@@ -31,6 +31,12 @@ export function SettingsSidebarView({
 	tabs,
 	title,
 }: SettingsSidebarViewProps): JSX.Element {
+	const currentButton = useRef<HTMLButtonElement>(null);
+	const activeIndex = tabs.findIndex((tab) => tab.key === activeTab);
+	// Plugin entries can arrive after the initial selection and push it below the fold.
+	useLayoutEffect(() => {
+		if (!narrow && activeIndex >= 0) currentButton.current?.scrollIntoView?.({ block: "nearest" });
+	}, [activeIndex, activeTab, narrow]);
 	const sections = new Map<string, SettingsSidebarTabItem[]>();
 	for (const tab of tabs) {
 		const key = tab.sectionLabel ?? "";
@@ -48,7 +54,7 @@ export function SettingsSidebarView({
 				<span className="truncate text-sm font-semibold">{title}</span>
 				<select
 					aria-label={title}
-					value={tabs.some((tab) => tab.key === activeTab) ? activeTab : ""}
+					value={activeIndex >= 0 ? activeTab : ""}
 					onChange={(event) => onSelectTab(event.currentTarget.value)}
 					className="no-drag ml-auto min-h-9 min-w-0 max-w-full rounded-lg border border-border bg-card px-2 text-sm text-card-foreground focus-visible:outline-ring"
 				>
@@ -78,13 +84,14 @@ export function SettingsSidebarView({
 			<div className="drag-region shrink-0 px-5 pb-4 pt-6">
 				<h1 className="text-[15px] font-semibold text-foreground">{title}</h1>
 			</div>
-			<nav aria-label={title} className="flex min-h-0 flex-col gap-1 overflow-y-auto px-2.5 pb-6">
+			<nav aria-label={title} className="flex min-h-0 flex-col gap-0.5 overflow-y-auto px-2.5 pb-4">
 				{tabs.map((item, index) => (
 					<div key={item.key} className={cn(item.separatorBefore && "mt-2 border-t border-border/60 pt-2")}>
 						{item.sectionLabel && tabs[index - 1]?.sectionLabel !== item.sectionLabel && (
-							<h2 className="mb-1 mt-3 px-2.5 text-xs font-medium text-muted-foreground">{item.sectionLabel}</h2>
+							<h2 className="mb-1 mt-2 px-2.5 text-xs font-medium text-muted-foreground">{item.sectionLabel}</h2>
 						)}
 						<button
+							ref={index === activeIndex ? currentButton : undefined}
 							type="button"
 							aria-label={item.label}
 							title={item.title ?? item.label}
@@ -94,7 +101,7 @@ export function SettingsSidebarView({
 							onMouseEnter={() => onTabIntent?.(item.key)}
 							className={cn(
 								"flex w-full min-w-0 items-center rounded-lg text-[13px] font-medium outline-none transition-colors focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
-								"min-h-9 gap-2.5 px-2.5 py-2",
+								"min-h-8 scroll-my-1 gap-2.5 px-2.5 py-1.5",
 								activeTab === item.key
 									? "bg-accent/80 text-foreground"
 									: "text-muted-foreground hover:bg-accent/50 hover:text-foreground",

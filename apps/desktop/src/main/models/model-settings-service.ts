@@ -20,6 +20,7 @@ import {
 	legacyManagedInferenceApi,
 	type ModelInferenceApi,
 } from "../../shared/model-inference-api.js";
+import { parseModelReasoningOverride } from "../../shared/model-reasoning.js";
 import { isMagpieBaseUrl } from "../../shared/preset-provider-url.js";
 import { getBuiltinApi567Route } from "../../shared/service-routes.js";
 import { getApi567RouteStore } from "../567api/service-route-store.js";
@@ -432,6 +433,16 @@ export class ModelSettingsService {
 		});
 	}
 
+	async setReasoning(providerId: string, modelId: string, value: unknown): Promise<void> {
+		const settings = parseModelReasoningOverride(value);
+		await this.updateModelOverride(providerId, modelId, (override) => {
+			delete override.reasoning;
+			delete override.reasoningLevels;
+			delete override.defaultReasoningLevel;
+			if (settings) Object.assign(override, settings);
+		});
+	}
+
 	async setContextWindow(providerId: string, modelId: string, capacity: number | null): Promise<void> {
 		if (capacity !== null && contextCapacity(capacity) === undefined) throw new Error("Invalid context window");
 		await this.updateModelOverride(providerId, modelId, (override) => {
@@ -639,10 +650,16 @@ export class ModelSettingsService {
 						const next = { ...value };
 						delete next.contextWindow;
 						delete next.api;
+						delete next.reasoning;
+						delete next.reasoningLevels;
+						delete next.defaultReasoningLevel;
 						return [id, next] as const;
 					}),
 				);
 				for (const [id, value] of Object.entries(currentProvider.modelOverrides ?? {})) {
+					for (const field of ["reasoning", "reasoningLevels", "defaultReasoningLevel"]) {
+						if (value[field] !== undefined) overrides.set(id, { ...overrides.get(id), [field]: value[field] });
+					}
 					if (typeof value.api === "string" && value.api.trim())
 						overrides.set(id, { ...overrides.get(id), api: value.api });
 					if (contextCapacity(value.contextWindow) !== undefined)

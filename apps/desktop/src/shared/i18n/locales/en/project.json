@@ -37,6 +37,10 @@
 		"sendDisabledHelp": "This session is read-only until you enable sending under Sending permissions below.",
 		"sshCliHelp": "Install the client CLI on this SSH host and make sure it is callable from the remote login environment.",
 		"builtInClient": "{{label}} (built-in integration)",
+		"refreshChat": "Refresh conversation",
+		"missingChat": "Unable to open this session. Refresh the project sessions.",
+		"sendChat": "Send",
+		"catalogFailed": "Some client sessions could not be loaded",
 		"retry": "Retry",
 		"targetTitle": "Session source",
 		"modelGuide": "You can also ask a model in a 567 Agent chat to request an update from a specific Codex session. After sending permission is enabled, it delivers only to sessions marked sendable. Antigravity Desktop sessions are view-only here, so choose an Antigravity CLI session.",
@@ -112,15 +116,41 @@
 		"fork": "Create 567 Agent branch",
 		"forking": "Creating branch…",
 		"readHistory": "Read current context",
-		"desktopSessionReadOnly": "This session belongs to Antigravity Desktop. Continue it in the original client.",
+		"switchModel": "Switch model",
+		"nextModel": "Next message: {{model}}",
+		"switchModelHelp": "Your choice takes effect the next time you send a message in this conversation.",
+		"followModel": "Use client selection",
+		"modelLoadFailed": "Could not load models.",
+		"loadingModels": "Loading available models…",
+		"modelsUnavailable": "No switchable models were reported by this client.",
+		"findModel": "Search models",
+		"noModelMatch": "No matching models.",
+		"toolStatus": {
+			"pending": "Pending",
+			"in_progress": "Running",
+			"completed": "Completed",
+			"failed": "Failed"
+		},
+		"desktopSessionReadOnly": "This is an Antigravity Desktop session. 567 Agent can create and control a new agy CLI session directly. To continue this desktop session, start agy in the project, enter /resume, select it under Other, press Enter to import it, then refresh the list.",
+		"createSession": "New controllable session",
+		"creatingSession": "Creating session…",
+		"createSessionHelp": "Start a CLI session in this project that 567 Agent can control directly.",
 		"loadingHistory": "Reading…",
 		"history": "External session context",
 		"historyTruncated": "Content truncated",
 		"historyEmpty": "This session has no readable messages yet.",
 		"modelUnknown": "Model unavailable",
-		"historyRole": { "user": "User", "assistant": "Model", "tool": "Tool", "thinking": "Thinking summary" },
+		"historyRole": {
+			"user": "User",
+			"assistant": "Model",
+			"tool": "Tool",
+			"thinking": "Thinking summary"
+		},
 		"messageDetails": "Message details",
+		"unknownTool": "Unnamed tool",
+		"workProcessSummary": "Work process · {{tools}} tools · {{thinking}} thinking items",
 		"usage": {
+			"cacheHitRate": "Cache hit rate",
 			"sessionTitle": "Session usage",
 			"includeSubagents": "Include recognized subagents ({{count}})",
 			"coverageFull": "Local usage records cover {{count}} turns.",
@@ -142,10 +172,10 @@
 		"permissions": {
 			"codex": "Codex runs in a read-only sandbox.",
 			"pi": "Pi uses read tools only, with extensions disabled for this connection.",
-			"dsh": "DSH keeps the session’s permissions. Interactive approval requests are declined.",
+			"dsh": "DSH keeps the session’s permissions. Interactive operations follow the bridge permission setting.",
 			"claude": "Claude Code runs through a controlled stream-json session.",
-			"opencode": "OpenCode runs through ACP. Permission requests are declined by default.",
-			"antigravity": "Antigravity runs through ACP. Permission requests are declined by default."
+			"opencode": "OpenCode runs through ACP. Permission requests follow the bridge permission setting.",
+			"antigravity": "Antigravity runs through ACP. Permission requests follow the bridge permission setting."
 		},
 		"status": {
 			"queued": "Queued",
@@ -157,7 +187,12 @@
 			"failed": "Failed",
 			"cancelled": "Cancelled",
 			"unconfirmed": "Result unconfirmed"
-		}
+		},
+		"reasoningTitle": "Reasoning effort",
+		"reasoningHelp": "Applies to the next message. Saved per session and model, and validated against the client before sending.",
+		"reasoningAuto": "Follow client",
+		"reasoningUnavailable": "This client or model has not advertised adjustable reasoning levels.",
+		"modelLoadTimeout": "Model configuration timed out. Check the external client sign-in and system proxy, then retry."
 	},
 	"sidebar": {
 		"nav": {
@@ -528,7 +563,13 @@
 		"remove": "Remove workspace",
 		"removeHint": "This deletes the isolated working directory. Running tasks and workspaces with unsaved changes are protected.",
 		"cancel": "Cancel",
-		"state": { "missing": "Directory missing", "inUse": "Task running", "dirty": "Changes or unique commits", "ready": "Available", "unavailable": "Workspace status unavailable" },
+		"state": {
+			"missing": "Directory missing",
+			"inUse": "Task running",
+			"dirty": "Changes or unique commits",
+			"ready": "Available",
+			"unavailable": "Workspace status unavailable"
+		},
 		"error": {
 			"read": "Could not read workspaces. Refresh to try again.",
 			"unsupported-remote": "Isolated workspaces are unavailable for remote projects.",
@@ -544,6 +585,8 @@
 		}
 	},
 	"collaboration": {
+		"externalHelp": "Add external conversations from this project and save their responsibilities, with a 567 conversation coordinating. Sending uses your external-agent setting and client approvals. Read-only access is offered where supported. Click history-only conversations to view them.",
+		"discoveryWarning": "Some clients could not be loaded. Reload to try again.",
 		"discardDraft": "Refreshing will discard unsaved collaboration roles. Continue?",
 		"discardAndReload": "Discard and refresh",
 		"openProject": "Open project collaboration",

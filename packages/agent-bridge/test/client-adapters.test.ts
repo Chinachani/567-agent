@@ -2,9 +2,9 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { openAcp, readAcpCatalog, readAcpHistory } from "../src/acp.js";
+import { openAcp, readAcpCatalog, readAcpHistory, readAcpModels } from "../src/acp.js";
 import { openClaude, readClaudeHistory } from "../src/claude.js";
-import { openCodex, readCodexHistory } from "../src/codex.js";
+import { openCodex, readCodexCatalog, readCodexHistory, readCodexModels } from "../src/codex.js";
 import type { AgentApprovalRequest } from "../src/index.js";
 import { AgentTaskStore, executeAgentTask } from "../src/node/index.js";
 import { JsonRpcLineClient, type LineProcess, type LineProcessExit } from "../src/process.js";
@@ -71,12 +71,15 @@ async function flush(): Promise<void> {
 
 function observer(signal = new AbortController().signal) {
 	const events: unknown[] = [];
+	const statuses: string[] = [];
 	return {
 		events,
+		statuses,
 		value: {
 			signal,
 			timeoutMs: 1_000,
 			emit: (event: unknown) => events.push(event),
+			onStatus: (status: "running" | "waiting_user" | "waiting_external") => statuses.push(status),
 		},
 	};
 }
@@ -88,6 +91,13 @@ function initializeResult() {
 			loadSession: true,
 			sessionCapabilities: { list: {}, resume: {} },
 		},
+	};
+}
+
+function initializeV2Result() {
+	return {
+		protocolVersion: 2,
+		capabilities: { session: {} },
 	};
 }
 
@@ -146,6 +156,68 @@ async function openAcpApprovalSession(
 }
 
 describe("external ACP approvals", () => {
+	it("uses the ACP-provided option id and marks verified reads as reviewable", async () => {
+		const process = new FakeLineProcess();
+		const requestApproval = vi.fn(async (request: AgentApprovalRequest) => request.reviewable === true);
+		const session = await openAcpApprovalSession(process, requestApproval);
+		const turn = session.prompt("Review files", observer().value);
+		requestAcpApproval(
+			process,
+			"read-custom",
+			acpPermission({
+				options: [{ optionId: "read-project-once", kind: "allow_once" }],
+				toolCall: {
+					toolCallId: "read-custom-operation",
+					name: "read",
+					kind: "read",
+					status: "pending",
+					rawInput: { path: "/work/README.md" },
+				},
+			}),
+		);
+		await flush();
+		expect(requestApproval).toHaveBeenCalledWith(
+			expect.objectContaining({ operationId: "read-custom-operation", reviewable: true }),
+			expect.any(AbortSignal),
+		);
+		expect(process.responses("read-custom")).toEqual([
+			{ outcome: { outcome: "selected", optionId: "read-project-once" } },
+		]);
+		await replyTo(process, "session/prompt", { stopReason: "cancelled" });
+		await expect(turn).resolves.toMatchObject({ status: "cancelled" });
+		await session.close();
+	});
+
+	it.each(["waiting_user", "waiting_external"] as const)("persists the ACP %s task state", async (status) => {
+		const root = await mkdtemp(join(tmpdir(), "agent-bridge-status-"));
+		try {
+			const taskId = "f11a0f19-d7c8-4be4-8793-fbcfa8a5b0d1";
+			const store = new AgentTaskStore(root);
+			const attempt = {
+				version: 1 as const,
+				attempt: 1,
+				client: "opencode" as const,
+				cwd: "/work",
+				task: {
+					taskId,
+					requestId: taskId,
+					executionId: taskId,
+					targetId: "fixture",
+					status,
+					prompt: "Inspect the project",
+					createdAt: 1,
+					updatedAt: 2,
+				},
+				resumable: false,
+			};
+
+			store.save(attempt);
+			expect(store.read(taskId)?.task.status).toBe(status);
+		} finally {
+			await rm(root, { recursive: true, force: true });
+		}
+	});
+
 	it("passes an explicit, one-time decision through executeAgentTask and keeps the interrupted receipt without resending", async () => {
 		const root = await mkdtemp(join(tmpdir(), "agent-bridge-approval-"));
 		try {
@@ -247,6 +319,24 @@ describe("external ACP approvals", () => {
 			acpPermission({ toolCall: { ...acpPermission().toolCall, name: "unrecognized" } }),
 			acpPermission({
 				toolCall: { toolCallId: "unassociated", status: "pending", kind: "execute", title: "printf hello" },
+			}),
+			acpPermission({
+				toolCall: {
+					toolCallId: "read-outside",
+					name: "read",
+					kind: "read",
+					status: "pending",
+					rawInput: { path: "/outside/README.md" },
+				},
+			}),
+			acpPermission({
+				toolCall: {
+					toolCallId: "read-traversal",
+					name: "read",
+					kind: "read",
+					status: "pending",
+					rawInput: { path: "../outside/README.md" },
+				},
 			}),
 			acpPermission({
 				toolCall: { ...acpPermission().toolCall, _meta: { "opencode/child-session": { id: "child" } } },
@@ -597,7 +687,107 @@ describe("external Codex approvals", () => {
 	});
 });
 
+it("reports the active Codex model and fills missing public output once per item", async () => {
+	const process = new FakeLineProcess();
+	const opening = openCodex(new JsonRpcLineClient(process, "codex"), "/work");
+	await replyTo(process, "initialize", {});
+	await replyTo(process, "thread/start", { thread: { id: "thread-a", cwd: "/work" }, model: "current" });
+	const session = await opening;
+	expect(session.model).toBe("current");
+	const { value, events } = observer();
+	const result = session.prompt("Check", value);
+	await replyTo(process, "turn/start", { turn: { id: "turn-a" } });
+	const complete = (item: Record<string, unknown>) =>
+		process.emit({ method: "item/completed", params: { ...codexTarget, item } });
+	const delta = (itemId: string, chunk: string) =>
+		process.emit({
+			method: "item/commandExecution/outputDelta",
+			params: { ...codexTarget, itemId, delta: chunk },
+		});
+	complete({ type: "reasoning", id: "one", summary: ["summary"], content: ["private"] });
+	complete({ type: "reasoning", id: "two", content: ["private"] });
+	delta("a", "par");
+	delta("b", "done");
+	complete({ type: "commandExecution", id: "b", aggregatedOutput: "done" });
+	complete({ type: "commandExecution", id: "a", aggregatedOutput: "partial" });
+	complete({ type: "commandExecution", id: "c", aggregatedOutput: "only final" });
+	process.emit({
+		method: "turn/completed",
+		params: { threadId: "thread-a", turn: { id: "turn-a", status: "completed" } },
+	});
+	await expect(result).resolves.toMatchObject({ status: "completed" });
+	expect(events).toEqual([
+		{ type: "thinking_delta", text: "summary" },
+		{ type: "tool_output", callId: "a", text: "par" },
+		{ type: "tool_output", callId: "b", text: "done" },
+		{ type: "tool_output", callId: "a", text: "tial" },
+		{ type: "tool_output", callId: "c", text: "only final" },
+	]);
+	await session.close();
+});
+
 describe("Codex usage", () => {
+	it("recovers sessions hidden by an exact cwd filter and normalizes the returned path", async () => {
+		const process = new FakeLineProcess();
+		const catalog = readCodexCatalog(process, "C:/Work/Project");
+		await replyTo(process, "initialize", {});
+		await replyTo(process, "thread/list", {
+			data: [{ id: "hidden", cwd: "C:/Other/Project" }],
+		});
+		await replyTo(
+			process,
+			"thread/list",
+			{ nextCursor: "more", data: [{ id: "kept", cwd: "c:/work/project/" }] },
+			(params) => params.cwd === undefined,
+		);
+		await expect(catalog).resolves.toMatchObject({
+			sessions: [{ externalSessionId: "kept", cwd: "C:/Work/Project" }],
+			nextCursor: "567agent:codex:all:more",
+		});
+	});
+
+	it("normalizes a Windows file URI returned by the Codex catalog", async () => {
+		const process = new FakeLineProcess();
+		const reading = readCodexCatalog(process, "C:/Work/Project");
+		await replyTo(process, "initialize", {});
+		await replyTo(process, "thread/list", {
+			data: [{ id: "uri-thread", cwd: "file:///C:/Work/Project/" }],
+		});
+		expect(await reading).toMatchObject({
+			sessions: [{ externalSessionId: "uri-thread", cwd: "C:/Work/Project" }],
+		});
+	});
+
+	it("switches to an unfiltered cursor when a full filtered page may hide later project sessions", async () => {
+		const process = new FakeLineProcess();
+		const first = readCodexCatalog(process, "/work");
+		await replyTo(process, "initialize", {});
+		await replyTo(process, "thread/list", {
+			nextCursor: "filtered-more",
+			data: Array.from({ length: 50 }, (_, index) => ({ id: `work-${index}`, cwd: "/work" })),
+		});
+		await replyTo(
+			process,
+			"thread/list",
+			{
+				nextCursor: "all-more",
+				data: Array.from({ length: 50 }, (_, index) => ({ id: `other-${index}`, cwd: "/other" })),
+			},
+			(params) => params.cwd === undefined,
+		);
+		await expect(first).resolves.toMatchObject({ nextCursor: "567agent:codex:all:all-more" });
+
+		const second = readCodexCatalog(process, "/work", "567agent:codex:all:all-more");
+		await replyTo(process, "initialize", {});
+		await replyTo(
+			process,
+			"thread/list",
+			{ data: [{ id: "later", cwd: "/work" }] },
+			(params) => params.cursor === "all-more",
+		);
+		await expect(second).resolves.toMatchObject({ sessions: [{ externalSessionId: "later" }] });
+	});
+
 	it("reports the admitted turn's request deltas once and ignores unrelated notifications", async () => {
 		const process = new FakeLineProcess();
 		const connection = openCodex(new JsonRpcLineClient(process, "codex"), "/work");
@@ -701,7 +891,12 @@ describe("Codex usage", () => {
 		const result = await history;
 		expect(filesRead).toEqual(["root", "grandchild", "child"]);
 		expect(result.messages[0]).not.toHaveProperty("usage");
-		expect(result.messages[1]).toMatchObject({ text: "Final", model: "original-model", usage: { totalTokens: 7 } });
+		expect(result.messages[1]).toMatchObject({
+			turnId: "turn1",
+			text: "Final",
+			model: "original-model",
+			usage: { totalTokens: 7 },
+		});
 		expect(result.usageSummary).toMatchObject({
 			own: { usage: { totalTokens: 7 }, turnsWithUsage: 1, complete: true },
 			withSubagents: { usage: { totalTokens: 21 }, subagents: 2, turnsWithUsage: 3, complete: false },
@@ -710,6 +905,100 @@ describe("Codex usage", () => {
 });
 
 describe("ACP adapter", () => {
+	it("negotiates ACP v2 and lists sessions from the baseline session capability", async () => {
+		const process = new FakeLineProcess();
+		const promise = readAcpCatalog(process, "opencode", "/work");
+		await replyTo(process, "initialize", initializeV2Result());
+		expect(process.writes.find(({ method }) => method === "initialize")?.params).toMatchObject({
+			protocolVersion: 2,
+			info: { name: "agent567" },
+		});
+		await replyTo(process, "session/list", {
+			sessions: [{ sessionId: "v2-session", cwd: "/work", title: "ACP v2" }],
+		});
+		await expect(promise).resolves.toMatchObject({
+			sessions: [{ externalSessionId: "v2-session", title: "ACP v2" }],
+		});
+	});
+
+	it("waits for ACP v2 idle state after prompt insertion and sends an idempotency key", async () => {
+		const process = new FakeLineProcess();
+		const opening = openAcp(new JsonRpcLineClient(process), "opencode", {
+			cwd: "/work",
+			idempotencyKey: "request-1",
+		});
+		await replyTo(process, "initialize", initializeV2Result());
+		await replyTo(process, "session/new", { sessionId: "v2-session", cwd: "/work" });
+		const session = await opening;
+		const run = observer();
+		const prompt = session.prompt("检查项目", run.value);
+		await replyTo(process, "session/prompt", { messageId: "message-1" });
+		process.emit({
+			method: "session/update",
+			params: {
+				sessionId: "v2-session",
+				update: { sessionUpdate: "state_update", state: "running" },
+			},
+		});
+		process.emit({
+			method: "session/update",
+			params: {
+				sessionId: "v2-session",
+				update: {
+					sessionUpdate: "agent_message_chunk",
+					messageId: "assistant-1",
+					content: { type: "text", text: "已检查" },
+				},
+			},
+		});
+		process.emit({
+			method: "session/update",
+			params: {
+				sessionId: "v2-session",
+				update: { sessionUpdate: "state_update", state: "idle", stopReason: "end_turn" },
+			},
+		});
+		await expect(prompt).resolves.toMatchObject({ status: "completed", text: "已检查" });
+		expect(process.writes.find(({ method }) => method === "session/prompt")?.params).toMatchObject({
+			idempotencyKey: "request-1",
+		});
+		expect(run.statuses).toContain("running");
+		await session.close();
+	});
+
+	it("replays ACP v2 history through session/resume until replay_complete", async () => {
+		const process = new FakeLineProcess();
+		const history = readAcpHistory(process, "opencode", "/work", "v2-session");
+		await replyTo(process, "initialize", initializeV2Result());
+		await replyTo(process, "session/resume", {
+			sessionId: "v2-session",
+			cwd: "/work",
+			configOptions: [{ id: "model", category: "model", currentValue: "vendor/model" }],
+		});
+		expect(process.writes.find(({ method }) => method === "session/resume")?.params).toMatchObject({
+			replayFrom: { type: "start" },
+		});
+		for (const update of [
+			{ sessionUpdate: "user_message", messageId: "user-1", content: [{ type: "text", text: "检查" }] },
+			{ sessionUpdate: "agent_message", messageId: "assistant-1", content: [{ type: "text", text: "已读取" }] },
+			{ sessionUpdate: "agent_message_chunk", messageId: "assistant-1", content: [{ type: "text", text: "项目" }] },
+		]) {
+			process.emit({ method: "session/update", params: { sessionId: "v2-session", update } });
+		}
+		process.emit({
+			method: "session/update",
+			params: { sessionId: "v2-session", update: { sessionUpdate: "replay_complete" } },
+		});
+		await expect(history).resolves.toMatchObject({
+			model: "vendor/model",
+			stateFreshness: "replayed",
+			messages: [
+				{ role: "user", text: "检查" },
+				{ role: "assistant", text: "已读取项目" },
+			],
+		});
+	});
+
 	it("lists only sessions for the requested project", async () => {
 		const process = new FakeLineProcess();
 		const promise = readAcpCatalog(process, "opencode", "/work");
@@ -723,6 +1012,23 @@ describe("ACP adapter", () => {
 			],
 		});
 		await expect(promise).resolves.toMatchObject({ sessions: [{ externalSessionId: "keep" }] });
+	});
+
+	it("accepts normalized ACP workspace paths and alternate directory fields", async () => {
+		const process = new FakeLineProcess();
+		const promise = readAcpCatalog(process, "opencode", "/work");
+		await replyTo(process, "initialize", initializeResult());
+		await flush();
+		await replyTo(process, "session/list", {
+			sessions: [
+				{ sessionId: "trailing", cwd: "/work/", title: "Trailing slash" },
+				{ sessionId: "file-uri", directory: "file:///work", title: "File URI" },
+				{ sessionId: "outside", cwd: "/other", title: "Outside" },
+			],
+		});
+		await expect(promise).resolves.toMatchObject({
+			sessions: [{ externalSessionId: "trailing" }, { externalSessionId: "file-uri" }],
+		});
 	});
 
 	it("captures replayed history before the load response", async () => {
@@ -753,6 +1059,191 @@ describe("ACP adapter", () => {
 				{ role: "assistant", text: "已读取" },
 			],
 		});
+	});
+
+	it("rebuilds ACP history message indexes after trimming old entries", async () => {
+		const process = new FakeLineProcess();
+		const history = readAcpHistory(process, "opencode", "/work", "session-1");
+		await replyTo(process, "initialize", initializeResult());
+		await flush();
+		for (let index = 1; index <= 513; index += 1) {
+			process.emit({
+				method: "session/update",
+				params: {
+					sessionId: "session-1",
+					update: {
+						sessionUpdate: "user_message",
+						messageId: `message-${index}`,
+						content: { type: "text", text: `message ${index}` },
+					},
+				},
+			});
+		}
+		process.emit({
+			method: "session/update",
+			params: {
+				sessionId: "session-1",
+				update: {
+					sessionUpdate: "user_message",
+					messageId: "message-2",
+					content: { type: "text", text: "message 2 updated" },
+				},
+			},
+		});
+		await replyTo(process, "session/load", {});
+		const result = await history;
+		expect(result.truncated).toBe(true);
+		expect(result.messages).toHaveLength(512);
+		expect(result.messages[0]).toMatchObject({ role: "user", text: "message 2 updated" });
+		expect(result.messages[1]).toMatchObject({ role: "user", text: "message 3" });
+	});
+
+	it("keeps ACP model, thinking, and tool details when updates use nested content fields", async () => {
+		const process = new FakeLineProcess();
+		const opening = openAcp(new JsonRpcLineClient(process), "opencode", { cwd: "/work" });
+		await replyTo(process, "initialize", initializeResult());
+		await replyTo(process, "session/new", {
+			sessionId: "session-1",
+			configOptions: [{ id: "model", category: "model", currentValue: "openai/gpt-6.2-sol" }],
+		});
+		const session = await opening;
+		const run = observer();
+		const prompt = session.prompt("检查", run.value);
+		process.emit({
+			method: "session/update",
+			params: {
+				sessionId: "session-1",
+				update: { sessionUpdate: "agent_thought_chunk", content: [{ type: "text", text: "先读取项目" }] },
+			},
+		});
+		process.emit({
+			method: "session/update",
+			params: {
+				sessionId: "session-1",
+				update: {
+					sessionUpdate: "tool_call_update",
+					toolCallId: "call-1",
+					name: "read_file",
+					rawInput: { filePath: "README.md" },
+					content: [{ type: "text", text: "项目说明" }],
+					status: "completed",
+				},
+			},
+		});
+		process.emit({
+			method: "session/update",
+			params: {
+				sessionId: "session-1",
+				update: { sessionUpdate: "agent_message_chunk", content: [{ type: "text", text: "检查完成" }] },
+			},
+		});
+		await replyTo(process, "session/prompt", { stopReason: "end_turn" });
+		await expect(prompt).resolves.toMatchObject({ status: "completed", text: "检查完成" });
+		expect(run.events).toEqual([
+			{ type: "thinking_delta", text: "先读取项目" },
+			{ type: "tool_started", toolName: "read_file", callId: "call-1" },
+			expect.objectContaining({ type: "tool_output", callId: "call-1", text: expect.stringContaining("项目说明") }),
+			{ type: "text_delta", text: "检查完成" },
+		]);
+		await session.close();
+	});
+
+	it("retains sparse tool state and legacy model notifications when reopening ACP history", async () => {
+		const process = new FakeLineProcess();
+		const history = readAcpHistory(process, "opencode", "/work", "session-1");
+		await replyTo(process, "initialize", initializeResult());
+		await flush();
+		for (const update of [
+			{ sessionUpdate: "current_model_update", currentModelId: "vendor/current-model" },
+			{ sessionUpdate: "user_message_chunk", content: { type: "text", text: "Check files" } },
+			{
+				sessionUpdate: "tool_call",
+				toolCallId: "call-1",
+				title: "read_file",
+				status: "pending",
+				rawInput: { path: "README.md" },
+			},
+			{ sessionUpdate: "tool_call_update", toolCallId: "call-1", status: "completed" },
+			{
+				sessionUpdate: "tool_call_update",
+				toolCallId: "call-1",
+				content: [{ type: "content", content: { type: "text", text: "Project description" } }],
+			},
+			{ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Checked" } },
+		]) {
+			process.emit({ method: "session/update", params: { sessionId: "session-1", update } });
+		}
+		await replyTo(process, "session/load", {});
+		await expect(history).resolves.toMatchObject({
+			model: "vendor/current-model",
+			messages: [
+				{ role: "user", text: "Check files" },
+				{
+					role: "tool",
+					toolName: "read_file",
+					toolStatus: "completed",
+					text: expect.stringContaining("Project description"),
+				},
+				{ role: "assistant", text: "Checked", model: "vendor/current-model" },
+			],
+		});
+	});
+
+	it("merges sequential ACP tool updates when the adapter omits tool call IDs", async () => {
+		const process = new FakeLineProcess();
+		const opening = openAcp(new JsonRpcLineClient(process), "opencode", { cwd: "/work" });
+		await replyTo(process, "initialize", initializeResult());
+		await replyTo(process, "session/new", { sessionId: "session-1" });
+		const session = await opening;
+		const run = observer();
+		const prompt = session.prompt("检查", run.value);
+		process.emit({
+			method: "session/update",
+			params: {
+				sessionId: "session-1",
+				update: {
+					sessionUpdate: "tool_call",
+					title: "read_file",
+					status: "pending",
+					rawInput: { path: "README.md" },
+				},
+			},
+		});
+		process.emit({
+			method: "session/update",
+			params: {
+				sessionId: "session-1",
+				update: {
+					sessionUpdate: "tool_call_update",
+					status: "completed",
+					content: [{ type: "text", text: "Project description" }],
+				},
+			},
+		});
+		process.emit({
+			method: "session/update",
+			params: {
+				sessionId: "session-1",
+				update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "完成" } },
+			},
+		});
+		await replyTo(process, "session/prompt", { stopReason: "end_turn" });
+		await expect(prompt).resolves.toMatchObject({ status: "completed", text: "完成" });
+		expect(run.events).toEqual([
+			{ type: "tool_started", toolName: "read_file", callId: "acp:tool:1" },
+			expect.objectContaining({
+				type: "tool_output",
+				callId: "acp:tool:1",
+				text: expect.stringContaining("README.md"),
+			}),
+			expect.objectContaining({
+				type: "tool_output",
+				callId: "acp:tool:1",
+				text: expect.stringContaining("Project description"),
+			}),
+			{ type: "text_delta", text: "完成" },
+		]);
+		await session.close();
 	});
 
 	it("loads the latest ACP history within its bound and reads model configuration from the session", async () => {
@@ -874,6 +1365,44 @@ describe("ACP adapter", () => {
 		expect(process.writes.some((frame) => frame.method === "session/cancel")).toBe(true);
 		await expect(second).resolves.toMatchObject({ status: "unconfirmed" });
 		await session.close();
+	});
+
+	it("reports ACP approval and background waiting states while the prompt remains open", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+		try {
+			const process = new FakeLineProcess();
+			const approval = deferredApproval();
+			const sessionPromise = openAcpApprovalSession(process, approval.callback);
+			const session = await sessionPromise;
+			const run = observer();
+			const prompt = session.prompt("继续", { ...run.value, timeoutMs: 10_000 });
+			await flush();
+			process.emit({
+				method: "session/update",
+				params: {
+					sessionId: "session-1",
+					update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "已开始" } },
+				},
+			});
+			process.emit({
+				method: "session/update",
+				params: { sessionId: "session-1", update: { sessionUpdate: "usage_update", used: 10, size: 100 } },
+			});
+			await vi.advanceTimersByTimeAsync(1_500);
+			expect(run.statuses).toContain("waiting_external");
+			requestAcpApproval(process, 21);
+			await flush();
+			expect(run.statuses).toContain("waiting_user");
+			approval.decide(true);
+			await flush();
+			expect(run.statuses.at(-1)).toBe("running");
+			const request = process.writes.find((frame) => frame.method === "session/prompt");
+			process.emit({ id: request?.id as string, result: { stopReason: "cancelled" } });
+			await expect(prompt).resolves.toMatchObject({ status: "cancelled" });
+			await session.close();
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it("keeps a live Antigravity thinking stream past the inactivity window", async () => {
@@ -1018,5 +1547,272 @@ describe("Claude adapter", () => {
 		await expect(prompt).resolves.toMatchObject({ status: "completed", text: "正在处理" });
 		expect(run.events).toEqual([{ type: "text_delta", text: "正在处理" }]);
 		await session.close();
+	});
+});
+
+describe("external reasoning selection", () => {
+	const effortOption = {
+		id: "effort",
+		category: "thought_level",
+		type: "select",
+		currentValue: "low",
+		options: [
+			{ value: "low", name: "Low" },
+			{ value: "high", name: "High" },
+		],
+	};
+	it("reads ACP levels without changing settings", async () => {
+		const process = new FakeLineProcess();
+		const result = readAcpModels(process, "opencode", "/work", "session-1");
+		await replyTo(process, "initialize", initializeResult());
+		await replyTo(process, "session/resume", { configOptions: [effortOption] });
+		await expect(result).resolves.toMatchObject({
+			reasoning: { current: "low", options: [{ id: "low" }, { id: "high" }] },
+		});
+		expect(process.writes.some((frame) => frame.method === "session/set_config_option")).toBe(false);
+	});
+	it("selects ACP effort and waits for confirmation before sending the prompt", async () => {
+		const process = new FakeLineProcess();
+		const opening = openAcp(new JsonRpcLineClient(process), "antigravity", { cwd: "/work", reasoningEffort: "high" });
+		await replyTo(process, "initialize", initializeResult());
+		await replyTo(process, "session/new", { sessionId: "session-1", configOptions: [effortOption] });
+		await replyTo(process, "session/set_config_option", {
+			configOptions: [{ ...effortOption, currentValue: "high" }],
+		});
+		const session = await opening;
+		expect(process.writes.find((frame) => frame.method === "session/set_config_option")?.params).toEqual({
+			sessionId: "session-1",
+			configId: "effort",
+			value: "high",
+		});
+		const result = session.prompt("check", observer().value);
+		await replyTo(process, "session/prompt", { stopReason: "cancelled" });
+		await expect(result).resolves.toMatchObject({ status: "cancelled" });
+		await session.close();
+	});
+	it("rejects ACP levels that are not advertised without sending a prompt", async () => {
+		const process = new FakeLineProcess();
+		const client = new JsonRpcLineClient(process);
+		const opening = openAcp(client, "opencode", { cwd: "/work", reasoningEffort: "max" });
+		const rejected = expect(opening).rejects.toThrow("did not advertise");
+		await replyTo(process, "initialize", initializeResult());
+		await replyTo(process, "session/new", { sessionId: "session-1", configOptions: [effortOption] });
+		await rejected;
+		expect(process.writes.some((frame) => frame.method === "session/prompt")).toBe(false);
+		await client.close();
+	});
+	it("validates ACP effort against the configuration returned after switching models", async () => {
+		const process = new FakeLineProcess();
+		const client = new JsonRpcLineClient(process);
+		const model = {
+			id: "model",
+			category: "model",
+			type: "select",
+			currentValue: "old",
+			options: [{ value: "old" }, { value: "new" }],
+		};
+		const opening = openAcp(client, "opencode", { cwd: "/work", model: "new", reasoningEffort: "high" });
+		const rejected = expect(opening).rejects.toThrow("did not advertise");
+		await replyTo(process, "initialize", initializeResult());
+		await replyTo(process, "session/new", { sessionId: "session-1", configOptions: [model, effortOption] });
+		await replyTo(process, "session/set_config_option", { configOptions: [{ ...model, currentValue: "new" }] });
+		await rejected;
+		expect(process.writes.filter((frame) => frame.method === "session/set_config_option")).toHaveLength(1);
+		expect(process.writes.some((frame) => frame.method === "session/prompt")).toBe(false);
+		await client.close();
+	});
+	it("reads Codex per-model levels and defaults", async () => {
+		const process = new FakeLineProcess();
+		const result = readCodexModels(process, "/work", "thread-1");
+		await replyTo(process, "initialize", {});
+		await replyTo(process, "thread/list", { data: [{ id: "thread-1", cwd: "/work", model: "m" }] });
+		await replyTo(process, "model/list", {
+			data: [
+				{
+					id: "m",
+					displayName: "Model",
+					defaultReasoningEffort: "high",
+					supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "high" }],
+				},
+			],
+		});
+		await expect(result).resolves.toMatchObject({
+			current: "m",
+			options: [{ id: "m", reasoning: { default: "high", options: [{ id: "low" }, { id: "high" }] } }],
+		});
+	});
+	it.each(["high", "invalid"])("validates Codex effort %s against the resumed model", async (effort) => {
+		const process = new FakeLineProcess();
+		const client = new JsonRpcLineClient(process, "codex");
+		const opening = openCodex(client, "/work", undefined, undefined, false, undefined, "m", effort);
+		const rejected = effort === "invalid" ? expect(opening).rejects.toThrow("does not advertise") : undefined;
+		await replyTo(process, "initialize", {});
+		await replyTo(process, "model/list", {
+			data: [{ id: "m", supportedReasoningEfforts: [{ reasoningEffort: "high" }] }],
+		});
+		await replyTo(process, "thread/start", { thread: { id: "thread-1", cwd: "/work" }, model: "m" });
+		if (rejected) {
+			await rejected;
+			expect(process.writes.some((frame) => frame.method === "turn/start")).toBe(false);
+			await client.close();
+			return;
+		}
+		const session = await opening;
+		const result = session.prompt("check", observer().value);
+		await replyTo(process, "turn/start", { turn: { id: "turn-1" } });
+		expect(process.writes.find((frame) => frame.method === "turn/start")?.params).toMatchObject({
+			model: "m",
+			effort: "high",
+		});
+		process.emit({
+			method: "turn/completed",
+			params: { threadId: "thread-1", turn: { id: "turn-1", status: "completed" } },
+		});
+		await result;
+		await session.close();
+	});
+});
+
+describe("Antigravity model configuration compatibility", () => {
+	const modelOption = {
+		id: "model",
+		category: "model",
+		type: "select",
+		currentValue: "gemini-helium",
+		options: [
+			{ value: "gemini-helium", name: "Gemini Helium" },
+			{ value: "gemini-4-hydrogen", name: "Gemini Hydrogen" },
+		],
+	};
+	const thoughtOption = {
+		id: "thought_level",
+		category: "thought_level",
+		type: "select",
+		currentValue: "high",
+		options: ["low", "medium", "high", "xhigh"].map((value) => ({ value, name: value })),
+	};
+	const legacy = {
+		currentModelId: "gemini-helium-high",
+		availableModels: [
+			{ modelId: "gemini-helium-high", name: "Gemini Helium (High)" },
+			{ modelId: "gemini-4-hydrogen-high", name: "Gemini Hydrogen (High)" },
+		],
+	};
+
+	it("lists modern models separately from reasoning levels when both wire formats are returned", async () => {
+		const process = new FakeLineProcess();
+		const result = readAcpModels(process, "antigravity", "/work", "session-1");
+		await replyTo(process, "initialize", initializeResult());
+		await replyTo(process, "session/resume", { models: legacy, configOptions: [modelOption, thoughtOption] });
+		await expect(result).resolves.toMatchObject({
+			current: "gemini-helium",
+			options: [
+				{ id: "gemini-helium", label: "Gemini Helium" },
+				{ id: "gemini-4-hydrogen", label: "Gemini Hydrogen" },
+			],
+			reasoning: { current: "high", options: ["low", "medium", "high", "xhigh"].map((id) => ({ id, label: id })) },
+		});
+	});
+
+	it.each([false, true])("selects a modern or previously saved legacy model (legacy: %s)", async (oldChoice) => {
+		const process = new FakeLineProcess();
+		const requested = oldChoice ? "gemini-4-hydrogen-high" : "gemini-4-hydrogen";
+		const opening = openAcp(new JsonRpcLineClient(process), "antigravity", { cwd: "/work", model: requested });
+		await replyTo(process, "initialize", initializeResult());
+		await replyTo(process, "session/new", {
+			sessionId: "session-1",
+			models: legacy,
+			configOptions: [modelOption, thoughtOption],
+		});
+		await replyTo(process, oldChoice ? "session/set_model" : "session/set_config_option", {
+			models: { ...legacy, currentModelId: "gemini-4-hydrogen-high" },
+			configOptions: [{ ...modelOption, currentValue: "gemini-4-hydrogen" }, thoughtOption],
+		});
+		const session = await opening;
+		expect(session.model).toBe(requested);
+		expect(process.writes.some((frame) => frame.method === "session/prompt")).toBe(false);
+		await session.close();
+	});
+
+	it("reapplies saved model and effort on each resumed process before sending", async () => {
+		for (const prompt of ["first turn", "next turn"]) {
+			const process = new FakeLineProcess();
+			const opening = openAcp(new JsonRpcLineClient(process), "antigravity", {
+				cwd: "/work",
+				externalSessionId: "session-1",
+				model: "gemini-4-hydrogen",
+				reasoningEffort: "low",
+			});
+			await replyTo(process, "initialize", initializeResult());
+			await replyTo(process, "session/resume", { models: legacy, configOptions: [modelOption, thoughtOption] });
+			const selectedModel = { ...modelOption, currentValue: "gemini-4-hydrogen" };
+			await replyTo(
+				process,
+				"session/set_config_option",
+				{
+					configOptions: [selectedModel, thoughtOption],
+				},
+				(params) => params.configId === "model",
+			);
+			await replyTo(
+				process,
+				"session/set_config_option",
+				{
+					configOptions: [selectedModel, { ...thoughtOption, currentValue: "low" }],
+				},
+				(params) => params.configId === "thought_level",
+			);
+			const session = await opening;
+			const result = session.prompt(prompt, observer().value);
+			process.emit({
+				method: "session/update",
+				params: {
+					sessionId: "session-1",
+					update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "完成" } },
+				},
+			});
+			await replyTo(process, "session/prompt", { stopReason: "end_turn" });
+			await expect(result).resolves.toMatchObject({ status: "completed" });
+			expect(
+				process.writes.filter((frame) => frame.method === "session/set_config_option").map((frame) => frame.params),
+			).toEqual([
+				{ sessionId: "session-1", configId: "model", value: "gemini-4-hydrogen" },
+				{ sessionId: "session-1", configId: "thought_level", value: "low" },
+			]);
+			expect(process.writes.filter((frame) => frame.method === "session/prompt")).toHaveLength(1);
+			await session.close();
+		}
+	});
+
+	it("reads a session-scoped model notification when the resume result has an empty config list", async () => {
+		const process = new FakeLineProcess();
+		const result = readAcpModels(process, "antigravity", "/work", "session-1");
+		await replyTo(process, "initialize", initializeResult());
+		await flush();
+		process.emit({
+			method: "session/update",
+			params: {
+				sessionId: "session-1",
+				update: {
+					sessionUpdate: "config_option_update",
+					configOptions: [modelOption, thoughtOption],
+				},
+			},
+		});
+		process.emit({
+			method: "session/update",
+			params: {
+				sessionId: "other",
+				update: {
+					sessionUpdate: "config_option_update",
+					configOptions: [{ ...modelOption, currentValue: "wrong" }],
+				},
+			},
+		});
+		await replyTo(process, "session/resume", { configOptions: [] });
+		await expect(result).resolves.toMatchObject({
+			current: "gemini-helium",
+			options: [{ id: "gemini-helium" }, { id: "gemini-4-hydrogen" }],
+		});
 	});
 });

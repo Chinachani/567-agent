@@ -13,7 +13,6 @@ import {
 } from "./app-monitor-month-data.js";
 import { type AppMonitorProfile, createDefaultAppMonitorProfile } from "./app-monitor-profile.js";
 import { appMonitorProfileStore, appMonitorStore, createAppMonitorMonthStore } from "./app-monitor-store.js";
-import { runAppMonitorFileMigrations } from "./migrations/index.js";
 
 const ACTIVE_TIMEOUT_MS = 2 * 60 * 1000;
 const FLUSH_INTERVAL_MS = 2 * 60 * 1000;
@@ -59,11 +58,6 @@ class AppMonitorService {
 
 	async initialize(): Promise<void> {
 		if (this.initialized) return;
-		try {
-			await runAppMonitorFileMigrations(log);
-		} catch (error) {
-			log.warn("file migration failed", error);
-		}
 		try {
 			this.profile = await appMonitorProfileStore.read();
 			await appMonitorProfileStore.write(this.profile);

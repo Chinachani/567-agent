@@ -1,6 +1,6 @@
 # 上游检查
 
-统一检查清单包含 OpenVetta、ZCode、Kettu、Magpie 和 RustDesk。OpenVetta 用于跟踪兼容性，ZCode 用于产品和架构审查，Kettu 用于跟踪外部客户端协议、会话目录和投递恢复，Magpie 用于跟踪本机会话读取、消息详情和用量估算，RustDesk 用于跟踪远程输入、键盘组合和弱网恢复。检查仅生成增量报告。 [上游清单](./sources.json)
+统一检查清单包含 OpenVetta、ZCode、Kettu、Magpie、RustDesk 和 FreeFall。OpenVetta 用于跟踪兼容性，ZCode 用于产品和架构审查，Kettu 用于跟踪外部客户端协议、会话目录和投递恢复，Magpie 用于跟踪本机会话读取、消息详情和用量估算，RustDesk 用于跟踪远程输入、键盘组合和弱网恢复，FreeFall 用于跟踪屏幕观察、UI 自动化、输入安全和计算机使用协议。检查仅生成增量报告。 [上游清单](./sources.json)
 
 运行以下命令检查已登记上游的新提交。
 
@@ -17,6 +17,12 @@ bun run check:upstreams
 Kettu 的初始基线为 `0d22f24`。审查优先关注原生协议和兼容路径、项目与会话归属校验、稳定回执，以及断线后如何只读核对投递。Kettu 使用 AGPL-3.0，567 Agent 按客户端公开协议独立实现适配。 [Kettu 基线](https://github.com/KettuAI/Kettu/tree/0d22f24d89ddd704f0d925566e6bf67bac02b6c2)
 
 RustDesk 的初始审查基线为 `669cb8ac`。审查优先关注 Android 软键盘与物理键盘分流、按键按下与释放配对、组合键映射、远程输入权限生命周期、屏幕坐标和弱网恢复。RustDesk 仅作为公开行为和协议边界参考，567 Agent 保持自己的 Compose、Electron、WebRTC 和配对实现，不复制其代码、素材或服务。 [RustDesk 基线](https://github.com/rustdesk/rustdesk/tree/669cb8ac62aa20d3626395877d7dd0357aec7ed2)
+
+FreeFall 的初始审查基线为 `4ddb9ab5`。FreeFall 的 Windows 和 Linux 客户端仍属于预览支持，567 Agent 只参考其公开的屏幕流、UI 元素定位、鼠标键盘控制、观察与执行分层、用户输入中断、紧急停止和高风险操作确认边界。567 Agent 继续使用自己的 Electron、TypeScript、WebRTC 和权限模型，不复制 FreeFall 的代码、素材或服务。 [FreeFall 基线](https://github.com/walidboulanouar/freefall/tree/4ddb9ab5ba59b7576f63ae4d8a7423344bd25bee)
+
+## FreeFall 屏幕控制审查
+
+FreeFall 的可迁移设计包括屏幕变化检测、截图与观察编号绑定、过期坐标拒绝、目标窗口或进程绑定、敏感字段清理、用户输入中断、双击 Escape 紧急停止，以及将发送、删除、支付和密码输入列为需要额外确认的操作。它在 Windows 使用 UI Automation，在 Linux 覆盖 X11、Wayland Portal 和 AT-SPI。567 Agent 已接入主屏单次截图、观察编号、前台窗口与画面复核、输入逐次确认、双击 Esc 停止，以及绑定当前前台窗口的 `screen_locate` 元素查询。Linux 元素查询依赖系统的 Python GObject Introspection 与 AT-SPI 运行时，依赖缺失、图形会话缺失或 D-Bus 不可用时安全返回空结果。 [本机屏幕控制边界](../adr/0173-screen-observation-and-control.md)
 
 ## 2026-12-14 上游复审
 
@@ -43,6 +49,25 @@ Codex、Gemini 4 Hydrogen 和 GLM 5.3 Flash 分别核对了上游候选及 567 �
 | ZCode `a4b4445` | 相对已登记基线没有新提交。继续使用现有适配审计。 [ZCode 适配审计](./zcode-audit.md) |
 
 后续审查继续优先验证 567 的已保存会话模型、用户授予的权限、投递回执与工作区归属。Git 比较范围只表示已检查的增量，接入状态以本表与回归测试为准。
+
+## 2026-12-20 自动扫描
+
+本次扫描使用固定基线和 GitHub 提交 API。扫描只更新审查结论，不自动移动基线，也没有直接合并上游代码。
+
+| 上游 | 最新提交 | 状态 | 本轮高价值方向 | 当前处理 |
+| --- | --- | --- | --- | --- |
+| OpenVetta | `4cf1dd18` | `high-value-update` | CLI 会话装配、工具环境、能力市场生命周期 | 保留当前 567 实现，后续核对 CLI 工具注入和市场刷新边界 |
+| ZCode | `82a618d4` | `high-value-update` | 模型失败分类、流式超时、请求退避、推理历史归一 | 已补错误码与安全诊断合同、`Retry-After` 多格式解析、Codex 显式重试上限、流式超时和空响应最多一次恢复。推理历史归一继续使用现有签名修复链路 |
+| Kettu | `32997332` | `high-value-update` | ACP 自动权限分级、后台等待识别、上下文与命令跟踪 | 已接入 ACP 等待用户、等待外部客户端和恢复运行状态，任务落盘 Schema 与桌面活跃状态同步。Kettu 的 transcript 尾部核对仍待按客户端版本单独验证 |
+| Magpie | `58c86a4d` | `high-value-update` | OpenCode 模型发现、配置旁插件、会话目录与用量索引 | 评估模型列表离线保留和本地配置来源合并，暂不改写用户配置文件 |
+| RustDesk | `085b7a10` | `high-value-update` | 功能键释放、键盘状态、软键盘分流、高精度滚轮 | 已复核现有按键释放、滚轮累计和屏幕自适应实现。剩余差异集中在 Android 软键盘与物理键盘矩阵，需要真机验证后再改协议 |
+| FreeFall | `67d37571` | `high-value-update` | 屏幕观察和 UI 自动化 | 已复核会话所有权、目标窗口绑定和可访问元素表，并独立接入 `screen_locate`，没有复制上游代码 |
+
+本轮没有改变 `sources.json` 中的固定基线。已完成 ZCode 和 ACP 等待状态的定向回归，RustDesk 与 FreeFall 继续保持独立实现。上游基线仍需在确认适配范围后再移动。
+
+## 2026-12-20 复核补充
+
+自动扫描在第一次读取 GitHub 提交接口时遇到限流，随后重新执行已取得完整结果。FreeFall 最新提交为 `67d37571`，其中的会话所有权、目标窗口绑定和可访问元素表与 567 的权限模型相容，已独立接入 `screen_locate`，没有复制上游代码。Magpie 最新提交为 `58c86a4d`，本轮没有发现需要改变 567 会话索引合同的新增能力。RustDesk、Kettu、OpenVetta 和 ZCode 仍按前述最新提交继续复审。
 
 画布参考 OpenVetta `e50fefaf` 和 `08b673f2`。567 使用实际挂载的会话来决定标签卡归属，保留前台自动打开，也允许后台截图和导出单独使用设计引擎。关闭画布时，仍在使用引擎的工具可以完成操作。
 

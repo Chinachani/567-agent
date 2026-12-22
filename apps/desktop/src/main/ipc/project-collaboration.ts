@@ -13,8 +13,10 @@ function requireCwd(value: unknown): string {
 
 export function registerProjectCollaborationHandlers(owner: WebContents): () => void {
 	const service = getProjectCollaborationService();
-	ipcMain.handle(PROJECT_COLLABORATION_CHANNELS.read, (event, cwd: unknown) => {
+	ipcMain.handle(PROJECT_COLLABORATION_CHANNELS.read, (event, cwd: unknown, refresh?: unknown) => {
 		assertTrustedMainRenderer(event, owner);
+		if (refresh !== undefined && typeof refresh !== "boolean") throw new Error("Invalid refresh flag");
+		if (refresh === true) return service.read(requireCwd(cwd), true);
 		return service.read(requireCwd(cwd));
 	});
 	ipcMain.handle(PROJECT_COLLABORATION_CHANNELS.update, (event, cwd: unknown, patch: unknown) => {

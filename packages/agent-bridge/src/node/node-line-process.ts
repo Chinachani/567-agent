@@ -1,5 +1,5 @@
 import { accessSync, constants, statSync } from "node:fs";
-import { delimiter, isAbsolute, join } from "node:path";
+import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { trackNodeProcessTree } from "@567agent/runtime-node/host";
 import crossSpawn from "cross-spawn";
 import type { AgentProcessSpec, LineProcess, LineProcessExit } from "../index.js";
@@ -19,8 +19,16 @@ export function spawnAgentLineProcess(
 ): LineProcess {
 	const executable = resolveExecutable(spec.command, fallbackExecutables);
 	const detached = process.platform !== "win32";
+	const explicitPath = spec.env?.PATH ?? spec.env?.Path;
+	const inheritedPath = process.env.PATH ?? process.env.Path ?? "";
+	const childPath =
+		explicitPath ??
+		[dirname(executable), ...inheritedPath.split(delimiter)]
+			.filter((entry, index, entries) => entry.length > 0 && entries.indexOf(entry) === index)
+			.join(delimiter);
 	const child = crossSpawn(executable, [...spec.args], {
 		cwd: spec.cwd,
+		env: { ...process.env, ...spec.env, PATH: childPath },
 		detached,
 		windowsHide: true,
 		stdio: "pipe",

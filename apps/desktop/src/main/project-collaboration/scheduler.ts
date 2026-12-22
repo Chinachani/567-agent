@@ -23,6 +23,7 @@ export interface CollaborationSchedulerPort {
 	): Promise<void>;
 }
 class ManualTurnInterruption extends Error {}
+export class CollaborationUnconfirmedError extends Error {}
 interface RunningTask {
 	readonly cwd: string;
 	task: ProjectCollaborationTask;
@@ -168,11 +169,13 @@ export class CollaborationScheduler {
 		} catch (error) {
 			result = error instanceof Error ? error.message : String(error);
 			status =
-				abort.signal.reason instanceof ManualTurnInterruption
-					? "interrupted"
-					: abort.signal.aborted
-						? "cancelled"
-						: "failed";
+				error instanceof CollaborationUnconfirmedError
+					? "attention"
+					: abort.signal.reason instanceof ManualTurnInterruption
+						? "interrupted"
+						: abort.signal.aborted
+							? "cancelled"
+							: "failed";
 			log.warn("collaboration task ended", { taskId: task.id, status, error: result });
 		}
 		// A persistence failure must not turn successful paid work into a second execution.

@@ -99,6 +99,50 @@ function renderSettingsAt(initialUrl: string, store: ReturnType<typeof createSto
 }
 
 describe("SettingsPage browser integration", () => {
+	it("manages local screen permission on its own page, saves only upon success and revokes both together", async () => {
+		const user = userEvent.setup();
+		const { loaded } = renderSettingsAt("/settings/extensions?view=screen-control", createStore());
+		await loaded;
+		expect(await screen.findByRole("heading", { level: 1, name: "屏幕控制" })).toBeTruthy();
+		const observe = screen.getByRole("switch", { name: "允许 Agent 观察本机屏幕" });
+		const input = screen.getByRole("switch", { name: "允许 Agent 控制本机鼠标键盘" });
+		await waitFor(() => expect(observe.hasAttribute("disabled")).toBe(false));
+		expect(input.hasAttribute("disabled")).toBe(true);
+		const save = vi.mocked(window.agent567.config.set);
+		await user.click(observe);
+		expect(save).toHaveBeenLastCalledWith({ screenControl: { observeEnabled: true, inputEnabled: false } });
+		await user.click(input);
+		expect(input.getAttribute("aria-checked")).toBe("true");
+		await user.click(screen.getByRole("button", { name: "复制示例" }));
+		expect(await navigator.clipboard.readText()).toContain("Hello567");
+		save.mockRejectedValueOnce(new Error("write failed"));
+		await user.click(observe);
+		expect(screen.getByRole("alert").textContent).toContain("保存失败");
+		expect(observe.getAttribute("aria-checked")).toBe("true");
+		expect(input.getAttribute("aria-checked")).toBe("true");
+		await user.click(observe);
+		expect(save).toHaveBeenLastCalledWith({ screenControl: { observeEnabled: false, inputEnabled: false } });
+		expect(input.hasAttribute("disabled")).toBe(true);
+		expect(input.getAttribute("aria-checked")).toBe("false");
+	});
+
+	it("recovers from a failed screen settings read and shows existing permissions", async () => {
+		const user = userEvent.setup();
+		vi.mocked(window.agent567.config.get)
+			.mockRejectedValueOnce(new Error("read failed"))
+			.mockResolvedValueOnce({
+				projects: [],
+				archivedProjects: [],
+				workspacePath: "/workspace",
+				screenControl: { observeEnabled: true, inputEnabled: true },
+			});
+		const { loaded } = renderSettingsAt("/settings/extensions?view=screen-control", createStore());
+		await loaded;
+		await user.click(await screen.findByRole("button", { name: "重新读取" }));
+		await waitFor(() => expect(screen.getAllByRole("switch", { checked: true })).toHaveLength(2));
+		expect(window.agent567.config.set).not.toHaveBeenCalled();
+	});
+
 	it("renders cohesive page header, host connection card, and embedded plugin console when browser plugin is present", async () => {
 		const store = createStore();
 		store.set(pluginWorkspaceViewsAtom, [

@@ -42,6 +42,8 @@ data class RemoteDesktopHistoryMessage(
     val text: String,
     val timestamp: Long,
     val status: MessageStatus = MessageStatus.Complete,
+    val thinking: String? = null,
+    val tools: List<ChatStreamEvent.Tool>? = null,
     val sources: List<org.agent567.android.core.model.ChatSource>? = null,
 )
 

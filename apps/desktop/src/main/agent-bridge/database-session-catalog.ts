@@ -5,8 +5,12 @@ import { fileURLToPath } from "node:url";
 import {
 	type AgentCatalogSession,
 	type AgentHistoryMessage,
+	type AgentHistoryUsageSummary,
 	type AgentSessionHistory,
+	type AgentTurnUsage,
 	parseAgentTurnUsage,
+	toolInputText,
+	toolStatus,
 } from "@567agent/agent-bridge";
 import { mainT } from "../i18n/messages.js";
 import { isMissing, type SessionFiles } from "./session-files.js";
@@ -191,6 +195,41 @@ function compareSessions(left: DatabaseCatalogSession, right: DatabaseCatalogSes
 	);
 }
 
+function sumCount(left: number | undefined, right: number | undefined): number | undefined {
+	if (left === undefined || right === undefined) return undefined;
+	const total = left + right;
+	return Number.isSafeInteger(total) ? total : undefined;
+}
+
+function addUsage(current: AgentTurnUsage | undefined, next: AgentTurnUsage): AgentTurnUsage {
+	if (!current) return next;
+	return {
+		inputTokens: sumCount(current.inputTokens, next.inputTokens),
+		outputTokens: sumCount(current.outputTokens, next.outputTokens),
+		cachedReadTokens: sumCount(current.cachedReadTokens, next.cachedReadTokens),
+		cachedWriteTokens: sumCount(current.cachedWriteTokens, next.cachedWriteTokens),
+		thoughtTokens: sumCount(current.thoughtTokens, next.thoughtTokens),
+		totalTokens: sumCount(current.totalTokens, next.totalTokens),
+	};
+}
+
+function historyUsageSummary(
+	messages: readonly AgentHistoryMessage[],
+	truncated: boolean,
+): AgentHistoryUsageSummary | undefined {
+	const measured = messages.filter((message) => message.role === "assistant" && message.usage !== undefined);
+	if (!measured.length) return undefined;
+	const userTurns = messages.filter((message) => message.role === "user").length;
+	return {
+		usage: measured.reduce<AgentTurnUsage | undefined>(
+			(total, message) => addUsage(total, message.usage!),
+			undefined,
+		),
+		turnsWithUsage: measured.length,
+		complete: !truncated && (userTurns === 0 || measured.length >= userTurns),
+	};
+}
+
 export async function listDatabaseSessions(
 	files: SessionFiles,
 	client: AcpCatalogClient,
@@ -286,7 +325,20 @@ function openCodePart(part: Row, role: HistoryRole): AgentHistoryMessage[] {
 	if (part.type === "reasoning" && value) return [{ role: "thinking", text: value }];
 	if (part.type === "tool") {
 		const name = text(part.name) ?? text(part.tool);
-		return name ? [{ role: "tool", text: name }] : [];
+		const state = record(part.state);
+		const output = text(state.output) ?? text(state.error) ?? text(part.output) ?? text(record(part.output).text);
+		const details = [toolInputText(state.input ?? part.input), output].filter(Boolean).join("\n");
+		return name
+			? [
+					{
+						role: "tool",
+						toolName: name.slice(0, 256),
+						toolStatus: toolStatus(state.status ?? part.status),
+						callId: (text(part.callID) ?? text(part.callId))?.slice(0, 256),
+						text: details || name,
+					},
+				]
+			: [];
 	}
 	return [];
 }
@@ -305,7 +357,7 @@ function historyResult(
 	latestModel = model(undefined),
 ): AgentSessionHistory {
 	let remaining = TEXT_LIMIT;
-	const messages = entries
+	const messages = [...entries]
 		.reverse()
 		.flatMap((message) => {
 			const value = remaining > 0 ? message.text.slice(-remaining) : "";
@@ -314,13 +366,15 @@ function historyResult(
 			return value ? [{ ...message, text: value }] : [];
 		})
 		.reverse();
+	const usageSummary = historyUsageSummary(messages, truncated);
 	return {
 		externalSessionId: session.externalSessionId,
 		cwd: session.cwd,
 		messages,
 		truncated,
-		model: session.model ?? latestModel.model,
-		modelProvider: session.modelProvider ?? latestModel.modelProvider,
+		...(usageSummary && { usageSummary: { own: usageSummary } }),
+		model: latestModel.model ?? session.model,
+		modelProvider: latestModel.model ? latestModel.modelProvider : session.modelProvider,
 	};
 }
 
@@ -357,6 +411,11 @@ function openCodeHistory(
 				source === "session_v2" ? model(data.model) : model({ modelID: row.model_id, providerID: row.provider });
 			if (row.role === "assistant" && entryModel.model) latestModel = entryModel;
 			const parts = openCodeMessageParts(source, data, row.role);
+			if (row.role === "assistant" && entryModel.model) {
+				for (const [index, part] of parts.entries()) {
+					if (part.role === "assistant") parts[index] = { ...part, ...entryModel };
+				}
+			}
 			const first = parts[0];
 			if (!first) return parts;
 			const id = text(row.message_id);
@@ -383,6 +442,31 @@ function openCodeHistory(
 			return [{ ...first, at, ...entryModel, usage, estimatedCostUsd }, ...parts.slice(1)];
 		});
 	return historyResult(session, messages, truncated, latestModel);
+}
+
+// Only unwrap the client's envelope. User-authored tags inside the request are part of the message.
+function antigravityInput(content: string) {
+	const envelope =
+		/^\s*<USER_REQUEST>([\s\S]*)<\/USER_REQUEST>\s*((?:<(?:ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)>[\s\S]*))$/u.exec(
+			content,
+		);
+	if (!envelope) return { prompt: content };
+	const settings = /<USER_SETTINGS_CHANGE>([\s\S]*?)<\/USER_SETTINGS_CHANGE>/u.exec(envelope[2])?.[1];
+	const selected = settings?.match(
+		/The user changed setting [`'"]Model Selection[`'"] from [^\n]*? to ([^\n]{1,200}?)\.(?:\s|$)/u,
+	)?.[1];
+	return { prompt: envelope[1].trim() || content, selected };
+}
+
+function antigravityModel(row: Row) {
+	const info = record(row.model);
+	return (
+		text(row.model_name) ??
+		text(info.displayName) ??
+		text(info.name) ??
+		text(row.model) ??
+		text(row.model_id)
+	)?.slice(0, 256);
 }
 
 export async function readDatabaseHistory(
@@ -414,6 +498,7 @@ export async function readDatabaseHistory(
 	const start = truncated ? bytes.indexOf(0x0a) + 1 : 0;
 	if (truncated && !start) return historyResult(session, [], true);
 	const lines = bytes.subarray(start).toString("utf8").split("\n");
+	let currentModel: string | undefined;
 	const messages = lines.flatMap((line): AgentHistoryMessage[] => {
 		if (!line.trim()) return [];
 		const parsed = json(line);
@@ -423,8 +508,13 @@ export async function readDatabaseHistory(
 		const thinking = text(row.thinking);
 		const date = Date.parse(text(row.created_at) ?? "");
 		const at = Number.isFinite(date) ? date : undefined;
-		if (row.type === "USER_INPUT" && content) return [{ role: "user", text: content, at }];
+		if (row.type === "USER_INPUT" && content) {
+			const { prompt, selected } = antigravityInput(content);
+			currentModel = selected ?? antigravityModel(row) ?? currentModel;
+			return [{ role: "user", text: prompt, at }];
+		}
 		if (row.type === "PLANNER_RESPONSE") {
+			currentModel = antigravityModel(row) ?? currentModel;
 			const usage = parseAgentTurnUsage({
 				inputTokens: row.input_tokens,
 				outputTokens: row.output_tokens,
@@ -434,11 +524,16 @@ export async function readDatabaseHistory(
 				...(thinking
 					? [{ role: "thinking" as const, text: thinking, at, usage: content ? undefined : usage }]
 					: []),
-				...(content ? [{ role: "assistant" as const, text: content, at, usage }] : []),
+				...(content ? [{ role: "assistant" as const, text: content, at, usage, model: currentModel }] : []),
 			];
 		}
-		if (row.source === "MODEL" && content) return [{ role: "tool", text: content, at }];
+		if (row.source === "MODEL" && content) {
+			const name = text(row.tool_name) ?? text(row.type)?.toLowerCase();
+			return [{ role: "tool", toolName: name?.slice(0, 256), text: content, at }];
+		}
 		return [];
 	});
-	return historyResult(session, messages.slice(-HISTORY_ROWS), truncated || messages.length > HISTORY_ROWS);
+	return historyResult(session, messages.slice(-HISTORY_ROWS), truncated || messages.length > HISTORY_ROWS, {
+		model: currentModel,
+	});
 }

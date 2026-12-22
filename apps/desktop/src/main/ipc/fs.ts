@@ -40,12 +40,14 @@ import {
 	KB_PROCESSING_SESSION_DIR,
 	type KnowledgeBaseConfig,
 	mergeAppshotConfig,
+	normalizeAgentBridgeApprovalMode,
 	normalizeAgentMode,
 	normalizeExecutionMode,
 	normalizeExperimental,
 	normalizeImageGeneration,
 	normalizeKnowledgeBase,
 	normalizeQuickPanel,
+	normalizeScreenControl,
 	normalizeShortcuts,
 	type ProjectEntry,
 	persistAgent567CliPaths,
@@ -464,6 +466,13 @@ export function registerFsIpc(owner: WebContents): () => void {
 			if (updateSource === "custom" && !updateProxyUrl) {
 				throw new Error("Custom update source requires a valid HTTPS proxy URL");
 			}
+			const agentBridgeApprovalMode = normalizeAgentBridgeApprovalMode(
+				patch.agentBridgeApprovalMode !== undefined
+					? { agentBridgeApprovalMode: patch.agentBridgeApprovalMode }
+					: patch.agentBridgeApprovalEnabled !== undefined
+						? { agentBridgeApprovalEnabled: patch.agentBridgeApprovalEnabled }
+						: current,
+			);
 			return {
 				...current,
 				projects: patch.projects ?? current.projects,
@@ -487,10 +496,8 @@ export function registerFsIpc(owner: WebContents): () => void {
 					patch.agentBridgeSendEnabled !== undefined
 						? patch.agentBridgeSendEnabled === true
 						: current.agentBridgeSendEnabled === true,
-				agentBridgeApprovalEnabled:
-					patch.agentBridgeApprovalEnabled !== undefined
-						? patch.agentBridgeApprovalEnabled === true
-						: current.agentBridgeApprovalEnabled === true,
+				agentBridgeApprovalMode,
+				agentBridgeApprovalEnabled: agentBridgeApprovalMode === "ask",
 				language: patch.language ?? current.language,
 				experimental:
 					patch.experimental !== undefined
@@ -511,6 +518,10 @@ export function registerFsIpc(owner: WebContents): () => void {
 						? normalizeQuickPanel({ ...current.quickPanel, ...patch.quickPanel })
 						: current.quickPanel,
 				appshot: patch.appshot !== undefined ? mergeAppshotConfig(current.appshot, patch.appshot) : current.appshot,
+				screenControl:
+					patch.screenControl !== undefined
+						? normalizeScreenControl({ ...current.screenControl, ...patch.screenControl })
+						: current.screenControl,
 			};
 		});
 		// Allow all known roots for file operations

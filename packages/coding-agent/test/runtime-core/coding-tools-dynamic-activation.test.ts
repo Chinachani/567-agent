@@ -8,6 +8,22 @@ import {
 } from "../../src/runtime-contracts/index.js";
 
 describe("coding tools dynamic activation", () => {
+	it("rechecks host availability for both scoped and explicitly selected tools", () => {
+		let available = false;
+		const registration = { ...createCurrentTimeToolRegistration(), isAvailable: () => available };
+		const names = [registration.tool.name];
+		const select = () => [
+			selectCodingAgentToolRegistrations([registration], { mode: "scope", scope: "cli" }),
+			selectCodingAgentToolRegistrations([registration], { mode: "scope", additionallyEnabledToolNames: names }),
+			selectCodingAgentToolRegistrations([registration], { mode: "explicit", toolNames: names }),
+		];
+		expect(select()).toEqual([[], [], []]);
+		available = true;
+		expect(select()).toEqual([[registration], [registration], [registration]]);
+		available = false;
+		expect(select()).toEqual([[], [], []]);
+	});
+
 	it("resolves activation from each model-call input without rebuilding the feature", async () => {
 		const regular = createCurrentTimeToolRegistration();
 		const knowledgeOnly = {

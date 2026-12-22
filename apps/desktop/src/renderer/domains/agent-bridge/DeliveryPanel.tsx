@@ -5,31 +5,14 @@ import type { DesktopAgentDelivery, DesktopAgentScope, DesktopAgentSession } fro
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ExternalAgentPermissionSetting } from "./ExternalAgentPermissionSetting";
+import { ExternalModelPicker, modelLabel } from "./ExternalModelPicker";
 import { SessionHistory } from "./SessionHistory";
 import { UsageDetails } from "./UsageDetails";
 import type { ExternalAgentPermission } from "./useExternalAgentPermission";
 
-export function errorText(error: unknown): string {
-	const message = error instanceof Error ? error.message : String(error);
-	return message.replace(/^Error invoking remote method 'agent567:agent-bridge:[^']+': (?:Error: )?/u, "");
-}
+import { errorText, isActive, isWriterConflict } from "./delivery-state";
 
-function isActive(delivery: DesktopAgentDelivery | null | undefined) {
-	return (
-		delivery?.status === "starting" ||
-		delivery?.status === "queued" ||
-		delivery?.status === "running" ||
-		delivery?.status === "waiting_user" ||
-		delivery?.status === "waiting_external"
-	);
-}
-
-function isWriterConflict(delivery: DesktopAgentDelivery | null | undefined) {
-	return (
-		delivery?.errorCode === "session_writer_conflict" ||
-		/ already has an active writer|thread is already open in another client/iu.test(delivery?.errorMessage ?? "")
-	);
-}
+export { errorText } from "./delivery-state";
 
 export function DeliverySummary({
 	delivery,
@@ -147,6 +130,7 @@ export function DeliveryPanel({
 	const [delivery, setDelivery] = useState<DesktopAgentDelivery | null>();
 	const [generation, setGeneration] = useState(0);
 	const [checked, setChecked] = useState(false);
+	const [selectedModel, selectModel] = useState<string>();
 	const [draft, setDraft] = useState("");
 	const [sending, setSending] = useState(false);
 	const [forking, setForking] = useState(false);
@@ -235,6 +219,7 @@ export function DeliveryPanel({
 				selectionId: selection.selectionId,
 				requestId,
 				prompt: draft.trim(),
+				...(selectedModel && { model: selectedModel }),
 				checkedUnconfirmedRequestId: delivery?.status === "unconfirmed" && checked ? delivery.requestId : undefined,
 			});
 			setDelivery(result);
@@ -335,11 +320,9 @@ export function DeliveryPanel({
 							{t("bridge.forkedFrom", { id: forkedFrom })}
 						</p>
 					) : null}
-					{selection.modelProvider || selection.model ? (
-						<p className="mt-1 break-all text-xs text-muted-foreground">
-							{[selection.modelProvider, selection.model].filter(Boolean).join("/")}
-						</p>
-					) : null}
+					<ExternalModelPicker scope={scope} session={selection} busy={busy || historyLoading || forking || checkingAcp}
+						current={delivery?.model ?? modelLabel(history?.model, history?.modelProvider) ?? modelLabel(selection.model, selection.modelProvider)}
+						value={selectedModel} onChange={selectModel} />
 				</div>
 				<div className="flex flex-wrap gap-2">
 					<Button variant="secondary" size="sm" disabled={historyLoading || checkingAcp} onClick={() => void loadHistory()}>

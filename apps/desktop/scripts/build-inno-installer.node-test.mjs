@@ -47,6 +47,7 @@ test("Inno bootstrap and electron-updater share one cache directory", () => {
 	assert.match(installer, /electron-user-data/);
 	assert.match(installer, /updater-cache/);
 	assert.match(installer, /GetEnv\('USERPROFILE'\)/);
+	assert.match(installer, /ExpandConstant\('\{app\}'\).*data/);
 	assert.doesNotMatch(installer, /\{userprofile\}/i);
 	assert.doesNotMatch(installer, /\/MOVE/);
 });
@@ -102,12 +103,14 @@ test("background setup accepts the first upgrade from an updater with no data-ro
 	assert.doesNotMatch(initialize, /(?:AGENT567|VETTA)DATAROOT/);
 	const dataRoot = installer.slice(installer.indexOf("function GetDataRoot("), installer.indexOf("function GetUpdateStoreRoot(Value: String): String;\nbegin"));
 	assert.match(dataRoot, /if Trim\(Result\) = '' then\s+Result := GetSavedDataRoot\(\)/);
+	assert.match(installer, /Result := AddBackslash\(ExpandConstant\('\{app\}'\)\) \+ 'data'/);
 });
 
 test("manual migration treats the active root as authoritative and stages changes without deleting the source", () => {
 	const installer = readFileSync(new URL("../build/installer.iss", import.meta.url), "utf8");
 	const migration = installer.slice(installer.indexOf("procedure MigrateDataDirectories()"), installer.indexOf("procedure CurInstallProgressChanged("));
 	assert.match(migration, /PathsAreEqual\(DataRoot, PreviousDataRoot\) and not InitialMigration then\s+exit/);
+	assert.match(migration, /LegacyDataRoot := AddBackslash\(GetUserProfileDirectory\(\)\) \+ '\.567agent'/);
 	assert.match(migration, /not PathsAreEqual\(DataRoot, PreviousDataRoot\) and DirectoryHasData\(DataRoot\)/);
 	assert.match(migration, /not DirectoryHasData\(PreviousDataRoot\) and InitialMigration/);
 	assert.match(migration, /if InitialMigration then/);

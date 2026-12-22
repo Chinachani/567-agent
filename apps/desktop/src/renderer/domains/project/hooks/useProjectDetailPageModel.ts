@@ -246,7 +246,11 @@ export function useProjectDetailPageModel(): ProjectDetailPageModel {
 		projectType: project?.type,
 		projectTypeLabel,
 		saveStatus,
-		sessionCountLabel: t("detail.sessionCount", { count: sessionCount }),
+		sessionCountLabel: t("detail.sessionCount", {
+			count:
+				sessionCount +
+				collaboration.candidates.filter((candidate) => candidate.sessionId.startsWith("external:")).length,
+		}),
 		taskCountLabel: isBatch ? t("detail.taskCount", { count: batchProject.tasks.length }) : null,
 		textareaRef,
 		onContentChange: setContent,
