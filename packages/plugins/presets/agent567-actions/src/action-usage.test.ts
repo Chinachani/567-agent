@@ -17,8 +17,8 @@ describe("official Action usage", () => {
 		} as unknown as PluginContext;
 		await plugin.activate(ctx);
 
-		expect(registrations).toHaveLength(42);
-		expect(new Set(registrations.map(({ publicId }) => publicId)).size).toBe(42);
+		expect(registrations).toHaveLength(43);
+		expect(new Set(registrations.map(({ publicId }) => publicId)).size).toBe(43);
 		for (const registration of registrations) {
 			expect(registration.publicId).toBe(registration.id);
 			expect(registration.usage?.target, registration.id).toContain("567 Agent");
@@ -26,6 +26,13 @@ describe("official Action usage", () => {
 				expect(registration.usage?.[field].trim().length, `${registration.id}.${field}`).toBeGreaterThan(0);
 			}
 		}
+		expect(registrations).toContainEqual(
+			expect.objectContaining({
+				id: "cross-agent.sessions.create",
+				publicId: "cross-agent.sessions.create",
+				effect: "execute",
+			}),
+		);
 		const usage = (id: string) => registrations.find((registration) => registration.id === id)?.usage;
 		expect(usage("appearance.theme")?.avoidWhen).toContain("网页");
 		expect(usage("projects.manage")?.avoidWhen).toContain("React");
