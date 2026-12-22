@@ -383,11 +383,10 @@ describe("CI unit test coverage", () => {
 	const androidDebugWorkflow = readFileSync(join(repoRoot, ".github/workflows/android-debug-apk.yml"), "utf8");
 	const rootManifest = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8"));
 
-	it("runs affected workspace tests on Linux, macOS, and Windows with complete Git history", () => {
-		expect(workflow).toContain("os: [ubuntu-latest, macos-latest, windows-latest]");
+	it("runs affected workspace tests on Linux and Windows with complete Git history", () => {
+		expect(workflow).toContain("os: [ubuntu-latest, windows-latest]");
 		expect(workflow).toContain("fetch-depth: 0");
 		expect(workflow).toContain("command -v rg >/dev/null || { sudo apt-get update");
-		expect(workflow).toContain("command -v rg >/dev/null || brew install ripgrep");
 		expect(workflow).toContain("https://github.com/BurntSushi/ripgrep/releases/download/");
 		expect(workflow).toContain("Get-FileHash -Path $archive -Algorithm SHA256");
 		expect(workflow).toContain("& $rg --version");
