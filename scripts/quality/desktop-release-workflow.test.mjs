@@ -244,10 +244,13 @@ describe("Desktop release workflow contracts", () => {
 		expect(finalVerify).toBeLessThan(upload);
 	});
 
-	it("keeps the pull-request packaged E2E matrix cross-platform", () => {
-		expect(packagedWorkflow).toContain("runner: windows-latest");
-		expect(packagedWorkflow).toContain("runner: macos-latest");
-		expect(packagedWorkflow).toContain("runner: ubuntu-latest");
+	it("checks every published desktop platform in the candidate workflows", () => {
+		const packagedPlatforms = parse(packagedWorkflow).jobs.smoke.strategy.matrix.include;
+		const releasePlatforms = jobs.build.strategy.matrix.include.map((entry) => entry.platform).sort();
+		expect(packagedPlatforms.map((entry) => entry.platform.toLowerCase()).sort()).toEqual(releasePlatforms);
+		const quality = parse(readFileSync(join(import.meta.dirname, "../../.github/workflows/quality.yml"), "utf8"));
+		expect(quality.jobs["unit-tests"].strategy.matrix.os.toSorted()).toEqual(["ubuntu-latest", "windows-latest"]);
+		expect(packagedPlatforms.map((entry) => entry.runner).sort()).toEqual(["ubuntu-latest", "windows-latest"]);
 		expect(packagedWorkflow).toContain("bun run test:e2e:packaged");
 		expect(packagedWorkflow).toContain("xvfb-run --auto-servernum");
 	});

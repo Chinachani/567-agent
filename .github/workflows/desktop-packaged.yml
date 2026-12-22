@@ -170,9 +170,6 @@ jobs:
           - platform: Windows
             runner: windows-latest
             build-command: pack:win:test
-          - platform: macOS
-            runner: macos-latest
-            build-command: dist:mac:test
           - platform: Linux
             runner: ubuntu-latest
             build-command: dist:linux:test

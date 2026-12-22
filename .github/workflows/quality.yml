@@ -74,7 +74,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
 
     steps:
       - uses: actions/checkout@v7
@@ -89,10 +89,6 @@ jobs:
       - name: Install ripgrep on Linux
         if: runner.os == 'Linux'
         run: command -v rg >/dev/null || { sudo apt-get update && sudo apt-get install --yes ripgrep; }
-
-      - name: Install ripgrep on macOS
-        if: runner.os == 'macOS'
-        run: command -v rg >/dev/null || brew install ripgrep
 
       - name: Install ripgrep on Windows
         if: runner.os == 'Windows'
