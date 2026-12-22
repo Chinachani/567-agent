@@ -1,4 +1,4 @@
-import { isAbsolute, normalize, resolve } from "node:path";
+import { posix, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 /** Compare client-reported project paths without leaking sessions across projects. */
@@ -14,9 +14,11 @@ export function isAgentPathWithin(root: string, candidate: string): boolean {
 	if (!normalizedRoot) return false;
 	const decodedCandidate = decodeAgentPath(candidate);
 	if (!decodedCandidate) return false;
-	const absoluteCandidate = isAbsolute(decodedCandidate)
+	const paths = pathRules(normalizedRoot);
+	if (pathRules(decodedCandidate) === win32 && paths !== win32) return false;
+	const absoluteCandidate = paths.isAbsolute(decodedCandidate)
 		? decodedCandidate
-		: resolve(normalizedRoot, decodedCandidate);
+		: paths.resolve(normalizedRoot, decodedCandidate);
 	const normalizedCandidate = normalizeAgentPath(absoluteCandidate);
 	if (!normalizedCandidate) return false;
 	const prefix = normalizedRoot.endsWith("/") ? normalizedRoot : `${normalizedRoot}/`;
@@ -26,8 +28,9 @@ export function isAgentPathWithin(root: string, candidate: string): boolean {
 function normalizeAgentPath(value: string): string | undefined {
 	const path = decodeAgentPath(value);
 	if (!path) return;
-	if (!isAbsolute(path)) return;
-	const normalized = normalize(path).replaceAll("\\", "/");
+	const paths = pathRules(path);
+	if (!paths.isAbsolute(path)) return;
+	const normalized = paths === win32 ? paths.normalize(path).replaceAll("\\", "/") : paths.normalize(path);
 	if (normalized === "/" || /^[a-z]:\/$/iu.test(normalized)) {
 		return /^[a-z]:\/$/iu.test(normalized) ? normalized.toLowerCase() : normalized;
 	}
@@ -43,10 +46,16 @@ function decodeAgentPath(value: string): string | undefined {
 	if (!path) return;
 	if (/^file:/iu.test(path)) {
 		try {
-			path = fileURLToPath(path);
+			const url = new URL(path);
+			const windows = Boolean(url.hostname && url.hostname !== "localhost") || /^\/[a-z]:\//iu.test(url.pathname);
+			path = fileURLToPath(url, { windows });
 		} catch {
 			return;
 		}
 	}
 	return path;
+}
+
+function pathRules(path: string): typeof posix {
+	return /^[a-z]:/iu.test(path) || path.startsWith("//") || path.startsWith("\\\\") ? win32 : posix;
 }
