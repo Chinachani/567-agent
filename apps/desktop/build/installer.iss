@@ -128,6 +128,7 @@ Type: filesandordirs; Name: "{code:GetUpdaterCacheDirectory}"
 var
   LastReportedProgress: Integer;
   DataDirectoryPage: TInputDirWizardPage;
+  SuggestedDataRoot: String;
   ReuseExistingDataRoot: String;
 
 const
@@ -305,7 +306,7 @@ begin
     if Trim(Result) = '' then
       Result := GetSavedDataRoot();
   end
-  else if Assigned(DataDirectoryPage) then
+  else if Assigned(DataDirectoryPage) and (Trim(DataDirectoryPage.Values[0]) <> '') then
     Result := DataDirectoryPage.Values[0]
   else
     Result := GetSavedDataRoot();
@@ -347,6 +348,8 @@ begin
 end;
 
 procedure InitializeWizard();
+var
+  RegisteredRoot: String;
 begin
   DataDirectoryPage := CreateInputDirPage(
     wpSelectDir,
@@ -360,8 +363,22 @@ begin
   { Also allow unattended ordinary installations to select the same data
     directory as the wizard. This does not enable background-update mode. }
   DataDirectoryPage.Values[0] := ExpandConstant('{param:AGENT567DATAROOT|{param:VETTADATAROOT}}');
-  if Trim(DataDirectoryPage.Values[0]) = '' then
-    DataDirectoryPage.Values[0] := GetSavedDataRoot();
+  if (Trim(DataDirectoryPage.Values[0]) = '') and
+     RegQueryStringValue(HKCU, AppRegistrySubkey, DataRootValueName, RegisteredRoot) then
+    DataDirectoryPage.Values[0] := RegisteredRoot;
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if Assigned(DataDirectoryPage) and (CurPageID = DataDirectoryPage.ID) then
+  begin
+    if (Trim(DataDirectoryPage.Values[0]) = '') or
+       ((SuggestedDataRoot <> '') and PathsAreEqual(DataDirectoryPage.Values[0], SuggestedDataRoot)) then
+    begin
+      SuggestedDataRoot := GetSavedDataRoot();
+      DataDirectoryPage.Values[0] := SuggestedDataRoot;
+    end;
+  end;
 end;
 
 function CopyDataDirectory(SourceDirectory, DestinationDirectory: String; var ErrorMessage: String): Boolean;
@@ -435,7 +452,9 @@ begin
   DataRoot := NormalizePath(DataRoot);
   if (Length(DataRoot) <= 3) or PathsAreEqual(DataRoot, AddBackslash(GetUserProfileDirectory()) + '.vetta') or
      PathsAreEqual(DataRoot, ExpandConstant('{app}')) or
-     IsNestedPath(ExpandConstant('{app}'), DataRoot) or IsNestedPath(DataRoot, ExpandConstant('{app}')) then
+     (IsNestedPath(ExpandConstant('{app}'), DataRoot) and
+      not PathsAreEqual(DataRoot, AddBackslash(ExpandConstant('{app}')) + 'data')) or
+     IsNestedPath(DataRoot, ExpandConstant('{app}')) then
   begin
     Result := CustomMessage('DataMigrationOverlap');
     exit;

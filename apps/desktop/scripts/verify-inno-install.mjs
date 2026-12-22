@@ -105,12 +105,12 @@ export async function verifyInnoInstall({ installerPath, version, diagnosticsDir
 	for (const shortcut of shortcuts) {
 		if (await exists(shortcut)) throw new Error(`Refusing to replace an existing shortcut: ${shortcut}`);
 	}
-	const defaultData = join(folders.profile, ".567agent");
+	const oldProfileData = join(folders.profile, ".567agent");
 	const legacyData = join(folders.profile, ".vetta");
 	const oldElectron = join(folders.roaming, "567-agent");
 	const oldUpdates = join(folders.local, "567Agent");
 	const oldCache = join(folders.local, "567-agent-updater");
-	const ownedProfilePaths = [defaultData, legacyData, oldElectron, oldUpdates, oldCache];
+	const ownedProfilePaths = [oldProfileData, legacyData, oldElectron, oldUpdates, oldCache];
 	const migrationSiblings = async () => (await readdir(folders.profile))
 		.filter((name) => name.startsWith(".567agent.migrating-"))
 		.map((name) => join(folders.profile, name));
@@ -132,6 +132,7 @@ export async function verifyInnoInstall({ installerPath, version, diagnosticsDir
 		throw error;
 	});
 	const appRoot = join(sandbox, "app");
+	const defaultData = join(appRoot, "data");
 	const customData = join(movedSandbox, "数据 目录");
 	const occupiedData = join(sandbox, "occupied");
 	const cases = [];
@@ -172,7 +173,7 @@ export async function verifyInnoInstall({ installerPath, version, diagnosticsDir
 	};
 	const clearOwnedState = async () => {
 		await removeOwnedRegistryKeys();
-		for (const path of [...ownedProfilePaths, ...await migrationSiblings()]) {
+		for (const path of [defaultData, ...ownedProfilePaths, ...await migrationSiblings()]) {
 			await rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 		}
 	};
@@ -249,6 +250,16 @@ export async function verifyInnoInstall({ installerPath, version, diagnosticsDir
 			await assertFiles(customData, currentFiles);
 			await assertFiles(occupiedData, { "keep.txt": "must not be overwritten" });
 		});
+		await runCase("reject-overlapping-install-directory", async () => {
+			for (const destination of [appRoot, join(appRoot, "versions"), sandbox]) {
+				await assert.rejects(
+					install("reject-overlapping-install-directory", destination),
+					/Inno Setup exited with code/,
+				);
+				await assertRoot(customData);
+				await assertFiles(customData, currentFiles);
+			}
+		});
 		await runCase("reinstall-remembers-custom-folder", async () => {
 			await install("reinstall-remembers-custom-folder");
 			await assertRoot(customData);
@@ -289,7 +300,9 @@ export async function verifyInnoInstall({ installerPath, version, diagnosticsDir
 			await assertRoot(defaultData);
 			await assertFiles(defaultData, { "sessions/会话.jsonl": "current profile before registration" });
 			await assertFiles(legacyData, { "sessions/会话.jsonl": "stale legacy profile" });
-			const backups = (await migrationSiblings()).filter((path) => path.endsWith(".original"));
+			const backups = (await readdir(appRoot))
+				.filter((name) => name.startsWith("data.migrating-") && name.endsWith(".original"))
+				.map((name) => join(appRoot, name));
 			assert.equal(backups.length, 1, "Original current data must be retained in one backup directory");
 			await assertFiles(backups[0], { "sessions/会话.jsonl": "current profile before registration" });
 		});
