@@ -91,16 +91,31 @@ it("keeps the last local catalog visible when a later session listing times out"
 		clients: () => TEST_CLIENTS,
 		execution: () => ({ files: localSessionFiles, open }),
 	});
-	const first = await bridge.catalog({ project: cwd, hostId: null, client: "codex" });
-	unavailable = true;
-	const second = await bridge.catalog({ project: cwd, hostId: null, client: "codex" });
-	expect(second.sessions).toHaveLength(1);
-	expect(second.sessions[0]).toMatchObject({
-		displayId: first.sessions[0]!.displayId,
-		stateFreshness: "cached_snapshot",
-		observedAt: first.sessions[0]!.observedAt,
-	});
-	bridge.stop();
+	const scope = { project: cwd, hostId: null, client: "codex" } as const;
+	let now = Date.now();
+	const clock = vi.spyOn(Date, "now").mockImplementation(() => now++);
+	try {
+		const first = await bridge.catalog(scope);
+		expect(first.sessions[0]).toMatchObject({
+			displayId: ID,
+			stateFreshness: "live_rpc",
+			observedAt: expect.any(Number),
+		});
+		unavailable = true;
+		now += 9 * 60_000;
+		const second = await bridge.catalog(scope);
+		expect(second.sessions).toHaveLength(1);
+		expect(second.sessions[0]).toMatchObject({
+			displayId: first.sessions[0]!.displayId,
+			stateFreshness: "cached_snapshot",
+			observedAt: first.sessions[0]!.observedAt,
+		});
+		now += 2 * 60_000;
+		await expect(bridge.catalog(scope)).rejects.toThrow("thread/list timed out");
+	} finally {
+		clock.mockRestore();
+		bridge.stop();
+	}
 });
 
 it("settles only the cancelled collaboration request before releasing its process", async () => {

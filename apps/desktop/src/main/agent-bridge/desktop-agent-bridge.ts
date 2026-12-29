@@ -213,7 +213,7 @@ export class DesktopAgentBridge {
 	private readonly cursors = new CatalogHandles<CatalogCursor>();
 	private readonly catalogSnapshots = new Map<
 		string,
-		{ readonly sessions: readonly AgentCatalogSession[]; readonly observedAt: number }
+		{ readonly sessions: readonly AgentCatalogSession[]; readonly expiresAt: number }
 	>();
 	private readonly savedSessions: SavedAgentSessions;
 	private readonly reconciling = new Map<string, Promise<DesktopAgentDelivery>>();
@@ -318,9 +318,9 @@ export class DesktopAgentBridge {
 								}
 								throw error;
 							});
-				if (!native) this.rememberCatalog(key, client, result.sessions);
+				const sessions = native ? result.sessions : this.rememberCatalog(key, client, result.sessions);
 				return {
-					sessions: result.sessions.map((session) => this.select({ session, registration, scopeKey: key })),
+					sessions: sessions.map((session) => this.select({ session, registration, scopeKey: key })),
 					nextCursor: result.nextCursor
 						? this.cursors.issue({ scopeKey: key, state: { native: result.nextCursor } }, 128)
 						: undefined,
@@ -384,10 +384,13 @@ export class DesktopAgentBridge {
 		key: string,
 		client: DesktopAgentScope["client"],
 		sessions: readonly AgentCatalogSession[],
-	): void {
-		this.catalogSnapshots.set(`${key}:${client}`, { sessions, observedAt: Date.now() });
+	): readonly AgentCatalogSession[] {
+		const now = Date.now();
+		const snapshot = sessions.map((session) => ({ ...session, observedAt: session.observedAt ?? now }));
+		this.catalogSnapshots.set(`${key}:${client}`, { sessions: snapshot, expiresAt: now + CATALOG_SNAPSHOT_TTL });
 		if (this.catalogSnapshots.size > 64)
 			this.catalogSnapshots.delete(this.catalogSnapshots.keys().next().value ?? "");
+		return snapshot;
 	}
 
 	private async catalogFallback(
@@ -419,11 +422,11 @@ export class DesktopAgentBridge {
 			}
 		}
 		const cached = this.catalogSnapshots.get(`${context.key}:${client}`);
-		if (!cached || cached.observedAt + CATALOG_SNAPSHOT_TTL < Date.now()) return undefined;
+		if (!cached || cached.expiresAt < Date.now()) return undefined;
 		return {
 			sessions: cached.sessions.map((session) =>
 				this.select({
-					session: { ...session, stateFreshness: "cached_snapshot", observedAt: cached.observedAt },
+					session: { ...session, stateFreshness: "cached_snapshot" },
 					registration,
 					scopeKey: context.key,
 				}),
