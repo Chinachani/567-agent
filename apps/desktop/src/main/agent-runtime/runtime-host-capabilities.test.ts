@@ -86,6 +86,7 @@ describe("Desktop RuntimeHost capabilities", () => {
 		const { sessionId } = await runtime.createSession({
 			cwd,
 			sessionDir,
+			executionMode: "full-access",
 			agent: createCodingAgentRuntimeSessionSelection({ scenario: "conversation" }),
 		});
 		const sender = {};
