@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { runningSessionPathsAtom, sessionContextMenuAtom } from "@shared/store/atoms";
+import { renamingSessionPathAtom, runningSessionPathsAtom, sessionContextMenuAtom } from "@shared/store/atoms";
 import { createStore, Provider } from "jotai";
 import type { PropsWithChildren } from "react";
 import { act, renderHook, waitFor } from "@testing-library/react";
@@ -45,6 +45,52 @@ function runningWrapper(path: string): ({ children }: PropsWithChildren) => JSX.
 }
 
 describe("sidebar conversation selection", () => {
+	it("numbers matching titles before sorting or collapsing and keeps rename and selection bound to the session", () => {
+		const store = createStore();
+		const select = vi.fn();
+		const items = ["b", "a", "c"].map((id) => ({
+			...ordinarySession,
+			id,
+			path: "/demo/" + id,
+			name: id === "c" ? "1 · Draft" : "Draft",
+		}));
+		const { result, rerender } = renderHook(
+			(list: SidebarConversationInfo[]) => {
+				const props = {
+					activeSessionPath: "/demo/b",
+					activeTeamSessionId: "",
+					onRenameSession: noop,
+					onSelectSession: select,
+					sessions: list,
+				};
+				const defaults = useDefaultSessionListModel({ ...props, cwd: "/demo", filter: "conversation" });
+				const project = useProjectGroupModel({
+					...props,
+					isExpanded: true,
+					onCollapse: noop,
+					onExpand: noop,
+					onNavigateProject: noop,
+					onNewSession: noop,
+					project: { cwd: "/demo", sessionCount: 3, type: "normal" },
+				});
+				return { defaults, project };
+			},
+			{ initialProps: items, wrapper: ({ children }) => <Provider store={store}>{children}</Provider> },
+		);
+		for (const rows of [result.current.defaults.sessions, result.current.project.sessionViews]) {
+			expect(rows.find((row) => row.active)?.label).toBe("3 · Draft");
+			expect(new Set(rows.map((row) => row.label)).size).toBe(3);
+		}
+		rerender([...items].reverse().map((item, i) => ({ ...item, modifiedAt: i })));
+		const active = result.current.defaults.sessions.find((row) => row.active)!;
+		expect(active.label).toBe("3 · Draft");
+		result.current.defaults.actions.select(active.session);
+		expect(select).toHaveBeenCalledWith("/demo", expect.objectContaining({ id: "b", name: "Draft" }));
+		act(() => store.set(renamingSessionPathAtom, active.path));
+		expect(result.current.project.sessionViews.find((row) => row.renaming)?.label).toBe("Draft");
+		expect(result.current.defaults.sessions.find((row) => row.renaming)?.label).toBe("Draft");
+	});
+
 	it("selects only the Team conversation in the default conversation list when an ordinary path is stale", () => {
 		const { result } = renderHook(
 			() =>

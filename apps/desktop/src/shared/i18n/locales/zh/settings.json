@@ -278,7 +278,7 @@
 		},
 		"inputPermissionPending": "请在系统窗口中确认远程输入权限…",
 		"inputPermissionError": "远程输入尚未获准，当前画面仍可查看。可重新开启并确认系统授权。",
-		"inputWaylandDescription": "当前可用触控板。要用平板点按，请共享整屏，在系统授权中选同一块主屏幕并允许鼠标和键盘。系统需能识别这块屏幕。"
+		"inputWaylandDescription": "当前可用触控板。要用「直接点按」，请共享整屏，在系统授权中选同一块主屏幕并允许鼠标和键盘。系统需能识别这块屏幕。"
 	},
 	"general": "常规",
 	"appearance": {
@@ -2585,16 +2585,16 @@
 	"environmentRuntimeHealthCheckFailed": "运行时或包管理器自检未通过，请重新获取或查看诊断日志。",
 	"updateSource": {
 		"title": "更新下载源",
-		"description": "选择 GitHub 更新文件的下载方式。使用第三方服务时，对方会收到下载请求；切换后重启应用生效。",
+		"description": "自动模式会测试多个第三方加速源，下载失败时切换线路。",
 		"official": "GitHub 官方源",
-		"accelerated": "自动选择加速源（MoreTools）",
+		"accelerated": "自动选择加速源",
 		"fixedProxy": "固定使用 GH Proxy",
 		"custom": "自定义 HTTPS 前缀",
 		"customHint": "输入能代理 GitHub Release 文件的 HTTPS 前缀，例如 https://proxy.example/。",
 		"customPlaceholder": "https://proxy.example/",
 		"save": "保存",
 		"saving": "正在保存…",
-		"saved": "已保存。重启应用后生效。",
+		"saved": "已保存，下次下载时生效。",
 		"invalid": "请输入不含账号、密码、查询参数或片段的 HTTPS 地址。",
 		"saveFailed": "保存失败，请重试。"
 	},
@@ -2684,7 +2684,7 @@
 		"protocolResponses": "Responses",
 		"protocolCompletions": "Chat Completions",
 		"protocolEffective": "自动模式当前使用：{{protocol}}",
-		"protocolHint": "自动模式按模型元数据、服务商默认值和产品默认值解析。仅影响此模型的后续请求，切换后不会自动重发当前任务。",
+		"protocolHint": "自动按线路和模型选择接口。手动选择后，从下一条消息开始使用。",
 		"protocolSaved": "调用协议已保存，将用于后续请求。",
 		"protocolFailed": "调用协议保存失败，原设置已保留。",
 		"title": "模型参数",
@@ -3132,11 +3132,16 @@
 		"detailsHint": "查看余额、服务线路并管理可用的模型分组。"
 	},
 	"api567Models": {
+		"balance": "可用额度",
+		"groupHelp": "接入分组后，展开列表选择对话和绘图模型。系统会关联已有令牌，或为分组创建令牌。",
+		"loginHelp": "登录 567 API 或绑定系统访问令牌后，即可查看账号下的分组和模型。",
+		"ratio": "{{ratio}} 倍",
+		"count": "{{count}} 个模型",
 		"chat": "主力模型",
-		"chatHint": "点击模型设为默认对话模型，同时切换主力分组。",
+		"chatHint": "选为默认对话模型并切换主力分组。",
 		"primarySaved": "主力模型已设置为：{{model}}",
 		"images": "生图模型",
-		"imageHint": "选择模型会同时切换到该生图分组。",
+		"imageHint": "选为默认绘图模型并切换绘图分组。",
 		"more": "{{group}} 的更多操作",
 		"refresh": "刷新模型",
 		"refreshing": "刷新中…",

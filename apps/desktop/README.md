@@ -59,10 +59,10 @@ Old list/settings/new links open Session collaboration. Definitions, files, and 
 are preserved; no automatic data deletion or conversion takes place. If an ancient archive cannot be
 resolved to an ordinary conversation path, the resolver explains this and offers retry.
 
-A separate GitHub repository can distribute expert presets through existing marketplace sources. Source-only
-presets are shown directly in Agent Center; capability installation remains a separate, user-approved path.
-See the [preset marketplace repository guide](../../docs/expert-preset-marketplace.md). No remote
-repository or new source has been configured by this change.
+The built-in [expert preset source](https://github.com/Chinachani/567-agent-presets) adds prompt-only
+experts directly to Agent Center, including writing, learning, work, and everyday categories. Refresh
+the list in Experts or manage updates in Abilities → Marketplace sources. Syncing presets does not
+install or enable a plugin. See the [preset marketplace repository guide](../../docs/expert-preset-marketplace.md).
 See [ADR-0162](../../docs/adr/0162-experts-and-project-session-collaboration.md).
 
 ## SSH projects, automation and connectors
@@ -79,7 +79,18 @@ Desktop connects missing 567 API groups in the background after login, on a stal
 
 Model configuration keeps the 567 API / preset / local provider tabs and their independent parameter lists. A shared default-model selector above them supports reasoning levels, search and favorites. New conversations and windows use the configured default rather than the last model selected in another conversation. Image-generation catalogs remain separate from chat model choices.
 
+In 567 API settings, search by group, model ID, or both. Expand a group to see matching chat and image models side by side, with the current choices first. Narrow windows stack the lists. The catalog checks upstream aliases, display names and output metadata to identify image generators, including routes such as `z-image-turbo`. Vision, captioning and OCR models remain available for chat.
+
+The message composer shows the thumbnail, reference number and filename for each attached image. Use the preview and remove buttons with a pointer or keyboard.
+
+For a local session using Chat Completions, the native file picker can attach Office originals to the current turn when the model advertises `magpie_chat_office` or `capabilities.input.office` as true. The combined limit is 12 MiB. Selection expires after 30 minutes and is consumed once for the originating window. Dragged files, history, SSH, other protocols and unsupported models keep the existing file reference and skill flow.
+
 Plugin SDK 0.3.10 / Plugin API 2.9 provide header actions, bottom panels, authorized terminal entry points, shared ModelPicker, filesystem filtering/watch and user-confirmed save-as. See the [plugin manual](../../docs/plugin/README.md) for permission and compatibility contracts. Public SDK version changes do not publish npm packages automatically.
+
+For managed 567 API conversations, **Auto** uses the endpoint advertised by the model's route.
+If the route advertises both protocols or omits them, DeepSeek, GLM, Qwen, Kimi, Moonshot and
+MiniMax prefer Chat Completions. Other models use the provider default, normally Responses.
+An explicit per-model selection takes priority on the next request.
 
 ## Windows updates
 
@@ -104,8 +115,12 @@ Retries without a validator restart the file so content from different versions 
 Legacy partial files at their final path are preserved and resumed jobs restart at a free filename.
 
 Electron/Chromium keeps system proxy handling, with an isolated cookie-free download session.
-Repeated redirect discovery is cached briefly per URL and request-header identity. Full updates still
-require the official checksum and retain electron-updater's differential and installation pipeline.
+Repeated redirect discovery is cached briefly per URL and request-header identity. Windows and Linux
+can read the stable manifest through the GitHub Releases API and verify it against the official asset
+size and SHA-256. The original feed handles unavailable or incomplete API results.
+The download source setting applies to the next download. Auto probes the installer for the selected
+version, tries up to three mirrors and falls back to GitHub. Accelerated downloads use full packages
+with bounded ranges. Each package must pass the official checksum and platform installation checks.
 
 ## Local screen control
 
@@ -130,7 +145,7 @@ Verified fields without EditableText support English letters, digits and spaces 
 If the field cannot be verified, complete that step manually. The assistant receives the current
 limits with the observation. The text helper uses neither the clipboard nor the field's existing text.
 
-## Remote tablet input
+## Remote touch input
 
 Linux remote desktop capture runs in a separate Electron process so a native capture crash
 does not terminate the main application. Screen approval and input permissions remain owned
@@ -140,11 +155,11 @@ restarting the remote host starts a new recovery cycle. Normal network reconnect
 existing capture. The helper uses a disposable profile in the `remote-capture` application cache
 namespace and exits when its parent IPC disconnects. See [ADR-0161](../../docs/adr/0161-linux-remote-capture-process-isolation.md).
 
-The mobile fullscreen input selector offers tablet taps and a trackpad. Wayland direct taps require
+The mobile fullscreen input selector offers direct taps and a trackpad. Wayland direct taps require
 an identified whole primary monitor plus a matching monitor returned by the user-authorized desktop
 portal. Unknown/window sources remain in trackpad mode; changing display geometry revokes the old
 mapping. Linux X11 hosts advertise absolute input for the primary display, so the phone can use
-tablet taps after the desktop grants remote input. No input permission is requested or granted by
+direct taps after the desktop grants remote input. No input permission is requested or granted by
 merely selecting a phone-side input mode.
 
 ## External conversations in the project sidebar
@@ -382,4 +397,4 @@ which covers the real footer, titlebar commands, general settings, providers and
 
 手机远控拖动或使用组合键时，电脑记录各条观看连接尚未松开的键；连接退出或撤权时释放对应输入。Windows 和 X11 支持横向、纵向滚轮；macOS 对按住鼠标时的移动使用原生拖动事件。信令短断而媒体仍通时保留画面。如果是电脑会话的事件补传无回应，则单独重连该条控制线路。
 
-手机可向电脑会话的附件目录独立传文件，不触发模型；主机选择保存文件名并返回相对路径，不开放任意路径写入。支持自动／流畅／清晰远控画质偏好，旧手机和电脑继续原有默认行为。
+手机可向电脑会话的附件目录独立传文件。主机生成文件名并返回相对路径。电脑本机项目支持分块收取文件与按范围读取原件，单个最多 1 GiB。超过 12 MiB 的上传会先写入临时文件，核对工作区授权、字节数和摘要后再保存。SSH 项目和旧传输协议的单文件上限仍为 12 MiB。远控画质可选自动、流畅或清晰。

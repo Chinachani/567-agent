@@ -19,6 +19,10 @@ async function readTextOrEmpty(path: string): Promise<string> {
  * the only safe edit is adding the exact lines we were asked to add.
  */
 export async function appendToGitignore(root: string, paths: readonly string[]): Promise<void> {
+	// A single filename must never become a glob or introduce extra patterns.
+	if (paths.some((path) => !path || path.endsWith("/") || /[\r\n]/.test(path))) {
+		throw new Error("Cannot represent this file path in .gitignore");
+	}
 	const file = `${root}/.gitignore`;
 	const existing = await readTextOrEmpty(file);
 	const present = new Set(
@@ -27,7 +31,8 @@ export async function appendToGitignore(root: string, paths: readonly string[]):
 			.map((line) => line.trim())
 			.filter(Boolean),
 	);
-	const additions = [...new Set(paths.map((path) => `/${path}`))].filter((pattern) => !present.has(pattern));
+	const patterns = paths.map((path) => "/" + path.replace(/[\\*?\[]| $/g, "\\$&"));
+	const additions = [...new Set(patterns)].filter((pattern) => !present.has(pattern));
 	if (additions.length === 0) return;
 
 	const needsNewline = existing.length > 0 && !existing.endsWith("\n");

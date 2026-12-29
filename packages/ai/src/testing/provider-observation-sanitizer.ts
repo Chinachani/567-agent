@@ -52,7 +52,7 @@ function sanitize(
 	seen: WeakSet<object>,
 	limits: Required<ProviderObservationSanitizerOptions>,
 ): ProviderObservationValue {
-	if (key && isSecretName(key)) return REDACTED;
+	if (key && (key === "file_data" || isSecretName(key))) return REDACTED;
 	if (value === null || typeof value === "boolean" || typeof value === "number") return value;
 	if (typeof value === "string") return truncate(value, limits.maxStringLength);
 	if (typeof value === "bigint") return value.toString();

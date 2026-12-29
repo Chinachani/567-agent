@@ -9,6 +9,7 @@ import type {
 	AgentModelCatalog,
 	AgentSessionHistory,
 } from "./contracts.js";
+import { modelId, optionLabel, reasoningOptions } from "./model-options.js";
 import {
 	AgentRequestRejected,
 	contentText,
@@ -103,18 +104,15 @@ async function codexModels(client: JsonRpcLineClient) {
 		if (!Array.isArray(response.data)) throw new Error("Codex returned an invalid model list");
 		for (const item of response.data) {
 			const row = record(item);
-			const id = text(row.model) ?? text(row.id);
-			if (id && id.length <= 512 && row.hidden !== true) {
+			const id = modelId(text(row.model) ?? row.id);
+			if (id && row.hidden !== true) {
 				const options = Array.isArray(row.supportedReasoningEfforts)
-					? row.supportedReasoningEfforts.slice(0, 32).flatMap((value) => {
-							const effort = text(record(value).reasoningEffort);
-							return effort && effort.length <= 128 ? [{ id: effort, label: effort }] : [];
-						})
+					? reasoningOptions(row.supportedReasoningEfforts, "reasoningEffort")
 					: [];
 				const defaultEffort = text(row.defaultReasoningEffort);
 				models.set(id, {
 					id,
-					label: text(row.displayName)?.slice(0, 256) ?? id,
+					label: optionLabel(text(row.displayName) ?? id),
 					...(options.length && {
 						reasoning: {
 							options,
@@ -177,7 +175,7 @@ export async function forkCodex(
 		return {
 			externalSessionId,
 			cwd,
-			model: text(thread.model) ?? text(response.model),
+			model: modelId(text(thread.model) ?? response.model),
 			modelProvider: text(thread.modelProvider) ?? text(response.modelProvider),
 			title: (text(thread.name) ?? text(thread.preview))?.slice(0, 160),
 			updatedAt: typeof thread.updatedAt === "number" ? thread.updatedAt * 1000 : undefined,
@@ -303,7 +301,7 @@ export async function readCodexHistory(
 		return {
 			externalSessionId: threadId,
 			cwd,
-			model: text(thread.model),
+			model: modelId(thread.model),
 			modelProvider: text(thread.modelProvider),
 			messages: bounded.reverse(),
 			truncated: total > limit || bounded.length < messages.length || truncated,
@@ -400,7 +398,7 @@ function filterCodexCatalog(
 				updatedAt:
 					typeof row.updatedAt === "number" && Number.isFinite(row.updatedAt) ? row.updatedAt * 1000 : undefined,
 				section: sectionId && sectionName ? { id: sectionId, name: sectionName } : undefined,
-				model: text(row.model),
+				model: modelId(row.model),
 				modelProvider: text(row.modelProvider),
 			},
 		];
@@ -620,7 +618,7 @@ export async function openCodex(
 		throw new Error("Codex did not open the requested thread");
 	}
 	if (checkCwd) await checkCwd(text(thread.cwd) ?? "");
-	const selectedModel = model ?? text(response.model) ?? text(thread.model);
+	const selectedModel = model ?? modelId(text(response.model) ?? thread.model);
 	if (
 		reasoningEffort &&
 		!availableModels?.get(selectedModel ?? "")?.reasoning?.options.some((option) => option.id === reasoningEffort)
@@ -629,7 +627,7 @@ export async function openCodex(
 	}
 	return {
 		externalSessionId,
-		model: model ?? text(response.model) ?? text(thread.model),
+		model: selectedModel,
 		async close() {
 			client.stopApprovals();
 			if (localManaged) await unsubscribeCodex(client, externalSessionId);

@@ -29,7 +29,9 @@ import org.agent567.android.domain.remote.connection.RemotePairingIdentityChange
 import org.agent567.android.domain.session.ContextWorkspaceSnapshot
 import org.agent567.android.domain.session.ProjectCollaborationControl
 import org.agent567.android.domain.session.ProjectCollaborationPatch
+import org.agent567.android.domain.session.RemoteSessionFile
 import org.agent567.android.domain.session.SessionStore
+import org.agent567.android.ui.i18n.Str
 import kotlin.uuid.Uuid
 
 class MultiDesktopGateway(
@@ -268,7 +270,7 @@ class MultiDesktopGateway(
     override suspend fun uploadDesktopFile(
         deviceId: String,
         remoteSessionId: String,
-        file: RemotePromptFileAttachment,
+        file: RemoteUploadSource,
         onProgress: (Int, Int) -> Unit,
     ) = requireConnection(deviceId).let {
         it.gateway.uploadDesktopFile(it.peerId, remoteSessionId, file, onProgress)
@@ -315,6 +317,19 @@ class MultiDesktopGateway(
     override suspend fun readDesktopFileChunk(
         localSessionId: String, remoteSessionId: String, path: String, offset: Int, length: Int, modifiedAt: Double?,
     ) = forSession(localSessionId)?.readDesktopFileChunk(localSessionId, remoteSessionId, path, offset, length, modifiedAt)
+
+    override suspend fun saveDesktopOriginal(
+        localSessionId: String,
+        remoteSessionId: String,
+        file: RemoteSessionFile,
+        write: suspend (ByteArray) -> Unit,
+    ) {
+        val gateway = forSession(localSessionId) ?: throw RemoteConversationException(Str.uploadDisconnected)
+        gateway.saveDesktopOriginal(localSessionId, remoteSessionId, file) { bytes ->
+            if (forSession(localSessionId) !== gateway) throw RemoteConversationException(Str.uploadDisconnected)
+            write(bytes)
+        }
+    }
 
     override suspend fun readDesktopAttachmentChunk(
         localSessionId: String, remoteSessionId: String, id: String, offset: Int, length: Int,

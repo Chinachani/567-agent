@@ -10,8 +10,10 @@ import type {
 	OpenMarketplaceSourceSnapshot,
 } from "@preload/api";
 import { i18n, initI18n } from "@shared/i18n";
+import { abilityUpdateCountAtom } from "@shared/store/atoms";
 import { act, render, renderHook, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { getDefaultStore } from "jotai";
 import { expect, it, vi } from "vitest";
 
 if (!HTMLElement.prototype.hasPointerCapture) HTMLElement.prototype.hasPointerCapture = () => false;
@@ -42,7 +44,12 @@ vi.mock("@tanstack/react-router", () => ({ useNavigate: () => navigation }));
 // Isolate unrelated application stores, keeping real React/Jotai/i18next and ability hooks.
 vi.mock("@shared/store/atoms", async () => {
 	const { atom } = await import("jotai");
-	return { authTokenAtom: atom(null), languageAtom: atom("en"), pluginI18nByIdAtom: atom({}) };
+	return {
+		abilityUpdateCountAtom: atom(0),
+		authTokenAtom: atom(null),
+		languageAtom: atom("en"),
+		pluginI18nByIdAtom: atom({}),
+	};
 });
 
 it("keeps an installed plugin package icon visible while the marketplace is offline", async () => {
@@ -246,7 +253,7 @@ it("keeps bundle-only members out of discovery while preserving their details, s
 	window.agent567.abilities.getLedger = async () => ({
 		"skill:guide": {
 			type: "skill",
-			version: "1.0.0",
+			version: installed.guide.version,
 			configVersion: 1,
 			installedAt: "2026-08-30",
 			origin: base.origin,
@@ -278,8 +285,22 @@ it("keeps bundle-only members out of discovery while preserving their details, s
 	act(() => result.current.setScope("updates"));
 	expect(result.current.items.map((item) => item.id)).toEqual([guideId]);
 	expect(result.current.updateItems.map((item) => item.id)).toEqual([guideId]);
+	const store = getDefaultStore();
+	await waitFor(() => expect(store.get(abilityUpdateCountAtom)).toBe(1));
+	act(() => result.current.setSearchQuery("no match"));
+	expect(result.current.items).toHaveLength(0);
+	expect(store.get(abilityUpdateCountAtom)).toBe(1);
+	act(() => result.current.setSearchQuery(""));
+	const refreshMarket = vi.spyOn(window.agent567.abilities, "refreshOpenMarketplaces");
+	window.agent567.abilities.installOpenAbility = vi.fn(async () => {
+		installed = { guide: { ...installed.guide, version: "2.0.0" } };
+	});
 	const updatesView = render(<AbilitiesPageView model={result.current} />);
-	expect(screen.getByRole("button", { name: "全部更新" })).toBeTruthy();
+	await userEvent.click(screen.getByRole("button", { name: "全部更新" }));
+	await waitFor(() => expect(store.get(abilityUpdateCountAtom)).toBe(0));
+	expect(result.current.updateItems).toHaveLength(0);
+	expect(window.agent567.abilities.installOpenAbility).toHaveBeenCalledWith("skill", "guide", source.id);
+	expect(refreshMarket).not.toHaveBeenCalled();
 	updatesView.unmount();
 	await act(async () => {
 		await i18n.changeLanguage("en");

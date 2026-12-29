@@ -21,6 +21,8 @@ internal fun workspaceFileKind(path: String): WorkspaceFileKind = when (path.sub
 internal val WorkspaceFileKind.isText: Boolean
     get() = this == WorkspaceFileKind.Text || this == WorkspaceFileKind.Html || this == WorkspaceFileKind.Table
 
+internal expect fun readOfficeAttachment(extension: String, bytes: ByteArray, preview: Boolean): String?
+
 /** Bound both the paragraph height and the length of a single unbroken line. */
 internal fun previewTextBlocks(text: String): List<String> = buildList {
     var start = 0

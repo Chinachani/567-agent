@@ -32,6 +32,60 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class ChatReasoningHostTest {
+    @Test
+    fun automaticProtocolFollowsTheGatewayModelAndRespectsASavedChoice() = runBlocking {
+        val storage = MapSettings()
+        ChatServer().use { server ->
+            server.capabilities = """"model_id":"route/DeepSeek-V4-Pro","supported_endpoint_types":["openai-response","openai"]"""
+            server.withClient(storage) { client, prefs ->
+                client.models.refreshGroupModels("vip")
+                val chat = server.send(client, InferenceApi.Completions)
+                assertTrue("messages" in chat && "input" !in chat)
+                prefs.setModelInferenceApi("vip", MODEL, InferenceApi.Responses)
+                assertTrue("input" in server.send(client, InferenceApi.Responses))
+            }
+            server.withClient(storage) { client, prefs ->
+                server.send(client, InferenceApi.Responses)
+                prefs.setModelInferenceApi("vip", MODEL, null)
+                server.send(client, InferenceApi.Completions)
+                server.capabilities = """"model_id":"deepseek-chat","supported_endpoint_types":["openai-response"]"""
+                client.models.refreshGroupModels("vip")
+                server.send(client, InferenceApi.Responses)
+                server.capabilities = """"supported_endpoint_types":["openai","openai-response-compact"]"""
+                client.models.refreshGroupModels("vip")
+                server.send(client, InferenceApi.Completions)
+                server.capabilities = """"model_id":"gpt-5-codex""""
+                client.models.refreshGroupModels("vip")
+                server.send(client, InferenceApi.Responses)
+            }
+        }
+    }
+
+    @Test
+    fun officeCapabilityFollowsTheServerAccountAndGroupEvenWithAPreviouslySelectedModel() = runBlocking {
+        val storage = MapSettings()
+        ChatServer().use { server ->
+            server.capabilities = """"capabilities":{"input":{"office":true}}"""
+            server.withClient(storage) { client, prefs ->
+                val enabled = client.models.listGoModels("vip").single()
+                assertTrue(enabled.supportsOfficeInput)
+                assertFalse(client.models.resolveContext(enabled, "other").supportsOfficeInput)
+                ChatServer().use { other ->
+                    other.withClient(storage) { otherClient, _ ->
+                        assertFalse(otherClient.models.resolveContext(enabled, "vip").supportsOfficeInput)
+                    }
+                }
+                prefs.authUserId = 8L
+                assertFalse(client.models.resolveContext(enabled, "vip").supportsOfficeInput)
+            }
+            server.withClient(storage) { client, _ ->
+                assertTrue(client.models.cachedGroupModels("vip").single().supportsOfficeInput)
+                server.capabilities = """"tools":true"""
+                assertFalse(client.models.refreshGroupModels("vip").single().supportsOfficeInput)
+            }
+        }
+    }
+
     @Test fun onlyExplicitEffortIsSentInTheSelectedProtocol() = runBlocking {
         ChatServer().use { server ->
             server.withClient { client, prefs ->

@@ -62,6 +62,56 @@ function props(overrides: Partial<AgentCenterViewProps> = {}): AgentCenterViewPr
 }
 
 describe("AgentCenterView", () => {
+	it("finds a project by path from another page and opens the matching collaboration", async () => {
+		const user = userEvent.setup();
+		const projects = Array.from({ length: 13 }, (_, index) => ({
+			name: `Project ${index + 1}`,
+			cwd: index === 0 ? "/work/atlas" : `/work/sample-${index}`,
+			sessionLabel: "2 sessions",
+		}));
+		const view = props({ tab: "collaboration", projects });
+		render(<AgentCenterView {...view} />);
+		expect(screen.getAllByRole("article")).toHaveLength(12);
+		await user.click(screen.getByRole("button", { name: "Next" }));
+		expect(screen.getByText("Project 13")).toBeDefined();
+		await user.type(screen.getByRole("searchbox", { name: "Search projects" }), "ATLAS");
+		expect(screen.getByText("1/1: 1")).toBeDefined();
+		await user.click(screen.getByRole("button", { name: "Open collaboration" }));
+		expect(view.onProject).toHaveBeenCalledWith("/work/atlas");
+	});
+
+	it("combines workflow search with a specialty and lets the user clear an empty result", async () => {
+		const user = userEvent.setup();
+		const base = props();
+		const editor = {
+			...base.experts[0]!,
+			id: "editor",
+			name: "Editor",
+			description: "Improve articles",
+			category: "writing",
+			categoryLabel: "Writing",
+			workflow: ["Review", "Publish"],
+		};
+		render(
+			<AgentCenterView
+				{...base}
+				experts={[...base.experts, editor]}
+				categories={[...base.categories, { id: "writing", label: "Writing" }]}
+			/>,
+		);
+		await user.selectOptions(screen.getByRole("combobox", { name: "Category" }), "writing");
+		const search = screen.getByRole("searchbox", { name: "Search experts" });
+		await user.type(search, "review");
+		expect(screen.queryByText("Alpha")).toBeNull();
+		await user.click(screen.getByRole("button", { name: "Use · Editor" }));
+		expect(base.onUse).toHaveBeenCalledWith("editor");
+		await user.clear(search);
+		await user.type(search, "build");
+		expect(screen.getByText("No matches")).toBeDefined();
+		await user.click(screen.getByRole("button", { name: "Clear filters" }));
+		expect(screen.getByText("1/1: 2")).toBeDefined();
+	});
+
 	it("opens the expert details from its own action", async () => {
 		const view = props();
 		render(<AgentCenterView {...view} />);

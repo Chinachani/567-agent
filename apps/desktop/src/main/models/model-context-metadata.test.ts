@@ -1,7 +1,22 @@
 import { describe, expect, it } from "vitest";
-import { combineModelMetadata, parseModelList } from "./model-context-metadata.js";
+import { mergeGroupModelsPreservingManualEdits } from "../567api/group-selection.js";
+import { combineListedModel, combineModelMetadata, parseModelList } from "./model-context-metadata.js";
 
 describe("model context metadata", () => {
+	it("uses only the live group declaration for Office, including when support disappears", () => {
+		const [group] = parseModelList(["chat"]);
+		const [compatible] = parseModelList([{ id: "chat", capabilities: { input: { office: true } } }]);
+		const [denied] = parseModelList([{ id: "chat", magpie_chat_office: false }]);
+		const saved = mergeGroupModelsPreservingManualEdits([combineListedModel(group, compatible)], []);
+		expect(saved[0].officeInput).toBe(true);
+		expect(combineListedModel(denied, compatible).officeInput).toBe(false);
+		const previous = { ...compatible, modelId: "old" };
+		expect(combineListedModel({ ...group, modelId: "old" }, previous).officeInput).toBe(true);
+		expect(combineListedModel({ ...group, modelId: "new" }, previous).officeInput).toBeUndefined();
+		expect(combineModelMetadata(group, compatible).officeInput).toBeUndefined();
+		expect(mergeGroupModelsPreservingManualEdits([group], saved)[0].officeInput).toBeUndefined();
+	});
+
 	it("接口明确容量优先，只有输出长度时容量仍未知", () => {
 		const listed = parseModelList([
 			{ id: "gateway-model", context_window: "8192", max_output_tokens: "1024" },

@@ -114,7 +114,7 @@ function shrink(body: Record<string, { models?: Record<string, RawModel> }>): Mo
 		const usable = Object.entries(models).filter(([id, raw]) => {
 			// models.dev 已明确标记下线的模型不再作为免 Key 的可选项展示。
 			if (raw.status?.toLowerCase() === "deprecated") return false;
-			if (!isChatModel(id)) return false;
+			if (!isChatModel(id, raw.name)) return false;
 			// 只留会吐文本的模型:滤掉视频(veo)、音乐(lyria)、TTS、纯图像生成等。
 			// 与带 key 时 Gemini 按 generateContent 过滤的口径一致。
 			return !raw.modalities?.output || raw.modalities.output.includes("text");

@@ -21,6 +21,17 @@ beforeEach(() => {
 		return request;
 	});
 });
+it("sends the exact probe range once through the isolated session and rejects redirects", async () => {
+	const fetch = createDownloadFetch();
+	const url = "https://fixture.example/installer";
+	await fetch(url, { headers: { Range: "bytes=0-3" }, redirect: "error" });
+	expect(network.request).not.toHaveBeenCalled();
+	expect(network.fetch).toHaveBeenCalledExactlyOnceWith(url, {
+		headers: { Range: "bytes=0-3" },
+		redirect: "error",
+		credentials: "omit",
+	});
+});
 it("discovers redirects once for parallel ranges while Chromium retains proxy and cookie isolation", async () => {
 	const fetch = createDownloadFetch();
 	for (const range of ["bytes=0-0", "bytes=0-999", "bytes=1000-1999", "bytes=2000-2999"]) {

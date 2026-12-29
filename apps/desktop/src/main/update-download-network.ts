@@ -6,6 +6,9 @@ import type { UpdateFetch } from "./update-download.js";
 export function createDownloadFetch(): UpdateFetch {
 	const discoveries = new Map<string, { expires: number; redirect: { status: number; location: string } | null }>();
 	return async (url, init) => {
+		const updateSession = session.fromPartition("electron-updater", { cache: false });
+		// Probes reject redirects outright. Avoid a second, unrelated bytes=0-0 request per candidate.
+		if (init.redirect === "error") return updateSession.fetch(url, { ...init, credentials: "omit" });
 		const identity = new Headers(init.headers);
 		identity.delete("Range");
 		identity.delete("If-Range");
@@ -15,7 +18,6 @@ export function createDownloadFetch(): UpdateFetch {
 			.digest("hex");
 		const remembered = discoveries.get(key);
 		if (remembered && remembered.expires <= Date.now()) discoveries.delete(key);
-		const updateSession = session.fromPartition("electron-updater", { cache: false });
 		const redirect =
 			remembered && remembered.expires > Date.now()
 				? remembered.redirect

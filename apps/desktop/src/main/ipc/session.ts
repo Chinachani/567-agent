@@ -66,9 +66,10 @@ import {
 } from "../conversations/idle-session-residency.js";
 import { resolveManagedWorktreePlacement } from "../conversations/managed-worktree-placement.js";
 import { getDesktopMcpElicitationBroker } from "../conversations/mcp-elicitation-broker.js";
+import { runWithOfficeSelection } from "../conversations/office-attachments.js";
 import { getDesktopPlanReviewBroker } from "../conversations/plan-review-broker.js";
 import { purgeProjectSessions } from "../conversations/project-session-purge.js";
-import { parsePromptRequest } from "../conversations/prompt-request-schema.js";
+import { parseInteractivePrompt } from "../conversations/prompt-request-schema.js";
 import type { DesktopCodingAgentSessionConfig } from "../conversations/resolve-session-config.js";
 import { getDesktopSandboxAuthorizationBroker } from "../conversations/sandbox-authorization-broker.js";
 import { getDesktopSessionDraftStore } from "../conversations/session-draft-store.js";
@@ -1178,11 +1179,12 @@ export function registerSessionIpc(webContents: WebContents): () => void {
 		desktopSessionSearch.cancel(event.sender, requestId);
 	});
 
-	ipcMain.handle(CHANNELS.PROMPT, async (_event, sessionId: unknown, request: unknown, rawTraceContext: unknown) => {
+	ipcMain.handle(CHANNELS.PROMPT, async (event, sessionId: unknown, request: unknown, rawTraceContext: unknown) => {
 		assertNonEmptyString(sessionId, "sessionId");
 		interactiveResidency.touch(sessionId);
 		const traceContext = parseSessionTraceContext(rawTraceContext);
-		const req = parsePromptRequest(request);
+		const prompt = parseInteractivePrompt(request);
+		const req = prompt.request;
 		sessionLog.info(
 			`prompt session=${sessionId} textLength=${req.text.length} images=${req.images?.length ?? 0} streamingBehavior=${req.streamingBehavior ?? "default"}`,
 			traceContext ? { interactionId: traceContext.interactionId } : undefined,
@@ -1191,7 +1193,9 @@ export function registerSessionIpc(webContents: WebContents): () => void {
 			sessionId,
 			...summarizeAgentPluginRuntimeConfig(pluginAgentContributionService.buildRuntimeConfig()),
 		});
-		return conversationService.promptInteractiveSession(sessionId, req, sessionCwdMap.get(sessionId));
+		return runWithOfficeSelection(event.sender, sessionId, prompt, () =>
+			conversationService.promptInteractiveSession(sessionId, req, sessionCwdMap.get(sessionId)),
+		);
 	});
 
 	ipcMain.handle(CHANNELS.CONTINUE, async (_event, sessionId: unknown) => {

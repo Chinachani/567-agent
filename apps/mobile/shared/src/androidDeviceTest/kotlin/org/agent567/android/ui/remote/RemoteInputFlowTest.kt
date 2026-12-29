@@ -455,6 +455,26 @@ class RemoteInputFlowTest {
         }
     }
 
+    @Test fun hidingFloatingMouseDuringADragReleasesExactlyOnceWithoutClicking() {
+        var visible by mutableStateOf(true)
+        val inputs = mutableListOf<String>()
+        rule.setContent {
+            if (visible) RemoteFloatingMouse(Modifier, { inputs += "click" }, { button ->
+                inputs += "down:$button"
+                val release: () -> Unit = { inputs += "up:$button" }
+                release
+            }) {}
+        }
+        rule.onNodeWithContentDescription(Str.remoteLeftButton).performTouchInput { down(center) }
+        rule.mainClock.advanceTimeBy(900)
+        rule.runOnIdle {
+            assertEquals(listOf("down:left"), inputs)
+            visible = false
+        }
+        rule.onRoot().performTouchInput { cancel() }
+        rule.runOnIdle { assertEquals(listOf("down:left", "up:left"), inputs) }
+    }
+
     @Test fun floatingWheelTapsOnceAndStopsRepeatingAfterCancellation() {
         val scrolls = mutableListOf<Float>()
         val buttons = mutableListOf<String>()

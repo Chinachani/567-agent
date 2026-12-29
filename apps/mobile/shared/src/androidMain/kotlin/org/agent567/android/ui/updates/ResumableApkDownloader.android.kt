@@ -1,5 +1,7 @@
 package org.agent567.android.ui.updates
 
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.okhttp.OkHttp
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
@@ -23,6 +25,10 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.mapNotNull
+import org.agent567.android.core.updates.apkMirrorPrefixes
+import org.agent567.android.core.updates.officialApkUrl
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -46,32 +52,63 @@ internal class ResumableApkDownloader(
     private val connections = Collections.synchronizedSet(mutableSetOf<Call>())
     @Volatile private var cancelled = false
 
-    suspend fun download(spec: ApkDownloadSpec, onProgress: (ApkDownloadProgress) -> Unit): File =
-        downloadLock.withLock { withContext(Dispatchers.IO) {
+    suspend fun download(
+        spec: ApkDownloadSpec,
+        source: String? = null,
+        customPrefix: String? = null,
+        onProgress: (ApkDownloadProgress) -> Unit,
+    ): File = downloadLock.withLock {
+        withContext(Dispatchers.IO) {
             validate(spec)
             cancelled = false
-            try {
-                downloadOnce(spec, onProgress)
-            } catch (error: IOException) {
+            downloadDirectory.mkdirs()
+            val output = File(downloadDirectory, spec.fileName)
+            if (output.isFile && output.length() == spec.expectedBytes && matchesDigest(output, spec.sha256)) {
                 currentCoroutineContext().ensureActive()
                 checkNotCancelled()
-                val official = "https://github.com/Chinachani/567-agent/releases/download/${spec.version}/${spec.fileName}"
-                if (!spec.version.matches(Regex("""v\d+\.\d+\.\d+""")) || !spec.url.endsWith("/$official")) throw error
-                downloadOnce(spec.copy(url = official), onProgress)
+                onProgress(ApkDownloadProgress(output.length(), spec.expectedBytes))
+                return@withContext output
             }
-        } }
+
+            // Older records stored a proxy URL. Only recover the exact official asset from it.
+            val official = officialApkUrl(spec.version, spec.fileName)
+            val legacyMirror = official != null && spec.url.endsWith("/$official")
+            if (source == null && !legacyMirror) return@withContext downloadOnce(spec, onProgress)
+            require(official != null && (spec.url == official || legacyMirror))
+            val direct = spec.copy(url = official)
+            val mirrored = if (source == null) {
+                tryMirror(spec, onProgress)
+            } else {
+                HttpClient(OkHttp) {
+                    followRedirects = false
+                    engine { preconfigured = client }
+                }.use { probeClient ->
+                    apkMirrorPrefixes(probeClient, source, customPrefix, official, spec.expectedBytes)
+                        .mapNotNull { prefix -> tryMirror(direct.copy(url = prefix + official), onProgress) }
+                        .firstOrNull()
+                }
+            }
+            mirrored ?: downloadOnce(direct, onProgress)
+        }
+    }
+
+    private suspend fun tryMirror(spec: ApkDownloadSpec, onProgress: (ApkDownloadProgress) -> Unit): File? = try {
+        downloadOnce(spec, onProgress)
+    } catch (_: IOException) {
+        currentCoroutineContext().ensureActive()
+        checkNotCancelled()
+        null
+    }
 
     private suspend fun downloadOnce(spec: ApkDownloadSpec, onProgress: (ApkDownloadProgress) -> Unit): File {
-        downloadDirectory.mkdirs()
-        val workDirectory = File(downloadDirectory, workKey(spec))
-        workDirectory.mkdirs()
-        val output = File(downloadDirectory, spec.fileName)
-        if (output.isFile && output.length() == spec.expectedBytes && matchesDigest(output, spec.sha256)) {
-            currentCoroutineContext().ensureActive()
-            checkNotCancelled()
-            onProgress(ApkDownloadProgress(output.length(), spec.expectedBytes))
-            return output
+        val official = officialApkUrl(spec.version, spec.fileName)
+        val pinned = if (official != null && spec.url.endsWith("/$official")) spec.copy(url = official) else spec
+        val workDirectory = File(downloadDirectory, workKey(pinned))
+        if (pinned != spec && !workDirectory.exists()) {
+            val previous = File(downloadDirectory, workKey(spec))
+            if (previous.isDirectory) previous.renameTo(workDirectory)
         }
+        val output = File(downloadDirectory, spec.fileName)
 
         val downloaded = AtomicLong(partFiles(workDirectory).sumOf { it.length() })
         // Read the shared counter under one callback lock so workers cannot send stale progress.
@@ -92,6 +129,7 @@ internal class ResumableApkDownloader(
         report(ApkDownloadProgress(downloaded.get(), spec.expectedBytes))
         try {
             val supportsRanges = probe(spec)
+            workDirectory.mkdirs()
             if (supportsRanges && spec.expectedBytes >= MIN_PARALLEL_BYTES && parallelism > 1) {
                 File(workDirectory, "single.part").delete()
                 downloaded.set(partFiles(workDirectory).sumOf { it.length() })
@@ -119,7 +157,7 @@ internal class ResumableApkDownloader(
             }
             currentCoroutineContext().ensureActive()
             checkNotCancelled()
-            if (output.exists() && !output.delete()) throw IOException("Unable to replace the previous update package")
+            // Both paths are on the same private filesystem. Keep any previous APK if rename fails.
             if (!staging.renameTo(output)) throw IOException("Unable to finalize the downloaded update package")
             workDirectory.deleteRecursively()
             report(ApkDownloadProgress(spec.expectedBytes, spec.expectedBytes))
@@ -190,12 +228,14 @@ internal class ResumableApkDownloader(
             attempt += 1
             try {
                 val start = rangeStart + part.length()
-                val connection = open(spec.url, start, rangeEndExclusive - 1)
+                val end = minOf(rangeEndExclusive, start + MAX_RANGE_BYTES) - 1
+                val connection = open(spec.url, start, end)
                 try {
-                    if (connection.response.code != 206) throw RangeUnsupportedException()
+                    if (connection.response.code == 200) throw RangeUnsupportedException()
+                    if (connection.response.code != 206) throw IOException("The update server rejected the byte range")
                     val contentRange = parseContentRange(connection.response.header("Content-Range"))
                         ?: throw IOException("The update server returned an invalid byte range")
-                    if (contentRange.start != start || contentRange.total != spec.expectedBytes || contentRange.end >= rangeEndExclusive) {
+                    if (contentRange.start != start || contentRange.total != spec.expectedBytes || contentRange.end != end) {
                         throw IOException("The update server returned a mismatched byte range")
                     }
                     BufferedInputStream((connection.response.body?.byteStream() ?: throw IOException("Empty update response"))).use { input ->
@@ -214,6 +254,7 @@ internal class ResumableApkDownloader(
                                 onProgress(ApkDownloadProgress(downloaded.addAndGet(read.toLong()), spec.expectedBytes))
                             }
                             if (written != responseLength) throw IOException("The update server ended a byte range early")
+                            attempt = 0
                         }
                     }
                 } finally {
@@ -221,7 +262,7 @@ internal class ResumableApkDownloader(
                 }
             } catch (error: CancellationException) {
                 throw error
-            } catch (error: RangeUnsupportedException) {
+            } catch (error: SourceRejectedException) {
                 disconnectAll()
                 throw error
             } catch (error: Exception) {
@@ -289,6 +330,8 @@ internal class ResumableApkDownloader(
             } catch (error: CancellationException) {
                 disconnectAll()
                 throw error
+            } catch (error: SourceRejectedException) {
+                throw error
             } catch (error: Exception) {
                 if (attempt >= MAX_ATTEMPTS) { disconnectAll(); throw error }
                 delay(RETRY_DELAYS_MS[attempt - 1])
@@ -299,10 +342,11 @@ internal class ResumableApkDownloader(
     private fun probe(spec: ApkDownloadSpec): Boolean {
         val connection = open(spec.url, 0, 0)
         return try {
-            connection.response.code == 206 &&
-                parseContentRange(connection.response.header("Content-Range"))?.let {
-                    it.start == 0L && it.end == 0L && it.total == spec.expectedBytes
-                } == true
+            if (connection.response.code == 200) return false
+            if (connection.response.code != 206) throw IOException("The update server rejected the probe")
+            val range = parseContentRange(connection.response.header("Content-Range"))
+            if (range != ContentRange(0, 0, spec.expectedBytes)) throw IOException("Unexpected APK probe range")
+            true
         } finally {
             release(connection)
         }
@@ -323,6 +367,10 @@ internal class ResumableApkDownloader(
             val connection = try { TransferResponse(call, call.execute()) } catch (error: Exception) {
                 connections.remove(call)
                 throw error
+            }
+            if (connection.response.code == 429 || connection.response.code == 403) {
+                release(connection)
+                throw SourceRejectedException()
             }
             if (connection.response.code in REDIRECT_CODES) {
                 val location = connection.response.header("Location")
@@ -416,7 +464,8 @@ internal class ResumableApkDownloader(
         return result.takeIf { it.start >= 0 && it.end >= it.start && it.total > it.end }
     }
 
-    private class RangeUnsupportedException : IOException()
+    private open class SourceRejectedException : IOException()
+    private class RangeUnsupportedException : SourceRejectedException()
 
     private companion object {
         val downloadLock = Mutex()
@@ -428,6 +477,7 @@ internal class ResumableApkDownloader(
             .retryOnConnectionFailure(true).build()
         const val BUFFER_SIZE = 64 * 1024
         const val MIN_PARALLEL_BYTES = 2L * 1024 * 1024
+        const val MAX_RANGE_BYTES = 4L * 1024 * 1024
         const val CONNECT_TIMEOUT_MS = 20_000
         const val READ_TIMEOUT_MS = 30_000
         const val MAX_REDIRECTS = 8

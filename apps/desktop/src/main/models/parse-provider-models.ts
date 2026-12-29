@@ -1,5 +1,7 @@
-import type { FetchedProviderModel } from "../../preload/api-types/models.js";
 import { MAX_CONTEXT_WINDOW, parseModelContext } from "../../shared/model-context.js";
+import { gatewayInferenceApi } from "../../shared/model-inference-api.js";
+import { declaredModelOutputKind, isRetrievalModel, isRetrievalPurpose } from "../../shared/model-output-kind.js";
+import type { ModelDefinition } from "./model-settings-service.js";
 
 function record(value: unknown): Record<string, unknown> {
 	return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -9,6 +11,41 @@ function record(value: unknown): Record<string, unknown> {
 function text(value: unknown): string | undefined {
 	return typeof value === "string" && value.trim() && value.length <= 1024 ? value.trim() : undefined;
 }
+
+/** A gateway may declare a dedicated route even if its generic output defaults to text. */
+export function parseProviderOutput(raw: Record<string, unknown>): string[] | undefined {
+	if (isRetrievalPurpose(raw.serves)) return [raw.serves.trim().toLowerCase()];
+	const candidates = [
+		raw.output_modalities,
+		raw.output,
+		record(raw.modalities).output,
+		record(raw.capabilities).output,
+		record(raw.architecture).output_modalities,
+	];
+	const output = candidates.find(
+		(value): value is string[] =>
+			Array.isArray(value) &&
+			value.length > 0 &&
+			value.length <= 16 &&
+			value.every((item) => typeof item === "string" && item.length <= 32),
+	);
+	// Preserve a dedicated upstream route even if the user later renames its local alias.
+	const kind = declaredModelOutputKind(text(raw.id) ?? "", {
+		modelId: text(raw.modelId ?? raw.model_id ?? raw.model ?? raw.model_name),
+		name: text(raw.name),
+		displayName: text(raw.display_name ?? raw.displayName),
+		tags: Array.isArray(raw.tags) ? raw.tags.slice(0, 32).filter((tag) => typeof tag === "string") : undefined,
+		output,
+	});
+	return kind === "image-only" ? ["image"] : output;
+}
+
+export function parseOfficeInput(raw: Record<string, unknown>): boolean | undefined {
+	const input = record(record(raw.capabilities).input);
+	const flag = raw.magpie_chat_office ?? input.office;
+	return typeof flag === "boolean" ? flag : undefined;
+}
+
 function capability(raw: Record<string, unknown>, flags: string[], aliases: string[]): boolean {
 	if (flags.some((key) => raw[key] === true)) return true;
 	const architecture = record(raw.architecture);
@@ -43,7 +80,7 @@ function levels(raw: Record<string, unknown>): string[] {
 
 export function parseProviderReasoning(
 	value: unknown,
-): Pick<FetchedProviderModel, "reasoning" | "reasoningLevels" | "defaultReasoningLevel"> {
+): Pick<ModelDefinition, "reasoning" | "reasoningLevels" | "defaultReasoningLevel"> {
 	const entry = record(value);
 	const declared = [entry.reasoning, entry.supports_reasoning, entry.thinking].find(
 		(flag) => typeof flag === "boolean",
@@ -62,16 +99,23 @@ export function parseProviderReasoning(
 }
 
 /** Adapt upstream model metadata to our existing model/config contract; unknown capabilities stay unknown. */
-export function parseProviderModels(body: unknown): FetchedProviderModel[] {
+export function parseProviderModels(body: unknown): ModelDefinition[] {
 	const raw = record(body);
 	const list = Array.isArray(raw.data) ? raw.data : Array.isArray(raw.models) ? raw.models : [];
-	const models = new Map<string, FetchedProviderModel>();
+	const models = new Map<string, ModelDefinition>();
 	for (const value of list.slice(0, 10_000)) {
 		const entry = record(value);
-		const id = text(typeof value === "string" ? value : (entry.id ?? entry.name ?? entry.model));
+		const id = text(typeof value === "string" ? value : (entry.id ?? entry.name ?? entry.model ?? entry.model_name));
 		if (!id || models.has(id)) continue;
-		const model: FetchedProviderModel = { id };
-		const name = text(entry.display_name ?? entry.name);
+		const model: ModelDefinition = { id };
+		const name = text(entry.display_name ?? entry.displayName ?? entry.name);
+		const modelId = text(entry.modelId ?? entry.model_id);
+		const modalities = parseProviderOutput(entry);
+		if (isRetrievalModel(id, { modelId, name, output: modalities })) continue;
+		if (modelId) model.modelId = modelId;
+		const gatewayApi = gatewayInferenceApi(entry);
+		if (gatewayApi) model.gatewayApi = gatewayApi;
+		if (modalities) model.output = modalities;
 		if (name && name !== id) model.name = name;
 		const metadata = parseModelContext(entry);
 		Object.assign(model, metadata);
@@ -81,6 +125,8 @@ export function parseProviderModels(body: unknown): FetchedProviderModel[] {
 			model.maxTokens = output;
 		if (capability(entry, ["vision", "supports_vision"], ["vision", "image", "image-input", "multimodal"]))
 			model.input = ["text", "image"];
+		const officeInput = parseOfficeInput(entry);
+		if (officeInput !== undefined) model.officeInput = officeInput;
 		Object.assign(model, parseProviderReasoning(entry));
 		models.set(id, model);
 	}

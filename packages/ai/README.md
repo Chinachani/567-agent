@@ -801,6 +801,8 @@ const response = await stream(ollamaModel, context, {
 
 ### OpenAI Compatibility Settings
 
+For Chat Completions, `model.officeInput === true` allows the host to supply Office originals for the final user message via `StreamOptions.loadOfficeFiles(signal)`. The host authorizes each file and bounds the total size. The adapter adds filename and base64 data URL to the outgoing request only. The caller must keep these payloads out of logs and history.
+
 The `openai-completions` API is implemented by many providers with minor differences. By default, the library auto-detects compatibility settings based on `baseUrl` for known providers (Cerebras, xAI, Mistral, Chutes, etc.). For custom proxies or unknown endpoints, you can override these settings via the `compat` field. For `openai-responses` models, the compat field only supports Responses-specific flags.
 
 ```typescript
@@ -1162,7 +1164,9 @@ const response = await complete(model, {
 
 ### Provider Notes
 
-**OpenAI Codex**: Requires a ChatGPT Plus or Pro subscription. Provides access to GPT-5.x Codex models with extended context windows and reasoning capabilities. The library automatically handles session-based prompt caching when `sessionId` is provided in stream options. You can set `transport` in stream options to `"sse"`, `"websocket"`, or `"auto"` for Codex Responses transport selection. When using WebSocket with a `sessionId`, connections are reused per session and expire after 5 minutes of inactivity.
+**OpenAI Codex**: Requires a ChatGPT Plus or Pro subscription. Provides access to GPT-5.x Codex models with extended context windows and reasoning capabilities. The library automatically handles session-based prompt caching when `sessionId` is provided in stream options. You can set `transport` in stream options to `"sse"`, `"websocket"`, or `"auto"` for Codex Responses transport selection. WebSocket sessions reuse up to 32 idle connections, keyed by endpoint, headers and session ID. Idle connections expire after 5 minutes.
+
+The Codex WebSocket client decodes text and binary frames in arrival order. Each pending queue can hold up to 4,096 frames and 32 MiB, with 128 MiB shared across queues. Text uses two bytes per UTF-16 code unit for accounting. Exceeding a limit ends that request with a non-retryable transport error.
 
 **Azure OpenAI (Responses)**: Uses the Responses API only. Set `AZURE_OPENAI_API_KEY` and either `AZURE_OPENAI_BASE_URL` or `AZURE_OPENAI_RESOURCE_NAME`. Use `AZURE_OPENAI_API_VERSION` (defaults to `v1`) to override the API version if needed. Deployment names are treated as model IDs by default, override with `azureDeploymentName` or `AZURE_OPENAI_DEPLOYMENT_NAME_MAP` using comma-separated `model-id=deployment` pairs (for example `gpt-4o-mini=my-deployment,gpt-4o=prod`). Legacy deployment-based URLs are intentionally unsupported.
 

@@ -1,11 +1,11 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { openAcp, readAcpCatalog, readAcpHistory, readAcpModels } from "../src/acp.js";
 import { openClaude, readClaudeHistory } from "../src/claude.js";
 import { openCodex, readCodexCatalog, readCodexHistory, readCodexModels } from "../src/codex.js";
-import type { AgentApprovalRequest } from "../src/index.js";
+import { type AgentApprovalRequest, type AgentEvent, openExternalAgentSession } from "../src/index.js";
 import { AgentTaskStore, executeAgentTask } from "../src/node/index.js";
 import { JsonRpcLineClient, type LineProcess, type LineProcessExit } from "../src/process.js";
 
@@ -70,7 +70,7 @@ async function flush(): Promise<void> {
 }
 
 function observer(signal = new AbortController().signal) {
-	const events: unknown[] = [];
+	const events: AgentEvent[] = [];
 	const statuses: string[] = [];
 	return {
 		events,
@@ -78,7 +78,7 @@ function observer(signal = new AbortController().signal) {
 		value: {
 			signal,
 			timeoutMs: 1_000,
-			emit: (event: unknown) => events.push(event),
+			emit: (event: AgentEvent) => events.push(event),
 			onStatus: (status: "running" | "waiting_user" | "waiting_external") => statuses.push(status),
 		},
 	};
@@ -904,6 +904,275 @@ describe("Codex usage", () => {
 	});
 });
 
+describe("Antigravity ACP search turns", () => {
+	async function startSearch(version: 1 | 2, signal?: AbortSignal) {
+		const process = new FakeLineProcess();
+		const opening = openExternalAgentSession(process, {
+			client: "antigravity",
+			cwd: "/work",
+			sessionId: "local",
+			resumeExternalSessionId: "session-1",
+		});
+		await replyTo(process, "initialize", version === 1 ? initializeResult() : initializeV2Result());
+		await replyTo(process, "session/resume", { sessionId: "session-1", cwd: "/work" });
+		const session = await opening;
+		onTestFinished(() => session.close());
+		const run = observer(signal);
+		const turn = session.prompt("分批搜索并汇总", { ...run.value, timeoutMs: 600_000 });
+		const update = (update: Record<string, unknown>, sessionId = "session-1") => {
+			process.emit({ method: "session/update", params: { sessionId, update } });
+		};
+		return { process, run, turn, update };
+	}
+
+	it("streams seven batches of parallel searches on one prompt until the v1 receipt", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		onTestFinished(() => {
+			vi.useRealTimers();
+		});
+		const { process, run, turn, update } = await startSearch(1);
+		update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "正在查询。" } });
+		const started = [];
+		for (let batch = 1; batch <= 7; batch++) {
+			const left = `${batch}-a`;
+			const right = `${batch}-b`;
+			for (const toolCallId of [left, right]) {
+				update({
+					sessionUpdate: "tool_call",
+					toolCallId,
+					title: "web_search",
+					kind: "search",
+					status: "pending",
+					rawInput: { query: toolCallId },
+				});
+				started.push({ type: "tool_started", toolName: "web_search", callId: toolCallId });
+			}
+			update({ sessionUpdate: "tool_call_update", toolCallId: left, status: "in_progress" });
+			update({ sessionUpdate: "tool_call_update", toolCallId: right, status: "completed" });
+			update({
+				sessionUpdate: "tool_call_update",
+				toolCallId: right,
+				content: [{ type: "content", content: { type: "text", text: "搜索结果" } }],
+			});
+			update({ sessionUpdate: "usage_update", used: 20, size: 100 });
+			// The turn exceeds an hour, but each batch stays within the ten-minute idle window.
+			await vi.advanceTimersByTimeAsync(550_000);
+			expect(run.statuses.at(-1)).toBe("running");
+			update({ sessionUpdate: "tool_call_update", toolCallId: left, status: batch === 2 ? "failed" : "completed" });
+		}
+		expect(run.statuses).not.toContain("waiting_user");
+		expect(run.events.filter((event) => event.type === "tool_started")).toEqual(started);
+		expect(run.events).toContainEqual(expect.objectContaining({ type: "tool_output", callId: "2-a", isError: true }));
+		expect(run.events).toContainEqual(
+			expect.objectContaining({
+				type: "tool_output",
+				callId: "7-b",
+				text: expect.stringMatching(/7-b.*搜索结果/su),
+				snapshot: { toolName: "web_search", toolStatus: "completed" },
+			}),
+		);
+		update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "汇总完成。" } });
+		await replyTo(process, "session/prompt", { stopReason: "end_turn", usage: { totalTokens: 75 } });
+		await expect(turn).resolves.toMatchObject({
+			status: "completed",
+			text: "正在查询。汇总完成。",
+			usage: { totalTokens: 75 },
+		});
+		expect(process.writes.filter(({ method }) => method === "session/prompt")).toHaveLength(1);
+	});
+
+	it.each([false, true])("declines a question and checks for a subsequent answer (reply: %s)", async (replied) => {
+		const { process, turn, update } = await startSearch(1);
+		update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "需要确认范围。" } });
+		process.emit({
+			method: "user-question/ask",
+			id: 42,
+			params: { sessionId: "session-1", question: "搜索哪些来源？" },
+		});
+		expect(process.responses(42)).toEqual([{ cancelled: true }]);
+		if (replied)
+			update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "仅汇总现有结果。" } });
+		await replyTo(process, "session/prompt", { stopReason: "end_turn" });
+		await expect(turn).resolves.toMatchObject(
+			replied
+				? { status: "completed", text: "需要确认范围。仅汇总现有结果。" }
+				: {
+						status: "failed",
+						text: "需要确认范围。",
+						errorMessage: expect.stringContaining("interactive request"),
+					},
+		);
+	});
+
+	it("ignores an initial v2 idle snapshot and merges streamed tool content by ID", async () => {
+		const { process, run, turn, update } = await startSearch(2);
+		update({ sessionUpdate: "state_update", state: "idle", stopReason: "end_turn" });
+		update({ sessionUpdate: "state_update", state: "running" });
+		update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "正在查询。" } });
+		await replyTo(process, "session/prompt", { messageId: "input" });
+		await flush();
+		update({ sessionUpdate: "tool_call_update", toolCallId: "a", title: "web_search", status: "in_progress" });
+		update({ sessionUpdate: "state_update", state: "requires_action" });
+		update({ sessionUpdate: "tool_call_update", toolCallId: "b", title: "web_search", status: "completed" });
+		expect(run.statuses.at(-1)).toBe("waiting_user");
+		update({ sessionUpdate: "state_update", state: "running" });
+		for (const text of ["第一条", "第二条"]) {
+			update({
+				sessionUpdate: "tool_call_content_chunk",
+				toolCallId: "a",
+				content: { type: "content", content: { type: "text", text } },
+			});
+		}
+		update({ sessionUpdate: "tool_call_update", toolCallId: "a", status: "completed" });
+		update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "汇总完成。" } });
+		update({ sessionUpdate: "state_update", state: "idle", stopReason: "end_turn" });
+		await expect(turn).resolves.toMatchObject({ status: "completed", text: "正在查询。汇总完成。" });
+		expect(run.events).toContainEqual(
+			expect.objectContaining({
+				type: "tool_output",
+				callId: "a",
+				text: expect.stringMatching(/第一条.*第二条/su),
+				snapshot: { toolName: "web_search", toolStatus: "completed" },
+			}),
+		);
+	});
+
+	it.each(["before", "after"])(
+		"excludes background output when the v2 prompt receipt arrives %s idle in the same read",
+		async (order) => {
+			const { process, turn, update } = await startSearch(2);
+			const request = process.writes.find(({ method }) => method === "session/prompt");
+			const receipt = { id: request?.id, result: { messageId: "input" } };
+			if (order === "before") process.emit(receipt);
+			update({ sessionUpdate: "state_update", state: "running" });
+			update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "搜索完成。" } });
+			update({ sessionUpdate: "state_update", state: "idle", stopReason: "end_turn" });
+			update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "后台消息。" } });
+			if (order === "after") process.emit(receipt);
+			await expect(turn).resolves.toMatchObject({ status: "completed", text: "搜索完成。" });
+		},
+	);
+
+	it("matches a user-only v2 cancellation to the inserted message instead of an earlier idle", async () => {
+		const { process, turn, update } = await startSearch(2);
+		update({ sessionUpdate: "user_message", messageId: "old", content: [{ type: "text", text: "旧消息" }] });
+		update({ sessionUpdate: "state_update", state: "idle", stopReason: "end_turn" });
+		update({
+			sessionUpdate: "user_message",
+			messageId: "input",
+			content: [{ type: "text", text: "分批搜索并汇总" }],
+		});
+		update({ sessionUpdate: "state_update", state: "idle", stopReason: "cancelled" });
+		await replyTo(process, "session/prompt", { messageId: "input" });
+		await expect(turn).resolves.toMatchObject({ status: "cancelled" });
+	});
+
+	it("keeps the first active search across a long sequence of short tools", async () => {
+		const { process, turn, run, update } = await startSearch(1);
+		update({
+			sessionUpdate: "tool_call",
+			toolCallId: "long",
+			title: "web_search",
+			status: "in_progress",
+			rawInput: { query: "慢查询" },
+		});
+		for (let index = 0; index < 130; index++) {
+			update({ sessionUpdate: "tool_call", toolCallId: String(index), title: "read_file", status: "completed" });
+		}
+		update({ sessionUpdate: "tool_call_update", toolCallId: "long", status: "completed" });
+		expect(run.events.at(-1)).toMatchObject({
+			type: "tool_output",
+			callId: "long",
+			text: expect.stringContaining("慢查询"),
+			snapshot: { toolName: "web_search", toolStatus: "completed" },
+		});
+		await replyTo(process, "session/prompt", { stopReason: "end_turn" });
+		await expect(turn).resolves.toMatchObject({
+			status: "failed",
+			errorMessage: expect.stringContaining("without a final answer"),
+		});
+	});
+
+	it.each([
+		["max_turn_requests", "failed"],
+		["max_tokens", "failed"],
+		["refusal", "failed"],
+		["cancelled", "cancelled"],
+		["error", "failed"],
+		["unknown", "unconfirmed"],
+		[undefined, "unconfirmed"],
+	] as const)(
+		"preserves partial text when v2 stops with %s before the insertion receipt",
+		async (stopReason, status) => {
+			const { process, turn, update } = await startSearch(2);
+			update({ sessionUpdate: "state_update", state: "running" });
+			update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "正在查询。" } });
+			update({ sessionUpdate: "state_update", state: "idle", stopReason, usage: { totalTokens: 50 } });
+			await replyTo(process, "session/prompt", { messageId: "input" });
+			await expect(turn).resolves.toMatchObject({ status, text: "正在查询。", usage: { totalTokens: 50 } });
+		},
+	);
+
+	it.each([1, 2] as const)("treats an Antigravity quota notice as a failure on v%s", async (version) => {
+		const { process, turn, update } = await startSearch(version);
+		const text =
+			"\u26a0 Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 5m30s.";
+		update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+		if (version === 2) {
+			await replyTo(process, "session/prompt", { messageId: "input" });
+			update({ sessionUpdate: "state_update", state: "idle", stopReason: "end_turn" });
+		} else {
+			await replyTo(process, "session/prompt", { stopReason: "end_turn" });
+		}
+		await expect(turn).resolves.toMatchObject({ status: "failed", errorMessage: text, resumable: false });
+	});
+
+	it("does not let late search progress prolong an unconfirmed cancellation", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		onTestFinished(() => {
+			vi.useRealTimers();
+		});
+		const controller = new AbortController();
+		const { process, turn, update } = await startSearch(1, controller.signal);
+		update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "正在查询。" } });
+		controller.abort();
+		await vi.advanceTimersByTimeAsync(500_000);
+		update({ sessionUpdate: "tool_call_update", toolCallId: "late", title: "web_search", status: "in_progress" });
+		await vi.advanceTimersByTimeAsync(100_000);
+		await expect(Promise.race([turn, Promise.resolve("still pending")])).resolves.toMatchObject({
+			status: "unconfirmed",
+			text: "正在查询。",
+		});
+		expect(process.writes.filter(({ method }) => method === "session/cancel")).toHaveLength(1);
+		expect(process.writes.filter(({ method }) => method === "session/prompt")).toHaveLength(1);
+	});
+
+	it.each(["disconnect", "timeout"])("returns partial output on %s after v2 insertion", async (ending) => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		onTestFinished(() => {
+			vi.useRealTimers();
+		});
+		const { process, turn, update } = await startSearch(2);
+		update({ sessionUpdate: "state_update", state: "running" });
+		update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "正在查询。" } });
+		await replyTo(process, "session/prompt", { messageId: "input" });
+		await flush();
+		if (ending === "disconnect") process.exit();
+		else {
+			await vi.advanceTimersByTimeAsync(500_000);
+			update({ sessionUpdate: "tool_call_update", toolCallId: "other", status: "in_progress" }, "another-session");
+			await vi.advanceTimersByTimeAsync(100_000);
+		}
+		await flush();
+		await expect(Promise.race([turn, Promise.resolve("still pending")])).resolves.toMatchObject({
+			status: "unconfirmed",
+			text: "正在查询。",
+			errorMessage: expect.stringContaining(ending === "disconnect" ? "exited" : "idle timeout"),
+		});
+		expect(process.writes.filter(({ method }) => method === "session/prompt")).toHaveLength(1);
+	});
+});
+
 describe("ACP adapter", () => {
 	it("negotiates ACP v2 and lists sessions from the baseline session capability", async () => {
 		const process = new FakeLineProcess();
@@ -980,6 +1249,13 @@ describe("ACP adapter", () => {
 		});
 		for (const update of [
 			{ sessionUpdate: "user_message", messageId: "user-1", content: [{ type: "text", text: "检查" }] },
+			{ sessionUpdate: "tool_call_update", toolCallId: "a", title: "web_search", status: "in_progress" },
+			{
+				sessionUpdate: "tool_call_content_chunk",
+				toolCallId: "a",
+				content: { type: "content", content: { type: "text", text: "查询结果" } },
+			},
+			{ sessionUpdate: "tool_call_update", toolCallId: "a", status: "completed" },
 			{ sessionUpdate: "agent_message", messageId: "assistant-1", content: [{ type: "text", text: "已读取" }] },
 			{ sessionUpdate: "agent_message_chunk", messageId: "assistant-1", content: [{ type: "text", text: "项目" }] },
 		]) {
@@ -994,6 +1270,7 @@ describe("ACP adapter", () => {
 			stateFreshness: "replayed",
 			messages: [
 				{ role: "user", text: "检查" },
+				{ role: "tool", callId: "a", toolName: "web_search", toolStatus: "completed", text: "查询结果" },
 				{ role: "assistant", text: "已读取项目" },
 			],
 		});
@@ -1551,6 +1828,10 @@ describe("Claude adapter", () => {
 });
 
 describe("external reasoning selection", () => {
+	const repeatedEfforts = [
+		...Array.from({ length: 32 }, () => ({ reasoningEffort: "low" })),
+		{ reasoningEffort: "high" },
+	];
 	const effortOption = {
 		id: "effort",
 		category: "thought_level",
@@ -1561,6 +1842,77 @@ describe("external reasoning selection", () => {
 			{ value: "high", name: "High" },
 		],
 	};
+	it("bounds ACP names and counts distinct effort IDs across groups before applying the limit", async () => {
+		const process = new FakeLineProcess();
+		const result = readAcpModels(process, "antigravity", "/work", "session-1");
+		const id = "m".repeat(512);
+		const label = "名".repeat(255);
+		const longLabel = `${label}\u{1F50D}extra`;
+		const invalidId = `${id}x`;
+		const low = { value: "low", name: "Low" };
+		await replyTo(process, "initialize", initializeResult());
+		await replyTo(process, "session/resume", {
+			configOptions: [
+				{
+					id: "model",
+					type: "select",
+					currentValue: invalidId,
+					options: [{ value: id, name: longLabel }, { value: invalidId }],
+				},
+				{
+					...effortOption,
+					currentValue: "e".repeat(129),
+					options: [
+						{ options: Array.from({ length: 32 }, () => low) },
+						{
+							options: [
+								{ value: "low", name: "Duplicate" },
+								{ value: "high", name: longLabel },
+								{ value: "max", name: longLabel },
+							],
+						},
+					],
+				},
+			],
+		});
+		const catalog = await result;
+		expect(catalog.current).toBeUndefined();
+		expect(catalog.options).toEqual([{ id, label }]);
+		expect(catalog.reasoning?.current).toBeUndefined();
+		expect(catalog.reasoning?.options).toEqual([
+			{ id: "low", label: "Low" },
+			{ id: "high", label },
+			{ id: "max", label },
+		]);
+	});
+
+	it("keeps the advertised Codex default when earlier levels repeat", async () => {
+		const process = new FakeLineProcess();
+		const result = readCodexModels(process, "/work", "thread-1");
+		await replyTo(process, "initialize", {});
+		await replyTo(process, "thread/list", { data: [{ id: "thread-1", cwd: "/work", model: "m".repeat(513) }] });
+		await replyTo(process, "model/list", {
+			data: [{ id: "m", defaultReasoningEffort: "high", supportedReasoningEfforts: repeatedEfforts }],
+		});
+		const catalog = await result;
+		expect(catalog.current).toBeUndefined();
+		expect(catalog.options).toMatchObject([
+			{ id: "m", reasoning: { default: "high", options: [{ id: "low" }, { id: "high" }] } },
+		]);
+	});
+
+	it.each(["antigravity", "codex"] as const)("omits an oversized model reported by %s at startup", async (client) => {
+		const process = new FakeLineProcess();
+		const opening = openExternalAgentSession(process, { client, cwd: "/work", sessionId: "local" });
+		const model = "m".repeat(513);
+		await replyTo(process, "initialize", client === "codex" ? {} : initializeResult());
+		if (client === "codex") await replyTo(process, "thread/start", { thread: { id: "thread-1" }, model });
+		else await replyTo(process, "session/new", { sessionId: "session-1", models: { currentModelId: model } });
+		const session = await opening;
+		onTestFinished(() => session.close());
+		expect(session.model).toBeUndefined();
+	});
+
 	it("reads ACP levels without changing settings", async () => {
 		const process = new FakeLineProcess();
 		const result = readAcpModels(process, "opencode", "/work", "session-1");
@@ -1575,7 +1927,8 @@ describe("external reasoning selection", () => {
 		const process = new FakeLineProcess();
 		const opening = openAcp(new JsonRpcLineClient(process), "antigravity", { cwd: "/work", reasoningEffort: "high" });
 		await replyTo(process, "initialize", initializeResult());
-		await replyTo(process, "session/new", { sessionId: "session-1", configOptions: [effortOption] });
+		const options = [...Array.from({ length: 32 }, () => effortOption.options[0]), effortOption.options[1]];
+		await replyTo(process, "session/new", { sessionId: "session-1", configOptions: [{ ...effortOption, options }] });
 		await replyTo(process, "session/set_config_option", {
 			configOptions: [{ ...effortOption, currentValue: "high" }],
 		});
@@ -1648,7 +2001,7 @@ describe("external reasoning selection", () => {
 		const rejected = effort === "invalid" ? expect(opening).rejects.toThrow("does not advertise") : undefined;
 		await replyTo(process, "initialize", {});
 		await replyTo(process, "model/list", {
-			data: [{ id: "m", supportedReasoningEfforts: [{ reasoningEffort: "high" }] }],
+			data: [{ id: "m", supportedReasoningEfforts: repeatedEfforts }],
 		});
 		await replyTo(process, "thread/start", { thread: { id: "thread-1", cwd: "/work" }, model: "m" });
 		if (rejected) {
@@ -1698,6 +2051,18 @@ describe("Antigravity model configuration compatibility", () => {
 			{ modelId: "gemini-4-hydrogen-high", name: "Gemini Hydrogen (High)" },
 		],
 	};
+
+	it("rejects a mismatched legacy model confirmation even if the reported ID is too long", async () => {
+		const process = new FakeLineProcess();
+		const client = new JsonRpcLineClient(process);
+		onTestFinished(() => client.close());
+		const opening = openAcp(client, "antigravity", { cwd: "/work", model: "gemini-4-hydrogen-high" });
+		const rejected = expect(opening).rejects.toThrow("did not select");
+		await replyTo(process, "initialize", initializeResult());
+		await replyTo(process, "session/new", { sessionId: "session-1", models: legacy });
+		await replyTo(process, "session/set_model", { currentModelId: "m".repeat(513) });
+		await rejected;
+	});
 
 	it("lists modern models separately from reasoning levels when both wire formats are returned", async () => {
 		const process = new FakeLineProcess();

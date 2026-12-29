@@ -1,6 +1,17 @@
+import { useTranslation } from "@vetta-org/plugin-sdk";
 import { useCallback, useState } from "react";
 import { appendToGitignore } from "../git/ignore";
-import { discardPaths, resolveWithSide, stageAll, stagePaths, unstageAll, unstagePaths } from "../git/run";
+import { matchesDiscard } from "../git/parseStatus";
+import {
+	discardPaths,
+	FileSelectionChanged,
+	resolveWithSide,
+	stageAll,
+	stagePaths,
+	unstageAll,
+	unstagePaths,
+	verifyFiles,
+} from "../git/run";
 import { emitRefreshSignal, getOfficialApi, notifyError } from "../git/runtime";
 import type { StatusGroups } from "../git/types";
 import type { ChangeMenuHandlers, ChangeMenuTarget } from "./ChangeMenu";
@@ -8,6 +19,7 @@ import { useGitSettings } from "./useGitSettings";
 
 /** Paths queued for a destructive discard, awaiting confirmation. */
 export interface PendingDiscard {
+	root: string;
 	tracked: string[];
 	untracked: string[];
 }
@@ -31,6 +43,7 @@ export interface ChangeActions {
  * refresh signal instead of each caller reloading by itself.
  */
 export function useChangeActions(root: string, groups: StatusGroups): ChangeActions {
+	const { t } = useTranslation();
 	const settings = useGitSettings();
 	const [busy, setBusy] = useState(false);
 	const [pendingDiscard, setPendingDiscard] = useState<PendingDiscard | null>(null);
@@ -39,35 +52,57 @@ export function useChangeActions(root: string, groups: StatusGroups): ChangeActi
 		setBusy(true);
 		task()
 			.then(() => emitRefreshSignal())
-			.catch((err: unknown) => notifyError(String(err instanceof Error ? err.message : err), err))
+			.catch((err: unknown) => {
+				if (err instanceof FileSelectionChanged) notifyError(t("status.selectionChanged"));
+				else notifyError(err instanceof Error ? err.message : String(err), err);
+			})
 			.finally(() => setBusy(false));
-	}, []);
+	}, [t]);
 
-	/** Split a discard target: untracked files have no stored content to restore. */
-	const splitTracked = useCallback(
-		(paths: readonly string[]): PendingDiscard => {
-			const untrackedSet = new Set(groups.unstaged.filter((entry) => entry.code === "U").map((entry) => entry.path));
-			return {
-				tracked: paths.filter((path) => !untrackedSet.has(path)),
-				untracked: paths.filter((path) => untrackedSet.has(path)),
-			};
-		},
-		[groups],
-	);
+	function isCurrentSelection({ section, paths }: ChangeMenuTarget): boolean {
+		const files = new Set(groups[section].map((entry) => entry.path));
+		return paths.length > 0 && paths.every((path) => files.has(path));
+	}
+
+	function discard(target: PendingDiscard): void {
+		if (target.root !== root || !matchesDiscard(groups, target.tracked, target.untracked)) {
+			notifyError(t("status.selectionChanged"));
+			return;
+		}
+		run(() => discardPaths(root, target.tracked, target.untracked));
+	}
 
 	const handlers: ChangeMenuHandlers = {
-		onStage: (target: ChangeMenuTarget) => run(() => stagePaths(root, target.paths)),
-		onUnstage: (target) => run(() => unstagePaths(root, target.paths)),
+		onStage: (target) => {
+			if (isCurrentSelection(target)) run(() => stagePaths(root, target.paths));
+		},
+		onUnstage: (target) => {
+			if (isCurrentSelection(target)) run(() => unstagePaths(root, target.paths));
+		},
 		onDiscard: (target) => {
-			const split = splitTracked(target.paths);
+			if (!isCurrentSelection(target)) return;
+			const untracked = new Set(groups.unstaged.filter((entry) => entry.code === "U").map((entry) => entry.path));
+			const split = {
+				root,
+				tracked: target.paths.filter((path) => !untracked.has(path)),
+				untracked: target.paths.filter((path) => untracked.has(path)),
+			};
 			// Destructive: normally only records the intent and lets the dialog decide.
 			// The confirmation is opt-out in settings, for users who want it out of the way.
 			if (settings.confirmDiscard) setPendingDiscard(split);
-			else run(() => discardPaths(root, split.tracked, split.untracked));
+			else discard(split);
 		},
-		onIgnore: (target) => run(() => appendToGitignore(root, target.paths)),
-		onResolve: (target, side) =>
-			run(() => (side === "staged" ? stagePaths(root, target.paths) : resolveWithSide(root, side, target.paths))),
+		onIgnore: (target) => {
+			if (!isCurrentSelection(target)) return;
+			run(async () => {
+				await verifyFiles(root, target.paths);
+				await appendToGitignore(root, target.paths);
+			});
+		},
+		onResolve: (target, side) => {
+			if (!isCurrentSelection(target)) return;
+			run(() => (side === "staged" ? stagePaths(root, target.paths) : resolveWithSide(root, side, target.paths)));
+		},
 		onCopyPath: (target, absolute) => {
 			const text = target.paths.map((path) => (absolute ? `${root}/${path}` : path)).join("\n");
 			void navigator.clipboard?.writeText(text).catch((err: unknown) => notifyError("clipboard unavailable", err));
@@ -83,7 +118,9 @@ export function useChangeActions(root: string, groups: StatusGroups): ChangeActi
 
 	return {
 		handlers,
-		stageAllFiles: () => run(() => stageAll(root)),
+		stageAllFiles: () => {
+			if (!groups.untrackedSummary) run(() => stageAll(root));
+		},
 		unstageAllFiles: () => run(() => unstageAll(root)),
 		busy,
 		pendingDiscard,
@@ -91,7 +128,7 @@ export function useChangeActions(root: string, groups: StatusGroups): ChangeActi
 			const target = pendingDiscard;
 			if (!target) return;
 			setPendingDiscard(null);
-			run(() => discardPaths(root, target.tracked, target.untracked));
+			discard(target);
 		},
 		cancelDiscard: () => setPendingDiscard(null),
 	};

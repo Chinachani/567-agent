@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { getApiProviderSource, type SimpleStreamFunction } from "@567agent/ai";
 import { createLoopbackSessionAffinityStream } from "@567agent/runtime-node/host";
 import { createApi567InferenceStream } from "../567api/inference.js";
+import { takeOfficeLoader } from "../conversations/office-attachments.js";
 import { projectScreenObservation, screenToolMode } from "../screen-control/screen-turn.js";
 
 interface ModelStreamLogger {
@@ -28,6 +29,7 @@ export function createDesktopModelStream(
 		const source = getApiProviderSource(model.api);
 		if (source !== undefined && source !== "built-in")
 			return invoke(model, projected, hasScreenshot ? { ...options, onPayload: undefined } : options);
+		const loadOfficeFiles = takeOfficeLoader(model, projected, options?.sessionId);
 		const send = options?.fetch ?? globalThis.fetch;
 		let requestedStream: boolean | undefined;
 		let attempts = 0;
@@ -36,8 +38,9 @@ export function createDesktopModelStream(
 		let format: string | undefined;
 		const stream = invoke(model, projected, {
 			...options,
+			loadOfficeFiles,
 			onPayload(payload) {
-				if (!hasScreenshot) options?.onPayload?.(payload);
+				if (!hasScreenshot && !loadOfficeFiles) options?.onPayload?.(payload);
 				if (payload && typeof payload === "object" && "stream" in payload && typeof payload.stream === "boolean") {
 					requestedStream = payload.stream;
 				}
@@ -48,7 +51,7 @@ export function createDesktopModelStream(
 				acceptsSse = headers.get("accept")?.toLowerCase().includes("text/event-stream") ?? false;
 				status = undefined;
 				format = undefined;
-				const response = await send(input, init);
+				const response = await send(input, loadOfficeFiles ? { ...init, redirect: "error" } : init);
 				status = response.status;
 				format = responseFormat(response.headers.get("content-type"));
 				return response;

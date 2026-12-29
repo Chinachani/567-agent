@@ -1,5 +1,6 @@
 /** @vitest-environment jsdom */
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { openSessionFnRef } from "@shared/store/atoms";
 import { ProjectCollaborationView } from "@vetta-org/theme-ui/project";
 import type { TFunction } from "i18next";
@@ -35,6 +36,66 @@ function external(client: "codex" | "opencode" | "antigravity", title: string, s
 function Page() {
 	return <ProjectCollaborationView {...useProjectCollaborationModel("/project", t, "en")} />;
 }
+
+it("pages and filters sessions and tasks independently without rereading the project", async () => {
+	const user = userEvent.setup();
+	const snapshot: ProjectCollaborationSnapshot = {
+		cwd: "/project",
+		config: {
+			schemaVersion: 1,
+			revision: 1,
+			enabled: true,
+			paused: false,
+			coordinatorSessionId: null,
+			members: [],
+		},
+		candidates: Array.from({ length: 9 }, (_, index) => ({
+			sessionId: "session-" + index,
+			path: "/project/" + index + ".jsonl",
+			title: "Session " + index,
+			preview: "",
+			modifiedAt: 100 - index,
+			model: index === 1 ? "Atlas" : null,
+			state: "idle" as const,
+		})),
+		tasks: Array.from({ length: 9 }, (_, index) => ({
+			id: "task-" + index,
+			rootId: "task-" + index,
+			requestKey: "key-" + index,
+			sourceSessionId: "session-0",
+			targetSessionId: "session-1",
+			kind: "task" as const,
+			access: "read" as const,
+			objective: "Objective " + index,
+			result: index === 2 ? "Pass checks" : undefined,
+			status: "completed" as const,
+			createdAt: 100 - index,
+			reviewRound: 0,
+		})),
+	};
+	const readCollaboration = vi.fn(async () => snapshot);
+	Object.defineProperty(window, "agent567", {
+		configurable: true,
+		value: { project: { readCollaboration, onCollaborationChanged: () => () => {} } },
+	});
+	render(<Page />);
+	await screen.findByRole("button", { name: "Session 0" });
+	expect(screen.getAllByRole("button", { name: "collaboration.add" })).toHaveLength(8);
+	await user.click(screen.getByRole("button", { name: "collaboration.pagination.next" }));
+	expect(screen.getByRole("button", { name: "Session 8" })).toBeTruthy();
+	await user.click(screen.getByRole("button", { name: /collaboration.tasks/ }));
+	const tasks = within(screen.getByRole("region", { name: /collaboration.tasks/ }));
+	expect(tasks.getAllByRole("listitem")).toHaveLength(8);
+	await user.click(tasks.getByRole("button", { name: "collaboration.pagination.next" }));
+	expect(tasks.getByText("Objective 8")).toBeTruthy();
+	await user.type(screen.getByLabelText("collaboration.search"), "atlas");
+	expect(screen.getByRole("button", { name: "Session 1" })).toBeTruthy();
+	expect(tasks.getByText("Objective 8")).toBeTruthy();
+	await user.type(tasks.getByRole("searchbox"), "checks");
+	await user.click(tasks.getByRole("button", { name: /Objective 2/ }));
+	expect(tasks.getByText("Pass checks")).toBeTruthy();
+	expect(readCollaboration).toHaveBeenCalledTimes(1);
+});
 
 it("adds native and external conversations with supported access, saves and opens the correct client", async () => {
 	const update = vi.fn(async (_cwd: string, patch: ProjectCollaborationPatch) => ({ ...initial, config: { ...initial.config, ...patch, revision: 2 } }));

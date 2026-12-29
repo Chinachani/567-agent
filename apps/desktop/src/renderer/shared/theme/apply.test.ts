@@ -59,19 +59,47 @@ describe("withThemeTransition", () => {
 		await Promise.resolve();
 
 		const radius = Math.hypot(Math.max(120, window.innerWidth - 120), Math.max(80, window.innerHeight - 80));
-		expect(animate).toHaveBeenCalledWith(
-			[{ clipPath: "circle(0px at 120px 80px)" }, { clipPath: `circle(${radius}px at 120px 80px)` }],
-			{
-				duration: 620,
-				easing: "ease-in-out",
-				fill: "both",
-				pseudoElement: "::view-transition-new(root)",
-			},
-		);
+		const circle = (r: number) =>
+			`inset(${80 - r}px ${window.innerWidth - 120 - r}px ${window.innerHeight - 80 - r}px ${120 - r}px round ${r}px)`;
+		expect(animate).toHaveBeenCalledWith([{ clipPath: circle(0) }, { clipPath: circle(radius) }], {
+			duration: 620,
+			easing: "ease-in-out",
+			fill: "both",
+			pseudoElement: "::view-transition-new(root)",
+		});
 
 		finished.resolve();
 		await finished.promise;
 		await Promise.resolve();
+		expect(document.documentElement.hasAttribute("data-theme-transition")).toBe(false);
+	});
+
+	it("减少动态效果时立即应用并忽略前一次的更新和动画", async () => {
+		const finished = deferred();
+		const ready = deferred();
+		const animate = vi.fn();
+		const stale = vi.fn();
+		const latest = vi.fn();
+		let pending!: () => void;
+		Object.defineProperty(document.documentElement, "animate", { configurable: true, value: animate });
+		Object.defineProperty(document, "startViewTransition", {
+			configurable: true,
+			value: (update: () => void) => {
+				pending = update;
+				return { ready: ready.promise, finished: finished.promise };
+			},
+		});
+		withThemeTransition(stale);
+		vi.mocked(window.matchMedia).mockReturnValue({ matches: true } as MediaQueryList);
+		withThemeTransition(latest);
+		pending();
+		ready.resolve();
+		finished.resolve();
+		await finished.promise;
+		expect(latest).toHaveBeenCalledOnce();
+		expect(stale).not.toHaveBeenCalled();
+		expect(animate).not.toHaveBeenCalled();
+		expect(document.documentElement.classList.contains("theme-transitioning")).toBe(false);
 		expect(document.documentElement.hasAttribute("data-theme-transition")).toBe(false);
 	});
 

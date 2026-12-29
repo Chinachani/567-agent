@@ -43,7 +43,11 @@ const SESSION_RESULT_LIMIT = 12;
 
 const OPEN_COMMAND_MENU_ACTION = "open-command-menu";
 const OPEN_COMMAND_MENU_DEFAULT_KEY = "mod+k";
-const cachedCommandMenuSessionsAtom = atom((get) => (get(commandMenuOpenAtom) ? get(sessionsMapAtom) : null));
+// 派生结果只随侧栏数据失效。关闭菜单后解除订阅，再次打开仍可复用最近列表。
+const recentSessionsAtom = atom((get) =>
+	listCachedRecentSessions(get(projectsAtom), get(defaultImConversationCwdAtom), get(sessionsMapAtom)),
+);
+const cachedCommandMenuSessionsAtom = atom((get) => (get(commandMenuOpenAtom) ? get(recentSessionsAtom) : []));
 
 /**
  * 面板内用来「再按一次关闭」的组合键。必须读生效绑定而不是写死 mod+k：
@@ -132,7 +136,6 @@ export function useCommandMenuModel({ onOpenSession }: UseCommandMenuModelArgs):
 	const deferredQuery = useDeferredValue(query);
 
 	const projects = useAtomValue(projectsAtom);
-	const imCwd = useAtomValue(defaultImConversationCwdAtom);
 	const cachedSessions = useAtomValue(cachedCommandMenuSessionsAtom);
 	const workspaceViews = useAtomValue(pluginWorkspaceViewsAtom);
 	const isPersonal = useAtomValue(isPersonalModeAtom);
@@ -204,14 +207,8 @@ export function useCommandMenuModel({ onOpenSession }: UseCommandMenuModelArgs):
 	const sessionEntries = useMemo(() => {
 		if (!open) return [];
 		if (hasQuery) return buildSessionEntries(sessionSearch.results.slice(0, SESSION_RESULT_LIMIT), sourceLabels);
-		return cachedSessions
-			? buildSessionEntries(
-					listCachedRecentSessions(projects, imCwd, cachedSessions),
-					sourceLabels,
-					"recentSessions",
-				)
-			: [];
-	}, [open, hasQuery, sessionSearch.results, sourceLabels, cachedSessions, projects, imCwd]);
+		return buildSessionEntries(cachedSessions, sourceLabels, "recentSessions");
+	}, [open, hasQuery, sessionSearch.results, sourceLabels, cachedSessions]);
 
 	const entries = useMemo<CommandMenuEntry[]>(() => {
 		if (!open) return [];

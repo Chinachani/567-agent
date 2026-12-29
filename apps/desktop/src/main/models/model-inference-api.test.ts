@@ -2,7 +2,28 @@ import { describe, expect, it } from "vitest";
 import { ModelSettingsService, type ModelsConfig, normalizeModelsConfig } from "./model-settings-service.js";
 
 describe("per-model inference protocol", () => {
-	it("defaults every trusted managed chat group to Responses without rewriting custom providers", () => {
+	it("keeps per-model routing out of the stored configuration", () => {
+		const catalog: ModelsConfig = {
+			providers: {
+				"567api": {
+					baseUrl: "https://api.567.wiki/v1",
+					headers: { "X-567-Group": "Codex" },
+					managedChatProtocolVersion: 1,
+					models: [{ id: "deepseek-v4" }, { id: "alias", gatewayApi: "openai-completions" }],
+				},
+			},
+		};
+		const view = normalizeModelsConfig(catalog, "https://api.567.wiki", [], "renderer");
+		expect(view.providers["567api"].models?.map((model) => model.automaticApi)).toEqual([
+			"openai-completions",
+			"openai-completions",
+		]);
+		const stored = normalizeModelsConfig(view, "https://api.567.wiki", []);
+		expect(stored.providers["567api"].models?.every((model) => !model.api && !model.automaticApi)).toBe(true);
+		expect(stored.providers["567api"].models?.[1].gatewayApi).toBe("openai-completions");
+	});
+
+	it("migrates the trusted provider fallback to Responses without rewriting custom providers", () => {
 		const config: ModelsConfig = {
 			providers: {
 				"567api": {

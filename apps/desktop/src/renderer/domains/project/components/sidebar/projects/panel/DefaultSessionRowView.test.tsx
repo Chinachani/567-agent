@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import {
 	DefaultSessionRowView,
@@ -25,6 +27,28 @@ function props(overrides: Partial<DefaultSessionRowViewProps> = {}): DefaultSess
 		...overrides,
 	};
 }
+
+it("clips both the title and its scrolling viewport only horizontally, keeping editable inputs separate", () => {
+	// jsdom 不计算 @layer 和 @supports，从生产样式中取出单行省略规则验证真实标题节点。
+	const styles = readFileSync(resolve(import.meta.dirname, "../../../../../../styles.css"), "utf8");
+	const rule = styles.match(/@supports\s*\(overflow:\s*clip visible\)\s*\{([^{}]+\{[^{}]+\})/);
+	expect(rule).toBeTruthy();
+	const title = "ẤgǍẙ中文日本語";
+	const view = render(
+		<>
+			<style>{rule?.[1]}</style>
+			<DefaultSessionRowView {...props({ label: title })} />
+			<input className="truncate" aria-label="rename" />
+		</>,
+	);
+	const label = view.getByText(title);
+	const viewport = view.container.querySelector<HTMLElement>('[data-session-title="true"]')!;
+	for (const node of [label, viewport]) {
+		expect(getComputedStyle(node).overflow).toBe("clip visible");
+		expect(getComputedStyle(node).minWidth).toBe("0");
+	}
+	expect(getComputedStyle(view.getByRole("textbox")).overflow).not.toBe("clip visible");
+});
 
 describe("DefaultSessionRowView leading icon", () => {
 	it("applies the selected background without a color transition", () => {

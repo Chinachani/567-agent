@@ -206,6 +206,7 @@ it("syncs public and group-only model metadata through the public desktop comman
 	state.compatibleModels = [
 		{
 			id: "gateway-only",
+			capabilities: { input: { office: true } },
 			context_window: 50000,
 			max_output_tokens: 10240,
 			reasoning_levels: ["high", "max"],
@@ -248,6 +249,7 @@ it("syncs public and group-only model metadata through the public desktop comman
 	const auth = createCodingAgentAuthRuntime(new NodeTransactionalTextStorage(join(state.home, "auth.json")));
 	const runtime = createDesktopModelRuntime(auth, join(state.home, "models.json"));
 	expect(runtime.find("567api_gemini_sale", "gateway-only")).toMatchObject({
+		officeInput: true,
 		reasoning: true,
 		reasoningLevels: ["high", "max"],
 		defaultReasoningLevel: "max",
@@ -273,6 +275,27 @@ it("syncs public and group-only model metadata through the public desktop comman
 		"max",
 	]);
 	expect(publicCatalogFetch).toHaveBeenCalledTimes(6);
+});
+
+it("discovers and withdraws Office input via /models even for a complete group listing", async () => {
+	state.listedModels = [
+		{
+			id: "complete",
+			context_window: 64000,
+			max_output_tokens: 10240,
+			input: ["text"],
+			output: ["text"],
+			reasoning: false,
+		},
+	];
+	state.compatibleModels = [{ id: "complete", magpie_chat_office: true }];
+	const readModel = () =>
+		JSON.parse(readFileSync(join(state.home, "models.json"), "utf8")).providers["567api_gemini_sale"].models[0];
+	await api.syncLatestModels();
+	expect(readModel().officeInput).toBe(true);
+	state.compatibleModels = ["complete"];
+	await api.syncLatestModels();
+	expect(readModel().officeInput).toBeUndefined();
 });
 
 it("keeps the last model catalog when public updates fail and honors explicitly empty groups", async () => {
@@ -355,6 +378,34 @@ it("preserves a selected model on refresh and replaces it only when that model i
 	expect((await api.getStatus()).activeModel).toBe("gemini-3.8-flash-high");
 });
 
+it("routes mixed groups by upstream identity and endpoint support across refreshes", async () => {
+	state.listedModels = ["alias", "gpt-5-codex", "deepseek-v4-flash", "opaque", "glm-5.1", "qwen3.5-plus"];
+	state.compatibleModels = [
+		{ id: "alias", model_id: "relay/DeepSeek-V4-Pro" },
+		{ id: "opaque", supported_endpoint_types: ["anthropic", "openai"] },
+		{ id: "deepseek-v4-flash", supported_endpoint_types: ["openai", "openai-response"] },
+	];
+	expect(await api.syncGroup("反重力Gemini")).toMatchObject({ success: true });
+	const { createDesktopModelRuntime } = await import("../models/desktop-model-runtime.js");
+	const auth = createCodingAgentAuthRuntime(new NodeTransactionalTextStorage(join(state.home, "auth.json")));
+	const runtime = createDesktopModelRuntime(auth, join(state.home, "models.json"));
+	const protocol = (id: string) => runtime.find("567api_gemini_sale", id)?.api;
+	for (const id of ["alias", "deepseek-v4-flash", "opaque", "glm-5.1", "qwen3.5-plus"]) {
+		expect(protocol(id), id).toBe("openai-completions");
+	}
+	expect(protocol("gpt-5-codex")).toBe("openai-responses");
+	state.compatibleModels = [
+		{ id: "alias", model_id: "gpt-5-codex" },
+		{ id: "deepseek-v4-flash", supported_endpoint_types: ["openai-response"] },
+		{ id: "opaque", supported_endpoint_types: ["openai-response-compact"] },
+	];
+	expect(await api.syncGroup("反重力Gemini")).toMatchObject({ success: true });
+	runtime.refresh();
+	for (const id of ["alias", "deepseek-v4-flash", "opaque"]) {
+		expect(protocol(id), id).toBe("openai-responses");
+	}
+});
+
 it("keeps model protocol and provider protocol across group selection and catalog refresh", async () => {
 	const config = JSON.parse(readFileSync(join(state.home, "models.json"), "utf8"));
 	config.providers["567api_gemini_sale"].api = "openai-responses";
@@ -416,12 +467,53 @@ it("routes proxy aliases into the image list while retaining chat and vision in 
 	expect((await api.getStatus()).imageModel).toBe("gateway");
 });
 
+it("recognizes image names and aliases in both catalogs, preserves image readers, and rejects chat selection", async () => {
+	state.listedModels = [
+		"z-image-turbo",
+		{ id: "route", name: "Aurora Image 4K", output: ["text"] },
+		{ id: "edit", displayName: "ImageEdit-v2" },
+		{ id: "alias", output: ["text"] },
+		{ id: "renamed", output: ["text"] },
+		{ id: "image-to-text", input: ["image"], output: ["text"] },
+		"image-ocr",
+	];
+	state.compatibleModels = [
+		{ id: "alias", model_id: "vendor/ArtImage/fast" },
+		{ id: "renamed", output: ["image"] },
+	];
+	await api.syncLatestModels();
+	const group = (await api.getStatus()).groups?.find((g) => g.name === "反重力Gemini");
+	expect(group?.models).toEqual(["image-to-text", "image-ocr"]);
+	expect(group?.imageModels).toEqual(["z-image-turbo", "route", "edit", "alias", "renamed"]);
+	expect(await api.setActiveGroup("反重力Gemini", "z-image-turbo")).toMatchObject({ success: false });
+	expect(await api.setImageGroup("反重力Gemini")).toMatchObject({ success: true });
+	expect(await api.setImageModel("alias")).toMatchObject({ success: true });
+	expect((await api.getStatus()).imageModel).toBe("alias");
+});
+
+it("keeps retrieval routes out of both pickers when group and compatible metadata differ", async () => {
+	state.listedModels = [
+		{ id: "vec-9", serves: "embedding", output: ["text"] },
+		{ id: "sort-9", output: ["text"] },
+		{ id: "mapped", model_id: "edge/bge-reranker-v2" },
+		{ id: "dual", output: ["text", "embedding"] },
+		{ id: "embedded-chat", serves: "custom" },
+	];
+	state.compatibleModels = [{ id: "sort-9", serves: "rerank" }];
+	await api.syncLatestModels();
+	const group = (await api.getStatus()).groups?.find((g) => g.name === "反重力Gemini");
+	expect(group?.models).toEqual(["dual", "embedded-chat"]);
+	expect(group?.imageModels ?? []).toEqual([]);
+	expect(await api.setActiveGroup("反重力Gemini", "sort-9")).toMatchObject({ success: false });
+});
+
 it("reclassifies old local model records before presenting or reselecting the saved default", async () => {
 	const path = join(state.home, "models.json");
 	const config = JSON.parse(readFileSync(path, "utf8"));
 	config.defaultModel = "567api_gemini_sale/legacy";
 	config.providers["567api_gemini_sale"].models = [
 		{ id: "legacy", modelId: "proxy/gpt-image-2", output: ["text", "image"] },
+		{ id: "old-sort", output: ["rerank"] },
 		{ id: "chat" },
 	];
 	writeFileSync(path, JSON.stringify(config));
@@ -431,6 +523,7 @@ it("reclassifies old local model records before presenting or reselecting the sa
 	expect(group?.imageModels).toEqual(["legacy"]);
 	expect(status.activeModel).toBeUndefined();
 	expect(await api.setActiveGroup("反重力Gemini", "legacy")).toMatchObject({ success: false });
+	expect(await api.setActiveGroup("反重力Gemini", "old-sort")).toMatchObject({ success: false });
 	expect(await api.setActiveGroup("反重力Gemini")).toMatchObject({ success: true });
 	expect((await api.getStatus()).activeModel).toBe("chat");
 });

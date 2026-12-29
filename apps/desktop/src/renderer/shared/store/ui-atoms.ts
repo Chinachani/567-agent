@@ -131,3 +131,6 @@ export const sandboxPermissionDrawerAtom = atom<SandboxPermissionDrawerState | n
  * ——全局快捷键与侧栏顶部的入口按钮，而面板本身挂在 RootGlobalOverlays 下。
  */
 export const commandMenuOpenAtom = atom<boolean>(false);
+
+/** 能力页最近一次计算的可更新数量。侧栏只读内存，不触发市场同步。 */
+export const abilityUpdateCountAtom = atom(0);

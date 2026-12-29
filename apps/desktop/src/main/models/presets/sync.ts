@@ -82,7 +82,7 @@ function catalogModelsFor(catalog: ModelsDevCatalog | null, def: PresetProviderD
 	const entries = catalog?.providers[def.id];
 	if (!entries) return [];
 	const models = Object.values(entries)
-		.filter((entry) => def.isChatModel(entry.model.id))
+		.filter((entry) => def.isChatModel(entry.model.id, entry.model.name))
 		.map((entry) => ({ ...entry.model, contextWindowSource: "catalog" as const }));
 	return enrichModelsFromCatalog(catalog, def.id, models);
 }

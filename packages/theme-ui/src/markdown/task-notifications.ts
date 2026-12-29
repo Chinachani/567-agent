@@ -80,7 +80,12 @@ export function projectTaskNotifications(
 	const opening = /^ {0,3}<task-notification>/gm;
 	const candidates = [...text.matchAll(opening)];
 	if (!candidates.length) return text;
-	const protectedRanges = codeRanges(text);
+	let protectedRanges: ReturnType<typeof codeRanges>;
+	try {
+		protectedRanges = codeRanges(text);
+	} catch {
+		return text;
+	}
 	let result = "";
 	let copiedThrough = 0;
 	let examinedThrough = 0;

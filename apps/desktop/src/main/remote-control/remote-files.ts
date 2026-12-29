@@ -1,5 +1,7 @@
+import { createHash } from "node:crypto";
 import type { RemoteFileChunk, RemoteFileEntry, RemoteFileInfo } from "@567agent/remote-control";
 import { REMOTE_FILE_CHUNK_BYTES, REMOTE_MAX_FILE_BYTES } from "@567agent/remote-control";
+import { isSshProjectUri } from "@567agent/ssh-transport/project-uri";
 import type { FsEntry } from "../../preload/fs-types.js";
 import type { PreviewFileSource } from "../filesystem/preview-file-source.js";
 import { RemoteOperationError } from "./remote-error-mapping.js";
@@ -43,6 +45,7 @@ const CACHE_ENTRIES = 4;
 const CACHE_TTL_MS = 60_000;
 /** Largest image read before scaling; the desktop's own binary preview limit. */
 const MAX_IMAGE_SOURCE_BYTES = 32 * 1024 * 1024;
+const MAX_ORIGINAL_BYTES = 1024 * 1024 * 1024;
 const SCALABLE_IMAGES = new Set(["png", "jpg", "jpeg", "heic", "heif", "tif", "tiff", "bmp", "webp"]);
 const HIDDEN_FILES = new Set([".DS_Store", "Thumbs.db", "desktop.ini"]);
 
@@ -182,6 +185,9 @@ export class RemoteFiles {
 				isDirectory: entry.isDirectory,
 				size: entry.isDirectory ? 0 : entry.size,
 				modifiedAt: entry.modifiedAt,
+				...(!entry.isDirectory && !isSshProjectUri(cwd) && entry.size > 0 && entry.size <= MAX_ORIGINAL_BYTES
+					? { canSaveOriginal: true }
+					: {}),
 			})),
 		};
 	}
@@ -220,6 +226,33 @@ export class RemoteFiles {
 		if (!stats.isFile) throw new RemoteOperationError("invalid_frame", "Path is a folder");
 		if (typeof request.modifiedAt === "number" && request.modifiedAt !== stats.modifiedAt) {
 			throw new RemoteOperationError("file_changed", "The file changed while it was being read", true);
+		}
+		if (request.original === true) {
+			if (!source.readRange || !isInsideSessionDirectory(target, context)) throw forbidden();
+			if (stats.size > MAX_ORIGINAL_BYTES) throw tooLarge();
+			if (offset >= stats.size || request.modifiedAt !== stats.modifiedAt)
+				throw new RemoteOperationError("invalid_frame", "Invalid original file range");
+			const [real, root] = await Promise.all([this.options.fs.realpath(target), this.options.fs.realpath(cwd)]);
+			if (!isInsideSessionDirectory(real, { ...context, cwd: root }) || isBlockedForPhone(real, context))
+				throw forbidden();
+			const count = Math.min(length, stats.size - offset);
+			const bytes = await source.readRange(offset, count);
+			const after = await this.statOf(source);
+			if (
+				!after.isFile ||
+				after.size !== stats.size ||
+				after.modifiedAt !== stats.modifiedAt ||
+				bytes.length !== count
+			)
+				throw new RemoteOperationError("file_changed", "The file changed during download", true);
+			return {
+				data: bytes.toString("base64"),
+				originalSha256: createHash("sha256").update(bytes).digest("hex"),
+				offset,
+				totalSize: stats.size,
+				modifiedAt: stats.modifiedAt,
+				mimeType: remoteMimeType(baseName(target)),
+			};
 		}
 		const content = await this.prepare(target, source, stats);
 		if (offset > content.bytes.byteLength) throw new RemoteOperationError("invalid_frame", "offset is past the end");

@@ -18,6 +18,7 @@ export const REMOTE_REQUEST_METHODS = [
 	"file.read",
 	"session.list",
 	"session.results.list",
+	"session.file.transfer.start",
 	"session.file.transfer.finish",
 	"session.delete",
 	"session.delete.empty",

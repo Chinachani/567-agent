@@ -1,5 +1,5 @@
 import type { ModelsConfigData } from "@preload/api-types/models";
-import { isImageOnlyGroup, modelOutputKind } from "../../../shared/model-output-kind";
+import { isImageOnlyGroup, supportsConversation } from "../../../shared/model-output-kind";
 
 type Provider = ModelsConfigData["providers"][string];
 
@@ -18,13 +18,13 @@ export function isDrawingProvider(id: string, provider?: Provider): boolean {
 }
 
 /** Old selections can outlive their catalog entry. Preserve the full path after the provider. */
-export function isDrawingModelKey(
+export function isNonChatModelKey(
 	key: string,
 	config?: ModelsConfigData | null,
 	remote?: Record<string, unknown>,
 ): boolean {
 	const slash = key.indexOf("/");
-	if (slash < 1) return modelOutputKind(key) === "image-only";
+	if (slash < 1) return !supportsConversation(key);
 	const providerId = key.slice(0, slash);
 	const id = key.slice(slash + 1);
 	const local = config?.providers[providerId];
@@ -33,6 +33,6 @@ export function isDrawingModelKey(
 	return (
 		isDrawingProvider(providerId, local) ||
 		(!model && isDrawingProvider(providerId, provider)) ||
-		modelOutputKind(id, model ?? provider?.models?.find((entry) => entry.id === id)) === "image-only"
+		!supportsConversation(id, model ?? provider?.models?.find((entry) => entry.id === id))
 	);
 }

@@ -12,4 +12,5 @@ export interface PreviewFileSource {
 	stat(): Promise<{ readonly size: number; readonly isFile: boolean; readonly modifiedAt: number } | null>;
 	read(): Promise<Buffer>;
 	readHead(byteCount: number): Promise<Buffer>;
+	readRange?(offset: number, byteCount: number): Promise<Buffer>;
 }

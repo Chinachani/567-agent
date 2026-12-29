@@ -1,11 +1,11 @@
-import ReactMarkdown from "react-markdown";
+import { SafeMarkdown } from "../markdown/SafeMarkdown";
 import remarkGfm from "remark-gfm";
 
 /** Update notes share typography and deliberately omit remote images and raw HTML. */
 export function ReleaseNoteMarkdown({ body, onOpenUrl }: { body: string; onOpenUrl?: (url: string) => void }) {
 	return (
 		<div className="min-w-0 break-words text-[13px]">
-			<ReactMarkdown
+			<SafeMarkdown
 				remarkPlugins={[remarkGfm]}
 				urlTransform={(url) => (/^https?:\/\//i.test(url) ? url : "")}
 				components={{
@@ -56,7 +56,7 @@ export function ReleaseNoteMarkdown({ body, onOpenUrl }: { body: string; onOpenU
 				}}
 			>
 				{body}
-			</ReactMarkdown>
+			</SafeMarkdown>
 		</div>
 	);
 }

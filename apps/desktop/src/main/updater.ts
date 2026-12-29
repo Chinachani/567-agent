@@ -3,13 +3,11 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getAgent567HomePath } from "@567agent/action-rpc";
-import { app, autoUpdater as nativeAutoUpdater, powerMonitor, shell } from "electron";
+import { app, autoUpdater as nativeAutoUpdater, powerMonitor, session, shell } from "electron";
 import type { AppUpdater } from "electron-updater";
 import electronUpdater from "electron-updater";
-import { resolveGitHubUpdateProxyPrefix } from "../shared/github-download-source.js";
 import { getApplicationCacheService } from "./cache/application-cache-service.js";
 import { readConfigSync, updateDesktopConfig } from "./config/desktop-config-store.js";
-import { discoverGitHubProxyPrefix } from "./github-proxy-discovery.js";
 import { mainT } from "./i18n/index.js";
 import {
 	InnoWindowsUpdateController,
@@ -21,6 +19,7 @@ import { getMacInstallerJobLabel, handOffToInstaller } from "./mac-installer-han
 import { runQuitCleanup } from "./quit-cleanup.js";
 import { installUpdateDownloader, UpdateDownloader, type UpdaterDownloadExecutor } from "./update-download.js";
 import { fetchUpdatePackage } from "./update-download-network.js";
+import { installOfficialManifestReader, type ManifestExecutor } from "./update-manifest.js";
 import { markPendingUpdateRelaunch } from "./update-relaunch-marker.js";
 import { UpdateReleaseHistoryService } from "./update-release-history.js";
 import { ElectronUpdaterEngine } from "./updater-engine.js";
@@ -46,20 +45,21 @@ const autoUpdater: AppUpdater =
 	process.platform === "win32" && app.isPackaged ? new WindowsDataUpdater() : defaultAutoUpdater;
 
 // The packaged provider owns the release version and hashes. Mirrors only receive public installer requests.
-const fullDownloadExecutor = (autoUpdater as unknown as { httpExecutor: UpdaterDownloadExecutor }).httpExecutor;
+const fullDownloadExecutor = (autoUpdater as unknown as { httpExecutor: UpdaterDownloadExecutor & ManifestExecutor })
+	.httpExecutor;
+let fullDownloader: UpdateDownloader | undefined;
 if (app.isPackaged && fullDownloadExecutor) {
-	const { updateSource = "github", updateProxyUrl } = readConfigSync();
-	const fixed = resolveGitHubUpdateProxyPrefix(updateSource, updateProxyUrl);
-	const accelerate = process.env.AGENT567_E2E !== "1" && (updateSource === "auto" || fixed !== null);
-	if (accelerate) autoUpdater.disableDifferentialDownload = true;
-	installUpdateDownloader(
-		fullDownloadExecutor,
-		new UpdateDownloader(
-			getApplicationCacheService().namespace("update-downloads").rootDir,
-			fetchUpdatePackage,
-			accelerate ? (asset, signal) => discoverGitHubProxyPrefix(asset, signal, fixed ?? undefined) : undefined,
-		),
+	fullDownloader = new UpdateDownloader(
+		getApplicationCacheService().namespace("update-downloads").rootDir,
+		fetchUpdatePackage,
+		process.env.AGENT567_E2E === "1" ? undefined : readConfigSync,
 	);
+	installUpdateDownloader(fullDownloadExecutor, fullDownloader);
+	if (process.env.AGENT567_E2E !== "1") {
+		installOfficialManifestReader(fullDownloadExecutor, (url, init) =>
+			session.fromPartition("electron-updater", { cache: false }).fetch(url, init),
+		);
+	}
 }
 
 /**
@@ -187,10 +187,13 @@ const finalizeQuit = async () => {
 		app.exit(0);
 	}
 };
-const updaterEngine = new ElectronUpdaterEngine(autoUpdater, innoWindowsUpdate, nativeMacUpdateEvents, {
-	prepare: prepareQuit,
-	finalize: finalizeQuit,
-});
+const updaterEngine = new ElectronUpdaterEngine(
+	autoUpdater,
+	innoWindowsUpdate,
+	nativeMacUpdateEvents,
+	{ prepare: prepareQuit, finalize: finalizeQuit },
+	fullDownloader,
+);
 // powerMonitor 只能在 app ready 之后订阅，因此这里只传订阅函数，
 // 由 UpdaterService.onAppReady() 在合适的时机调用。
 const systemEvents = {

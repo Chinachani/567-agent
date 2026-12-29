@@ -9,6 +9,14 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 class ErrorMapperTest {
+    @Test
+    fun fileFormatRejectionSuggestsChangingModelAndKeepsOtherErrorsSpecific() {
+        val error = ErrorMapper.from(Agent567Exception.Api(400, null, "Invalid value: 'input_file'"))
+        assertEquals("模型无法读取这个文件", error.title)
+        assertEquals(UiErrorAction.None, error.action)
+        assertEquals("请求失败", ErrorMapper.from(Agent567Exception.Api(400, null, "Missing input_file filename")).title)
+    }
+
     @Test fun contextLimitOpensContextManagementWithoutRetrying() {
         val ui = ErrorMapper.from(Agent567Exception.Api(400, null,
             "The input token count exceeds the maximum number of tokens allowed 1048576."))

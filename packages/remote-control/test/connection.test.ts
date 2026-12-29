@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { FakeTransport, RemoteConnection, RemoteEventJournal } from "../src/index.js";
+import {
+	FakeTransport,
+	RemoteConnection,
+	RemoteEventJournal,
+	type RemoteFrame,
+	type RemoteTransportHandlers,
+} from "../src/index.js";
 
 const capabilities = { chat: true, sessionRead: true } as const;
 
@@ -33,6 +39,87 @@ async function connectClient(
 }
 
 describe("RemoteConnection", () => {
+	it("releases the transport after a failed hello so the next connection can open", async () => {
+		let opened = false;
+		let failHello = true;
+		const connection = new RemoteConnection(
+			{
+				async connect() {
+					if (opened) throw new Error("still open");
+					opened = true;
+				},
+				async send() {
+					if (failHello) throw new Error("hello failed");
+				},
+				async close() {
+					opened = false;
+				},
+			},
+			{ role: "mobile", deviceId: "phone", deviceName: "Phone", capabilities },
+		);
+		await expect(connection.connect()).rejects.toThrow("hello failed");
+		expect(connection.getSnapshot().state).toBe("failed");
+		failHello = false;
+		await connection.connect();
+		expect(connection.getSnapshot().state).toBe("reconnecting");
+		await connection.close();
+	});
+
+	it("isolates a replacement handshake and its requests from callbacks on the old transport", async () => {
+		const attempts: RemoteTransportHandlers[] = [];
+		const sent: RemoteFrame[] = [];
+		const connection = new RemoteConnection(
+			{
+				async connect(handlers) {
+					attempts.push(handlers);
+				},
+				async send(frame) {
+					sent.push(frame);
+				},
+				async close() {},
+			},
+			{ role: "mobile", deviceId: "phone", connectionId: "same", deviceName: "Phone", capabilities },
+		);
+		const ack = { type: "hello_ack", protocolVersion: 1, connectionId: "same", peerDeviceId: "peer" } as const;
+		await connection.connect();
+		const old = attempts[0];
+		old.onClose();
+		await Promise.all([connection.connect(), connection.connect()]);
+		expect(attempts).toHaveLength(2);
+		old.onFrame(ack);
+		expect(connection.getSnapshot().state).toBe("reconnecting");
+		attempts[1].onFrame(ack);
+		const pending = connection.request("diagnostics.snapshot");
+		const request = sent.at(-1);
+		if (request?.type !== "request") throw new Error("missing request");
+		const response = { type: "response", requestId: request.requestId, success: true } as const;
+		old.onFrame({ ...response, payload: "old" });
+		old.onClose();
+		expect(connection.getSnapshot()).toMatchObject({ state: "online", pendingRequestCount: 1 });
+		attempts[1].onFrame({ ...response, payload: "new" });
+		await expect(pending).resolves.toBe("new");
+		await connection.close();
+	});
+
+	it("does not send hello after close while the transport is opening", async () => {
+		const sent: RemoteFrame[] = [];
+		const connection = new RemoteConnection(
+			{
+				async connect() {},
+				async send(frame) {
+					sent.push(frame);
+				},
+				async close() {},
+			},
+			{ role: "mobile", deviceId: "phone", deviceName: "Phone", capabilities },
+		);
+		const opening = connection.connect();
+		await connection.close();
+		await opening;
+		expect(sent).toEqual([]);
+		expect(connection.getSnapshot().state).toBe("closed");
+	});
+
 	it("closes an unrecoverable replay gap and starts a distinct publisher on reconnect", async () => {
 		const journal = new RemoteEventJournal("desktop-test", 256, 450);
 		const { mobileTransport, desktopTransport } = pair();

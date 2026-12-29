@@ -1,6 +1,7 @@
 import { desktopHostedRouteService } from "@shared/hosted-routes/hosted-route-service";
 import { readPreference, writePreference } from "@shared/lib/local-preferences";
 import {
+	abilityUpdateCountAtom,
 	pluginWorkspaceViewsAtom,
 	SIDEBAR_WIDTH_STORAGE_KEY,
 	sidebarFilterAtom,
@@ -197,7 +198,8 @@ export function useSidebarModel({
 	onCollapse,
 	floating = false,
 }: Pick<SidebarProps, "onCollapse" | "floating">): SidebarModel {
-	const { t } = useTranslation("project");
+	const { t } = useTranslation(["project", "abilities"]);
+	const updateCount = useAtomValue(abilityUpdateCountAtom);
 	const filter = useAtomValue(sidebarFilterAtom);
 	const navigate = useNavigate();
 	const matches = useMatches();
@@ -224,14 +226,21 @@ export function useSidebarModel({
 	/** 全部可用导航项（内置 + 插件工作区视图），按 key 索引；布局只存 key。 */
 	const navCatalog: SidebarNavItem[] = useMemo(
 		() => [
-			...BUILTIN_NAV_ITEMS.map((item) =>
-				toNavItem(
+			...BUILTIN_NAV_ITEMS.map((item) => {
+				const label = t(item.labelKey);
+				if (item.type === "route" && item.path === "/abilities" && updateCount > 0) {
+					return {
+						...toNavItem(item, label, currentPath, { kind: "count", count: updateCount }),
+						title: `${label} · ${t("abilities:updates.count", { count: updateCount })}`,
+					};
+				}
+				return toNavItem(
 					item,
-					t(item.labelKey),
+					label,
 					currentPath,
 					"badgeKey" in item ? { kind: "text", text: t(item.badgeKey) } : undefined,
-				),
-			),
+				);
+			}),
 			// sidebar:false 的视图不占导航位，作为「设置」中的一级入口。
 			...sortWorkspaceViews(workspaceViews.filter((view) => view.sidebar)).map((view) =>
 				toWorkspaceNavItem(
@@ -247,7 +256,7 @@ export function useSidebarModel({
 				),
 			),
 		],
-		[currentPath, resolvePluginText, t, workspaceViews],
+		[currentPath, resolvePluginText, t, updateCount, workspaceViews],
 	);
 
 	const [storedLayout, setStoredLayout] = useState<SidebarNavLayout>(loadStoredNavLayout);

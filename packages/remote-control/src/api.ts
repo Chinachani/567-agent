@@ -174,6 +174,8 @@ export const REMOTE_MAX_UPLOAD_BYTES = 700 * 1024;
  * (ADR-0139).
  */
 export interface RemoteFileEntry {
+	/** Explicit save of the unscaled original via bounded file.read requests. */
+	readonly canSaveOriginal?: boolean;
 	readonly name: string;
 	readonly path: string;
 	readonly isDirectory: boolean;
@@ -191,6 +193,7 @@ export interface RemoteFileInfo extends RemoteFileEntry {
 
 /** One chunk of `file.read`. */
 export interface RemoteFileChunk {
+	readonly originalSha256?: string;
 	/** base64 of at most `REMOTE_FILE_CHUNK_BYTES`. */
 	readonly data: string;
 	readonly offset: number;
@@ -300,7 +303,12 @@ export interface RemoteDiagnosticsSnapshot extends RemoteDeviceStatus {
 
 export interface RemoteRequestPayloads {
 	readonly "session.results.list": undefined;
-	readonly "session.file.transfer.finish": { readonly transferId: string };
+	readonly "session.file.transfer.start": {
+		readonly transferId: string;
+		readonly fileName: string;
+		readonly totalBytes: number;
+	};
+	readonly "session.file.transfer.finish": { readonly transferId: string; readonly sha256?: string };
 	readonly "session.draft.append": RemoteSessionDraftAppendPayload;
 	readonly "project.list": undefined;
 	readonly "session.list": { readonly projectCwd?: string; readonly limit?: number } | undefined;
@@ -341,6 +349,7 @@ export interface RemoteRequestPayloads {
 	/** `path` may be a link exactly as the assistant wrote it: relative, absolute, `~/…` or `file://`. */
 	readonly "file.stat": { readonly path: string };
 	readonly "file.read": {
+		readonly original?: boolean;
 		readonly path: string;
 		readonly offset: number;
 		/** Defaults to, and is capped at, `REMOTE_FILE_CHUNK_BYTES`. */
@@ -364,6 +373,7 @@ export interface RemoteRequestPayloads {
 }
 
 export interface RemoteResponsePayloads {
+	readonly "session.file.transfer.start": { readonly accepted: true; readonly nextChunkIndex: 0 };
 	readonly "session.file.transfer.finish": { readonly path: string; readonly sizeBytes: number };
 	readonly "session.draft.append": RemoteSessionDraftAppendResult;
 	readonly "session.results.list": {
@@ -687,6 +697,7 @@ function readFileEntry(value: unknown): RemoteFileEntry | undefined {
 		name,
 		path,
 		isDirectory: value.isDirectory === true,
+		...(value.canSaveOriginal === true ? { canSaveOriginal: true } : {}),
 		size: num(value.size) ?? 0,
 		modifiedAt: num(value.modifiedAt) ?? 0,
 	};
@@ -718,6 +729,7 @@ export function readFileChunk(value: unknown): RemoteFileChunk | undefined {
 		data,
 		offset,
 		totalSize,
+		...(typeof value.originalSha256 === "string" ? { originalSha256: value.originalSha256 } : {}),
 		modifiedAt: num(value.modifiedAt) ?? 0,
 		mimeType: str(value.mimeType) ?? "application/octet-stream",
 	};

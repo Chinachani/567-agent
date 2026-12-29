@@ -7,6 +7,39 @@ import kotlin.test.assertIs
 import kotlin.test.assertNull
 
 class OpenAiSseParserTest {
+    @Test
+    fun mixedTextUsageAndOutOfOrderCallsAreDeliveredOnce() {
+        val parser = OpenAiSseStreamParser()
+        val calls = """[{"index":1,"id":"b","function":{"name":"second","arguments":"{}"}},{"index":0,"id":"a","function":{"name":"first","arguments":"{}"}}]"""
+        val delta = """{"content":"checking","tool_calls":$calls}"""
+        val frame = """{"choices":[{"delta":$delta,"finish_reason":"tool_calls"}],"usage":{"total_tokens":12}}"""
+        val events = parser.parseLine("data: $frame") + parser.parseLine("data: [DONE]")
+        assertEquals("checking", events.filterIsInstance<ChatStreamEvent.Delta>().single().text)
+        assertEquals(listOf("a", "b"), events.filterIsInstance<ChatStreamEvent.Tool>().map { it.toolCallId })
+        assertEquals(listOf("a", "b"), parser.completedToolCalls().map { it.id })
+        assertEquals(12, events.filterIsInstance<ChatStreamEvent.Finished>().single().usage?.totalTokens)
+    }
+
+    @Test
+    fun bufferedToolMessagesPreserveAccompanyingTextAndSkipNullContent() {
+        val call = """{"id":"a","function":{"name":"first","arguments":"{}"}}"""
+        for (content in listOf("null", """[{"type":"text","text":"checking"}]""")) {
+            val message = """{"content":$content,"tool_calls":[$call]}"""
+            val events = OpenAiSseParser.parseNonStreamJson("""{"choices":[{"message":$message}]}""")
+            assertEquals(if (content == "null") null else "checking", events.filterIsInstance<ChatStreamEvent.Delta>().singleOrNull()?.text)
+            assertEquals("a", events.filterIsInstance<ChatStreamEvent.Tool>().single().toolCallId)
+        }
+    }
+
+    @Test
+    fun negativeToolIndexCannotEnterReplay() {
+        val parser = OpenAiSseStreamParser()
+        val invalid = """{"index":-1,"id":"a","function":{"name":"first","arguments":"{}"}}"""
+        val events = parser.parseLine("""data: {"choices":[{"delta":{"tool_calls":[$invalid]},"finish_reason":"tool_calls"}]}""")
+        assertIs<ChatStreamEvent.Error>(events.single())
+        assertEquals(emptyList(), parser.completedToolCalls())
+    }
+
     @Test fun bufferedResponseIncludesLengthStopBeforeDone() {
         val events = OpenAiSseParser.parseNonStreamJson("""{"choices":[{"message":{"content":"partial"},"finish_reason":"length"}]}""")
         assertEquals(listOf(ChatStreamEvent.Delta("partial"), ChatStreamEvent.Finished("length"), ChatStreamEvent.Done), events)
@@ -71,6 +104,52 @@ class OpenAiSseParserTest {
                 assertNull(call.phaseLabel)
             }
         }
+    }
+
+    @Test
+    fun interruptedAndDuplicateCallsNeverBecomeExecutable() {
+        val call = """{"index":0,"id":"a","function":{"name":"run","arguments":"{}"}}"""
+        val duplicate = call.replace("\"index\":0", "\"index\":1")
+        val cases = listOf(
+            "length" to call,
+            "content_filter" to call,
+            "tool_calls" to "$call,$duplicate",
+            "tool_calls" to call.replace("{}", "{unquoted:value}"),
+        )
+        for ((reason, calls) in cases) {
+            val parser = OpenAiSseStreamParser()
+            val frame = """{"choices":[{"delta":{"tool_calls":[$calls]},"finish_reason":"$reason"}]}"""
+            assertIs<ChatStreamEvent.Error>(parser.parseLine("data: $frame").single(), reason)
+            assertEquals(listOf(ChatStreamEvent.Done), parser.parseLine("data: [DONE]"))
+            assertEquals(emptyList(), parser.completedToolCalls())
+            val buffered = frame.replace("\"delta\"", "\"message\"")
+            assertIs<ChatStreamEvent.Error>(OpenAiSseParser.parseNonStreamJson(buffered).single(), reason)
+        }
+    }
+
+    @Test
+    fun conflictingIdentityAtOneIndexCannotJoinTwoCalls() {
+        val parser = OpenAiSseStreamParser()
+        val start = """{"index":0,"id":"a","function":{"name":"read","arguments":"{"}}"""
+        val end = """{"index":0,"id":"b","function":{"name":"write","arguments":"}"}}"""
+        parser.parseLine("""data: {"choices":[{"delta":{"tool_calls":[$start]}}]}""")
+        val result = parser.parseLine("""data: {"choices":[{"delta":{"tool_calls":[$end]},"finish_reason":"tool_calls"}]}""")
+        assertIs<ChatStreamEvent.Error>(result.single())
+        assertEquals(emptyList(), parser.completedToolCalls())
+    }
+
+    @Test
+    fun parallelToolCallsKeepTheirOwnInterleavedArguments() {
+        val parser = OpenAiSseStreamParser()
+        val start = """[{"index":0,"id":"a","function":{"name":"run","arguments":"{"}},{"index":1,"id":"b","function":{"name":"run","arguments":"{"}}]"""
+        val end = """[{"index":1,"function":{"arguments":"\"n\":2}"}},{"index":0,"function":{"arguments":"\"n\":1}"}}]"""
+        assertEquals(emptyList(), parser.parseLine("""data: {"choices":[{"delta":{"tool_calls":$start}}]}"""))
+        val result = parser.parseLine("""data: {"choices":[{"delta":{"tool_calls":$end},"finish_reason":"tool_calls"}]}""")
+        assertEquals(2, result.filterIsInstance<ChatStreamEvent.Tool>().size)
+        assertEquals(
+            mapOf("a" to """{"n":1}""", "b" to """{"n":2}"""),
+            parser.completedToolCalls().associate { it.id to it.arguments },
+        )
     }
 
     @Test

@@ -31,18 +31,21 @@ import org.agent567.android.ui.i18n.Str
 import org.json.JSONObject
 import org.agent567.android.AppVersion
 import org.agent567.android.core.updates.ApkUpdateIdentity
-import org.agent567.android.core.updates.validateApkUpdate
+import org.agent567.android.core.updates.RELEASE_PACKAGE
+import org.agent567.android.core.updates.validateReleaseApk
 
 internal object AndroidUpdateDownloadStore {
     private val mutable = MutableStateFlow(UpdateDownloadState())
     val state = mutable.asStateFlow()
     private var initialized = false
+    private var saveOnly = false
     var spec: ApkDownloadSpec? = null
         private set
 
     @Synchronized fun initialize(context: Context) {
         if (initialized) return
         initialized = true
+        saveOnly = context.packageName != RELEASE_PACKAGE
         val saved = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).getString("spec", null) ?: return
         val restored = runCatching {
             val json = JSONObject(saved)
@@ -54,7 +57,7 @@ internal object AndroidUpdateDownloadStore {
         }
         spec = restored
         // A process restart never starts a transfer or installs a package by itself.
-        mutable.value = UpdateDownloadState(UpdateDownloadPhase.Paused, restored.version, totalBytes = restored.expectedBytes)
+        update(UpdateDownloadState(UpdateDownloadPhase.Paused, restored.version, totalBytes = restored.expectedBytes))
     }
 
     @Synchronized fun save(context: Context, value: ApkDownloadSpec) {
@@ -66,7 +69,7 @@ internal object AndroidUpdateDownloadStore {
         spec = value
     }
 
-    fun update(value: UpdateDownloadState) { mutable.value = value }
+    fun update(value: UpdateDownloadState) { mutable.value = value.copy(saveOnly = saveOnly) }
     fun fail(message: String) { mutable.value = mutable.value.copy(phase = UpdateDownloadPhase.Error, error = message) }
     fun directory(context: Context) = File(context.filesDir, "updates")
     private const val PREFERENCES = "agent567-update-download"
@@ -117,7 +120,9 @@ class UpdateDownloadService : Service() {
             try {
                 val startedAt = android.os.SystemClock.elapsedRealtime()
                 var initialBytes: Long? = null
-                val file = downloader.download(spec) { progress ->
+                val source = intent?.getStringExtra(SOURCE)
+                val customPrefix = intent?.getStringExtra(CUSTOM_PREFIX)
+                val file = downloader.download(spec, source, customPrefix) { progress ->
                     if (AndroidUpdateDownloadStore.state.value.phase == UpdateDownloadPhase.Pausing) return@download
                     val baseline = initialBytes?.coerceAtMost(progress.downloadedBytes) ?: progress.downloadedBytes
                     initialBytes = baseline
@@ -128,7 +133,12 @@ class UpdateDownloadService : Service() {
                 coroutineContext.ensureActive()
                 AndroidUpdateDownloadStore.update(AndroidUpdateDownloadStore.state.value.copy(phase = UpdateDownloadPhase.Verifying))
                 notifyProgress(force = true)
-                withContext(Dispatchers.IO) { verifyApkIdentity(this@UpdateDownloadService, file) }
+                try {
+                    withContext(Dispatchers.IO) { verifyApkIdentity(this@UpdateDownloadService, file, spec.version) }
+                } catch (_: IllegalArgumentException) {
+                    AndroidUpdateDownloadStore.fail(Str.updateIdentityFailed)
+                    return@launch
+                }
                 coroutineContext.ensureActive()
                 AndroidUpdateDownloadStore.update(AndroidUpdateDownloadStore.state.value.copy(phase = UpdateDownloadPhase.Ready, error = null))
             } catch (error: CancellationException) {
@@ -177,7 +187,7 @@ class UpdateDownloadService : Service() {
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentTitle(Str.appName + " · " + Str.updateDownloadChannel)
             .setContentText(when (state.phase) {
-                UpdateDownloadPhase.Ready -> Str.updateDownloadReady
+                UpdateDownloadPhase.Ready -> if (state.saveOnly) Str.updateSaveReady else Str.updateDownloadReady
                 UpdateDownloadPhase.Paused -> Str.updateDownloadPaused
                 UpdateDownloadPhase.Pausing -> Str.updateDownloadPausing
                 UpdateDownloadPhase.Error -> state.error ?: Str.updateDownloadFailed
@@ -197,17 +207,19 @@ class UpdateDownloadService : Service() {
     }
 
     companion object {
+        const val SOURCE = "org.agent567.UPDATE_SOURCE"
+        const val CUSTOM_PREFIX = "org.agent567.UPDATE_CUSTOM_PREFIX"
         const val ACTION_PAUSE = "org.agent567.UPDATE_DOWNLOAD_PAUSE"
         private const val CHANNEL = "agent567-update-download"
         private const val NOTIFICATION_ID = 56701
     }
 }
 
-/** Check the same application and current signing identity before handing a file to Android. */
+/** Only the release build can hand a verified update to the package installer. */
 @Suppress("DEPRECATION")
-internal fun verifyApkIdentity(context: Context, apk: File) {
+internal fun verifyApkIdentity(context: Context, apk: File, version: String) {
     val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
-    val archive = context.packageManager.getPackageArchiveInfo(apk.absolutePath, flags) ?: error("Invalid APK archive")
+    val archive = requireNotNull(context.packageManager.getPackageArchiveInfo(apk.absolutePath, flags))
     val installed = context.packageManager.getPackageInfo(context.packageName, flags)
     val incomingCode = if (Build.VERSION.SDK_INT >= 28) archive.longVersionCode else archive.versionCode.toLong()
     val installedCode = if (Build.VERSION.SDK_INT >= 28) installed.longVersionCode else installed.versionCode.toLong()
@@ -216,8 +228,10 @@ internal fun verifyApkIdentity(context: Context, apk: File) {
     fun signers(signatures: Array<android.content.pm.Signature>?): Set<String> = signatures.orEmpty().map {
         MessageDigest.getInstance("SHA-256").digest(it.toByteArray()).joinToString("") { byte -> "%02x".format(byte) }
     }.toSet()
-    validateApkUpdate(
+    validateReleaseApk(
         ApkUpdateIdentity(context.packageName, installedCode, signers(current)),
         ApkUpdateIdentity(archive.packageName, incomingCode, signers(incoming)),
+        version,
+        archive.versionName,
     )
 }

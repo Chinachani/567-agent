@@ -225,6 +225,21 @@ export function openPreviewSource(filePath: string): PreviewFileSource {
 	if (isSshProjectUri(filePath)) return openRemotePreviewSource(filePath);
 	assertPathReadableForPreview(filePath);
 	const resolved = resolve(filePath);
+	const readRange = async (offset: number, byteCount: number) => {
+		const buffer = Buffer.allocUnsafe(byteCount);
+		const handle = await open(resolved, "r");
+		try {
+			let filled = 0;
+			while (filled < byteCount) {
+				const { bytesRead } = await handle.read(buffer, filled, byteCount - filled, offset + filled);
+				if (!bytesRead) break;
+				filled += bytesRead;
+			}
+			return buffer.subarray(0, filled);
+		} finally {
+			await handle.close();
+		}
+	};
 	return {
 		path: resolved,
 		stat: async () => {
@@ -237,16 +252,8 @@ export function openPreviewSource(filePath: string): PreviewFileSource {
 			}
 		},
 		read: () => readFile(resolved),
-		readHead: async (byteCount) => {
-			const buffer = Buffer.allocUnsafe(byteCount);
-			const handle = await open(resolved, "r");
-			try {
-				const { bytesRead } = await handle.read(buffer, 0, byteCount, 0);
-				return buffer.subarray(0, bytesRead);
-			} finally {
-				await handle.close();
-			}
-		},
+		readRange,
+		readHead: (byteCount) => readRange(0, byteCount),
 	};
 }
 

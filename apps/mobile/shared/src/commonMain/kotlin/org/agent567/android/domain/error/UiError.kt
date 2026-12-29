@@ -137,6 +137,13 @@ object ErrorMapper {
             action = UiErrorAction.OpenContext,
             technicalCode = code,
         )
+        if (e.httpStatus in setOf(400, 415, 422) && isFileFormatRejection(e.message)) {
+            return UiError(
+                title = "模型无法读取这个文件",
+                message = "请换用支持该格式的模型，或把文件转为文本后再发送。",
+                technicalCode = code,
+            )
+        }
         return when (code) {
             40301 ->
                 UiError(
@@ -201,6 +208,13 @@ object ErrorMapper {
                     technicalCode = code,
                 )
         }
+    }
+
+    private fun isFileFormatRejection(message: String): Boolean {
+        val detail = message.lowercase()
+        return "unsupported file type" in detail || "unsupported file format" in detail ||
+            "不支持该文件格式" in detail || "不支持的文件类型" in detail ||
+            ("input_file" in detail && ("not supported" in detail || "unsupported" in detail || "invalid value" in detail))
     }
 }
 

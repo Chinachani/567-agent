@@ -33,6 +33,7 @@ export interface ModelsConfigData {
 				modelId?: string;
 				name?: string;
 				api?: string;
+				readonly automaticApi?: string;
 				reasoning?: boolean;
 				reasoningLevels?: string[];
 				defaultReasoningLevel?: string;

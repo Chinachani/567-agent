@@ -224,6 +224,60 @@ class RelayRemoteConversationGatewayTest {
     }
 
     @Test
+    fun disconnectDuringHandshakeDoesNotSendHelloOrFallBackToAnotherTarget() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val transport = FakeGatewayTransport(connectGate = gate)
+        var attempts = 0
+        val gateway = RelayRemoteConversationGateway(scope = backgroundScope, transportFactory = {
+            attempts++
+            if (attempts == 1) transport else FakeGatewayTransport()
+        })
+        val opening = async { gateway.connect(listOf("fake-first", "fake-second")) }
+        runCurrent()
+        assertEquals(1, attempts)
+        gateway.disconnect("desktop-1")
+        gate.complete(Unit)
+        assertFalse(opening.await())
+        assertNull(transport.mobileDeviceId)
+        assertEquals(1, attempts)
+        assertTrue(gateway.devices.value.isEmpty())
+    }
+
+    @Test
+    fun replacedHandshakeCannotClearTheNewDevice() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val gateway = RelayRemoteConversationGateway(scope = backgroundScope, transportFactory = { url ->
+            FakeGatewayTransport(connectGate = gate.takeIf { "old" in url })
+        })
+        val opening = async { gateway.connect("fake-old") }
+        runCurrent()
+        assertTrue(gateway.connect("fake-new"))
+        gate.complete(Unit)
+        assertFalse(opening.await())
+        assertEquals(DeviceStatus.Online, gateway.devices.value.single().status)
+        assertNotNull(gateway.listDesktopSessions("desktop-1"))
+        gateway.disconnect("desktop-1")
+    }
+
+    @Test
+    fun dropDuringInitialDiagnosticsStaysConnectingUntilTheNextHandshake() = runTest {
+        val transports = mutableListOf<FakeGatewayTransport>()
+        val gateway = RelayRemoteConversationGateway(
+            scope = backgroundScope,
+            transportFactory = {
+                FakeGatewayTransport(dropOnDiagnostics = transports.isEmpty()).also(transports::add)
+            },
+        )
+        gateway.connect("fake-relay")
+        assertEquals(DeviceStatus.Connecting, gateway.devices.value.single().status)
+        advanceTimeBy(1_000L)
+        runCurrent()
+        assertEquals(2, transports.size)
+        assertEquals(DeviceStatus.Online, gateway.devices.value.single().status)
+        gateway.disconnect("desktop-1")
+    }
+
+    @Test
     fun reconnectsAutomaticallyAfterTransportDrop() =
         runTest {
             val transports = mutableListOf<FakeGatewayTransport>()
@@ -683,6 +737,7 @@ private class FakeGatewayTransport(
     private val thinkingEvent: Boolean = false,
     private val terminalErrorCode: String? = null,
     private val disconnectOnPrompt: Boolean = false,
+    private val dropOnDiagnostics: Boolean = false,
     private val acceptHello: Boolean = true,
     private val conditionalDeleteResult: Boolean = true,
     private val supportedMethods: List<String> = listOf("session.delete.empty"),
@@ -735,6 +790,10 @@ private class FakeGatewayTransport(
                     return
                 }
                 if (frame.method == org.agent567.android.domain.remote.protocol.RemoteRequestMethod.DiagnosticsSnapshot) {
+                    if (dropOnDiagnostics) {
+                        drop()
+                        return
+                    }
                     channel.send(
                         RemoteResponse(
                             requestId = frame.requestId,

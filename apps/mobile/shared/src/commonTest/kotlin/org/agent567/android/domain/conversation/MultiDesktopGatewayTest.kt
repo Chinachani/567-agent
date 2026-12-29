@@ -45,7 +45,9 @@ import org.agent567.android.domain.remote.protocol.RemoteRequest
 import org.agent567.android.domain.remote.protocol.RemoteRequestMethod
 import org.agent567.android.domain.remote.protocol.RemoteResponse
 import org.agent567.android.domain.session.ConversationOrigin
+import org.agent567.android.domain.session.RemoteSessionFile
 import org.agent567.android.domain.session.SessionStore
+import kotlin.io.encoding.Base64
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -377,6 +379,102 @@ class MultiDesktopGatewayTest {
     }
 
     @Test
+    fun downloadsOriginalThroughOneSessionAndStopsWhenItsDeviceDisconnects() = runTest {
+        val sessions = store()
+        val transport = DesktopTransport("files")
+        val gateway = gateway(sessions) { transport }
+        assertTrue(gateway.pair("one"))
+        val local = sessions.createSession(origin = ConversationOrigin.Desktop, remoteDeviceId = "shared", remoteSessionId = "chat")
+        val size = FILE_CHUNK_BYTES + 3
+        val file = RemoteSessionFile("doc", "doc", false, size.toLong(), 12.0, canSaveOriginal = true)
+        val received = mutableListOf<Int>()
+        gateway.saveDesktopOriginal(local.id, "chat", file) { received.add(it.size) }
+        assertEquals(listOf(FILE_CHUNK_BYTES, 3), received)
+        assertEquals(1, transport.requests.count { it.method == RemoteRequestMethod.SessionOpen })
+        val reads = transport.requests.filter { it.method == RemoteRequestMethod.SessionContext }
+        assertEquals(2, reads.size)
+        assertTrue(reads.all { it.sessionId == "chat" && it.payload!!.jsonObject["payload"]!!.jsonObject["original"] == JsonPrimitive(true) })
+        assertFailsWith<RemoteConversationException> {
+            gateway.saveDesktopOriginal(local.id, "chat", file) {
+                received.add(it.size)
+                gateway.disconnect("shared")
+            }
+        }
+        assertEquals(listOf(FILE_CHUNK_BYTES, 3, FILE_CHUNK_BYTES), received)
+        assertEquals(3, transport.requests.count { it.method == RemoteRequestMethod.SessionContext })
+    }
+
+    @Test
+    fun streamsLargeFilesOnceAndValidatesEachReceipt() = runTest {
+        val transport = DesktopTransport("files")
+        val bytes = ByteArray(PROMPT_ATTACHMENT_MAX_BYTES + 3) { (it % 251).toByte() }
+        transport.largeTransferSize = bytes.size
+        val gateway = gateway { transport }
+        assertTrue(gateway.pair("one"))
+        var opens = 0
+        var closed = false
+        val file = RemoteUploadSource("demo.zip", "application/zip", bytes.size) {
+            opens += 1
+            object : java.io.ByteArrayInputStream(bytes) {
+                override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                    require(buffer.size <= FILE_CHUNK_BYTES)
+                    return super.read(buffer, offset, minOf(length, 5000))
+                }
+                override fun close() {
+                    closed = true
+                }
+            }
+        }
+        val progress = mutableListOf<Int>()
+        val path = gateway.uploadDesktopFile("shared", "chat", file) { done, _ -> progress.add(done) }
+        assertEquals(".567agent/remote-attachments/files", path)
+        assertTrue(closed)
+        assertEquals(1, opens)
+        assertEquals(bytes.size, progress.last())
+        assertEquals(66, progress.size)
+        val finish = transport.requests.last { it.method == RemoteRequestMethod.SessionContext }.payload!!.jsonObject
+        assertEquals(JsonPrimitive("session.file.transfer.finish"), finish["extensionMethod"])
+        val sha = org.agent567.android.data.session.sha256MigrationArchive(bytes)
+        assertEquals(JsonPrimitive(sha), finish["payload"]!!.jsonObject["sha256"])
+        val chunks = transport.requests.filter { it.method == RemoteRequestMethod.SessionAttachmentTransferChunk }
+        assertEquals(65, chunks.size)
+        assertTrue(chunks.all { it.sessionId == "chat" })
+        assertEquals(4, chunks.last().payload!!.jsonObject["dataBase64"]!!.jsonPrimitive.content.length)
+        assertTrue(transport.requests.none { it.method == RemoteRequestMethod.SessionPrompt })
+        gateway.disconnect("shared")
+    }
+
+    @Test
+    fun rejectsOldReceiversBeforeOpeningAndCancelsWrongAcksOrChangedFiles() = runTest {
+        val size = PROMPT_ATTACHMENT_MAX_BYTES + 1
+        val source = RemoteUploadSource("test", "application/octet-stream", size) {
+            ByteArray(FILE_CHUNK_BYTES).inputStream()
+        }
+        val legacy = DesktopTransport("older")
+        val oldGateway = gateway { legacy }
+        assertTrue(oldGateway.pair("one"))
+        val unopened = RemoteUploadSource("test", "text/plain", size) { error("Unexpected read") }
+        assertFailsWith<RemoteConversationException> { oldGateway.uploadDesktopFile("shared", "chat", unopened) { _, _ -> } }
+        assertTrue(legacy.requests.none { it.method == RemoteRequestMethod.SessionAttachmentTransferChunk })
+        oldGateway.disconnect("shared")
+
+        val desktop = DesktopTransport("new")
+        desktop.largeTransferSize = size
+        val gateway = gateway { desktop }
+        assertTrue(gateway.pair("one"))
+        for (invalid in listOf(true, false)) {
+            desktop.badChunkAck = invalid
+            val progress = mutableListOf<Int>()
+            assertFailsWith<RemoteConversationException> {
+                gateway.uploadDesktopFile("shared", "chat", source) { done, _ -> progress.add(done) }
+            }
+            assertEquals(if (invalid) 0 else FILE_CHUNK_BYTES, progress.last())
+            assertEquals(RemoteRequestMethod.SessionAttachmentTransferCancel, desktop.requests.last().method)
+        }
+        gateway.disconnect("shared")
+    }
+
+    @Test
     fun identicalPeersKeepIndependentHistoryFilesTasksAndTurns() = runTest {
         val sessions = store()
         val first = DesktopTransport("first")
@@ -609,6 +707,8 @@ private class DesktopTransport(
     val modelSelections get() = requests.filter { it.method == RemoteRequestMethod.SessionModelSelect }
     var catalog = buildJsonObject {}
     var selectionReceipt: JsonObject? = null
+    var largeTransferSize: Int? = null
+    var badChunkAck = false
     var pendingQuestion: JsonElement? = null
     var onRespond: (RemoteRequest) -> RemoteResponse? = {
         RemoteResponse(it.requestId, success = true, payload = buildJsonObject { put("responded", true) })
@@ -666,7 +766,9 @@ private class DesktopTransport(
                     add(JsonPrimitive("session.results.list"))
                     add(JsonPrimitive("session.turn.read"))
                     add(JsonPrimitive("file.list"))
+                    add(JsonPrimitive("file.read"))
                     add(JsonPrimitive("session.attachment.transfer.start"))
+                    if (largeTransferSize != null) add(JsonPrimitive("session.file.transfer.start"))
                     add(JsonPrimitive("session.file.transfer.finish"))
                 })
             }
@@ -686,14 +788,32 @@ private class DesktopTransport(
                 put("state", "completed")
             }
             RemoteRequestMethod.SessionAttachmentTransferFinish -> put("attachmentId", label)
+            RemoteRequestMethod.SessionAttachmentTransferChunk -> {
+                val index = request.payload!!.jsonObject.getValue("index").jsonPrimitive.content.toInt()
+                put("nextChunkIndex", if (badChunkAck) index else index + 1)
+            }
             RemoteRequestMethod.SessionContext -> when (request.payload?.jsonObject?.get("extensionMethod")?.jsonPrimitive?.content) {
                 "file.list" -> {
                     put("path", label)
                     put("entries", buildJsonArray {})
                 }
+                "file.read" -> {
+                    val range = request.payload.jsonObject.getValue("payload").jsonObject
+                    val bytes = ByteArray(range.getValue("length").jsonPrimitive.content.toInt()) { 42 }
+                    put("data", Base64.encode(bytes))
+                    put("offset", range.getValue("offset"))
+                    put("totalSize", FILE_CHUNK_BYTES + 3)
+                    put("modifiedAt", 12.0)
+                    put("mimeType", "application/octet-stream")
+                    put("originalSha256", org.agent567.android.data.session.sha256MigrationArchive(bytes))
+                }
+                "session.file.transfer.start" -> {
+                    put("accepted", true)
+                    put("nextChunkIndex", 0)
+                }
                 "session.file.transfer.finish" -> {
                     put("path", ".567agent/remote-attachments/$label")
-                    put("sizeBytes", 1)
+                    put("sizeBytes", largeTransferSize ?: 1)
                 }
                 "session.results.list" -> put("tasks", buildJsonArray {
                     add(buildJsonObject {

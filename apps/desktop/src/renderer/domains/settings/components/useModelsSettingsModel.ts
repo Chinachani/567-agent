@@ -1,6 +1,6 @@
 import { api567StatusAtom } from "@domains/api567";
 import type { ModelsConfigData } from "@preload/api.js";
-import { isDrawingModelKey } from "@shared/lib/chat-model";
+import { isNonChatModelKey } from "@shared/lib/chat-model";
 import { waitForCommittedPaint } from "@shared/lib/committed-paint";
 import { confirmDialogAtom, remoteProvidersAtom } from "@shared/store/atoms";
 import { localModelsConfigAtom, modelCatalog } from "@shared/store/model-catalog";
@@ -216,7 +216,7 @@ export function useModelsSettingsModel(): ModelsSettingsModel {
 					typeof newConfig === "function" ? newConfig(await window.agent567.models.get()) : newConfig;
 				if (!resolved) return false;
 				const invalidDefault =
-					resolved.defaultModel && isDrawingModelKey(resolved.defaultModel, resolved, remoteProviders);
+					resolved.defaultModel && isNonChatModelKey(resolved.defaultModel, resolved, remoteProviders);
 				await window.agent567.models.set(invalidDefault ? { ...resolved, defaultModel: undefined } : resolved);
 				await modelCatalog.revalidate({ force: true, sources: ["local"] });
 				return true;
@@ -495,7 +495,7 @@ export function useModelsSettingsModel(): ModelsSettingsModel {
 			let nextDefault: string | undefined;
 			const saved = await saveConfig((current) => {
 				nextDefault = toggle && current.defaultModel === modelKey ? undefined : (modelKey ?? undefined);
-				if (nextDefault && isDrawingModelKey(nextDefault, current, remoteProviders)) return null;
+				if (nextDefault && isNonChatModelKey(nextDefault, current, remoteProviders)) return null;
 				return { ...current, defaultModel: nextDefault };
 			});
 			if (!saved) return;

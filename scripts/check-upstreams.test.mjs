@@ -158,6 +158,36 @@ describe("check-upstreams", () => {
 		});
 	});
 
+	it("checks only new commits after manual review and keeps the original pin available", async () => {
+		const reviewed = "d".repeat(40);
+		const entry = { ...source, reviewed };
+		const manifest = { sources: [entry] };
+		const calls = [];
+		const fetchImpl = async (url) => {
+			calls.push(url);
+			if (url === buildCommitApiUrl(entry.repository, entry.ref)) return jsonResponse({ sha: reviewed });
+			return jsonResponse({ status: "ahead", files: [{ filename: "packages/runtime-core/example.ts" }] });
+		};
+		const [incremental] = await checkUpstreams({ fetchImpl, manifest });
+		expect(calls).toHaveLength(1);
+		expect(incremental).toMatchObject({ pinned: source.pinned, comparedFrom: reviewed, status: "up-to-date" });
+		const [full] = await checkUpstreams({ fetchImpl, manifest, fromPin: true });
+		expect(full).toMatchObject({ pinned: source.pinned, comparedFrom: source.pinned, status: "high-value-update" });
+		expect(calls.at(-1)).toBe(buildCompareApiUrl(source.repository, source.pinned, reviewed));
+	});
+
+	it("rejects a malformed review checkpoint before making a comparison", async () => {
+		const manifest = { sources: [{ ...source, reviewed: "main" }] };
+		const [result] = await checkUpstreams({
+			manifest,
+			fetchImpl: () => {
+				throw new Error("Unexpected request");
+			},
+		});
+		expect(result.status).toBe("unavailable");
+		expect(result.error).toContain("Review checkpoint");
+	});
+
 	it("rejects a short manifest pin", async () => {
 		const shortPinManifest = { sources: [{ ...source, pinned: "a".repeat(39) }] };
 		const fetchImpl = async () => jsonResponse({ sha: "b".repeat(40) });

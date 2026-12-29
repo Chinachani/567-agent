@@ -336,6 +336,16 @@ describe("Anthropic native adapter", () => {
 			AI_ERROR_CODES.STREAM_PROTOCOL_FAILED,
 		],
 		[
+			"tool in a response cut off by max_tokens",
+			anthropicSse(anthropicSuccessfulRecords(undefined, "max_tokens")),
+			AI_ERROR_CODES.STREAM_PROTOCOL_FAILED,
+		],
+		[
+			"truncated tool input before content_block_stop",
+			anthropicSse(anthropicSuccessfulRecords('"partial')),
+			AI_ERROR_CODES.STREAM_PROTOCOL_FAILED,
+		],
+		[
 			"delta before message_start",
 			anthropicSse([
 				{
@@ -575,6 +585,16 @@ describe("Amazon Bedrock native adapter", () => {
 			AI_ERROR_CODES.STREAM_PROTOCOL_FAILED,
 		],
 		[
+			"tool in a response cut off by max_tokens",
+			bedrockSuccessfulEvents(undefined, "max_tokens"),
+			AI_ERROR_CODES.STREAM_PROTOCOL_FAILED,
+		],
+		[
+			"truncated tool input before contentBlockStop",
+			bedrockSuccessfulEvents('"partial'),
+			AI_ERROR_CODES.STREAM_PROTOCOL_FAILED,
+		],
+		[
 			"delta before messageStart",
 			[{ contentBlockDelta: { contentBlockIndex: 0, delta: { text: "bad" } } }],
 			AI_ERROR_CODES.STREAM_PROTOCOL_FAILED,
@@ -684,7 +704,10 @@ async function waitFor(predicate: () => boolean): Promise<void> {
 	throw new Error("Timed out waiting for test condition");
 }
 
-function anthropicSuccessfulRecords(): SseRecord[] {
+function anthropicSuccessfulRecords(
+	toolTail = '"test"}',
+	stopReason: "tool_use" | "max_tokens" = "tool_use",
+): SseRecord[] {
 	return [
 		anthropicMessageStart(),
 		{
@@ -728,10 +751,10 @@ function anthropicSuccessfulRecords(): SseRecord[] {
 		},
 		{
 			event: "content_block_delta",
-			data: { type: "content_block_delta", index: 2, delta: { type: "input_json_delta", partial_json: '"test"}' } },
+			data: { type: "content_block_delta", index: 2, delta: { type: "input_json_delta", partial_json: toolTail } },
 		},
 		{ event: "content_block_stop", data: { type: "content_block_stop", index: 2 } },
-		anthropicMessageDelta("tool_use"),
+		anthropicMessageDelta(stopReason),
 		{ event: "message_stop", data: { type: "message_stop" } },
 	];
 }
@@ -767,7 +790,7 @@ function anthropicTextStart(index: number): SseRecord {
 	};
 }
 
-function anthropicMessageDelta(stopReason: "end_turn" | "tool_use"): SseRecord {
+function anthropicMessageDelta(stopReason: "end_turn" | "tool_use" | "max_tokens"): SseRecord {
 	return {
 		event: "message_delta",
 		data: {
@@ -782,7 +805,7 @@ function anthropicSse(records: readonly SseRecord[]): Response {
 	return sseResponse(records);
 }
 
-function bedrockSuccessfulEvents(): unknown[] {
+function bedrockSuccessfulEvents(toolTail = '"test"}', stopReason = "tool_use"): unknown[] {
 	return [
 		{ messageStart: { role: "assistant" } },
 		{ contentBlockDelta: { contentBlockIndex: 0, delta: { reasoningContent: { text: "reason" } } } },
@@ -792,9 +815,9 @@ function bedrockSuccessfulEvents(): unknown[] {
 		{ contentBlockStop: { contentBlockIndex: 1 } },
 		{ contentBlockStart: { contentBlockIndex: 2, start: { toolUse: { toolUseId: "call-1", name: "lookup" } } } },
 		{ contentBlockDelta: { contentBlockIndex: 2, delta: { toolUse: { input: '{"query":' } } } },
-		{ contentBlockDelta: { contentBlockIndex: 2, delta: { toolUse: { input: '"test"}' } } } },
+		{ contentBlockDelta: { contentBlockIndex: 2, delta: { toolUse: { input: toolTail } } } },
 		{ contentBlockStop: { contentBlockIndex: 2 } },
-		{ messageStop: { stopReason: "tool_use" } },
+		{ messageStop: { stopReason } },
 		{
 			metadata: {
 				usage: {

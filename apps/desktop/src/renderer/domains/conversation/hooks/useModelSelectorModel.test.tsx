@@ -28,6 +28,8 @@ vi.mock("@shared/components/ModelSelect/useModelOptions", () => {
 		option("cli-proxy-api.responses", "gpt-5.5"),
 		option("cli-proxy-api.google", "gemini-3.1-flash-image"),
 		option("openai", "gpt-image-2"),
+		option("proxy", "text-embedding-3-large"),
+		{ ...option("proxy", "route"), retrievalOnly: true },
 		{ ...option("proxy", "relay/Nano Banana Pro/4K"), imageOnly: false },
 		option("567api_image", "nano-banana-2.1"),
 		option("567api_image", "seedream-v5.5"),
@@ -35,7 +37,7 @@ vi.mock("@shared/components/ModelSelect/useModelOptions", () => {
 	return {
 		useModelOptions: () => ({
 			options,
-			imageOnlyKeys: new Set(["567api_image/nano-banana-2.1", "567api_image/seedream-v5.5"]),
+			nonChatKeys: new Set(["567api_image/nano-banana-2.1", "567api_image/seedream-v5.5"]),
 			grouped: new Map([["cli-proxy-api.google", options]]),
 			defaultKey: undefined,
 			iconFor: () => undefined,

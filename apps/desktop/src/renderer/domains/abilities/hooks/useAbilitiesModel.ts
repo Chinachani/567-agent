@@ -2,6 +2,8 @@
  * 能力页统一模型：数据源（useAbilityData）+ 操作层（useAbilityActions）+ 搜索过滤。
  * 五种 type 共用同一份条目集合，列表页与详情页都从这里取。
  */
+import { abilityUpdateCountAtom } from "@shared/store/atoms";
+import { useSetAtom } from "jotai";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { normalizeAbilityKeyword } from "../../../../shared/ability-search";
@@ -315,6 +317,10 @@ export function useAbilitiesModel(options: UseAbilitiesModelOptions = {}): Abili
 	);
 	const items = catalogPage.items;
 	const updateItems = useMemo(() => allItems.filter(isAbilityListedInUpdates), [allItems]);
+	const setUpdateCount = useSetAtom(abilityUpdateCountAtom);
+	useEffect(() => {
+		if (!data.loading && !data.refreshing) setUpdateCount(updateItems.length);
+	}, [data.loading, data.refreshing, setUpdateCount, updateItems.length]);
 
 	const groups = useMemo<AbilityGroup[]>(() => groupAbilities(items), [items]);
 

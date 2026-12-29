@@ -6,7 +6,7 @@ import { type BillingRate, billingFromStatus } from "../../shared/billing-rate.j
 import type { DeviceGrantRequest, DeviceGrantState } from "../../shared/device-grant.js";
 import type { Api567BilledSnapshot, Api567SiteUsage } from "../../shared/local-usage-log.js";
 import { DEFAULT_CHAT_INFERENCE_API } from "../../shared/model-inference-api.js";
-import { isImageOnlyGroup, modelOutputKind } from "../../shared/model-output-kind.js";
+import { isImageOnlyGroup, supportsConversation } from "../../shared/model-output-kind.js";
 import { isAccountResponseRejected } from "./access-token-refresh.js";
 import { AccountCenter, centerAccess } from "./account-center.js";
 import { DeviceNotes } from "./account-details.js";
@@ -43,7 +43,7 @@ function getModelScore(id: string): number {
 function pickBestModel(models: ModelDefinition[]): ModelDefinition | undefined {
 	if (!models || models.length === 0) return undefined;
 	const sorted = models
-		.filter((model) => modelOutputKind(model.id, model) !== "image-only")
+		.filter((model) => supportsConversation(model.id, model))
 		.sort((a, b) => getModelScore(b.id) - getModelScore(a.id));
 	return sorted[0];
 }
@@ -67,7 +67,7 @@ import { getDesktopCredentialVault } from "../credentials/desktop-credential-vau
 import { mainT } from "../i18n/index.js";
 import { getAppLogger } from "../logger.js";
 import { api567CatalogGroupIcon, enrichApi567Model, loadApi567ModelCatalog } from "../models/api567-model-metadata.js";
-import { combineModelMetadata, parseModelList } from "../models/model-context-metadata.js";
+import { combineListedModel, parseModelList } from "../models/model-context-metadata.js";
 import { getDesktopModelSettingsService } from "../models/model-settings-host.js";
 import type { ModelDefinition, ModelsConfig } from "../models/model-settings-service.js";
 import {
@@ -1043,6 +1043,14 @@ export class NewApiService {
 					rawName,
 					provider.apiKey,
 					this.currentSession.tokenScopedGroups?.includes(tokenGroup(rawName)),
+					options.force === true ||
+						provider.api === "openai-completions" ||
+						provider.models?.some(
+							(model) => model.officeInput || model.gatewayApi || model.api === "openai-completions",
+						) ||
+						Object.values(provider.modelOverrides ?? {}).some(
+							(override) => override.api === "openai-completions",
+						),
 				);
 				if (this.accountGeneration !== gen || !this.currentSession.isLoggedIn) {
 					return { refreshed: false, success: false };
@@ -2628,9 +2636,7 @@ export class NewApiService {
 				const latestProvider = config.providers[providerId];
 				if (!latestProvider || latestProvider.disabled) return null;
 				const selected = modelName
-					? latestProvider.models?.find(
-							(model) => model.id === modelName && modelOutputKind(model.id, model) !== "image-only",
-						)
+					? latestProvider.models?.find((model) => model.id === modelName && supportsConversation(model.id, model))
 					: pickBestModel(latestProvider?.models ?? []);
 				if (!selected) return null;
 				selectedFound = true;
@@ -2653,6 +2659,7 @@ export class NewApiService {
 		groupName: string,
 		apiKey: string,
 		tokenScoped = false,
+		checkGatewayDeclarations = true,
 	): Promise<
 		{ ok: true; modelDefs: ModelDefinition[]; imageModelIds: string[]; icon: string } | { ok: false; error: string }
 	> {
@@ -2691,6 +2698,7 @@ export class NewApiService {
 			models.some((model) => {
 				const local = enrichApi567Model(model, catalog);
 				return (
+					(checkGatewayDeclarations && (model.officeInput === undefined || model.gatewayApi === undefined)) ||
 					!local.contextWindow ||
 					!local.maxTokens ||
 					!local.input ||
@@ -2714,7 +2722,7 @@ export class NewApiService {
 					if (!userModelsSucceeded) models = listed;
 					else {
 						const metadata = new Map(listed.map((model) => [model.id, model]));
-						models = models.map((model) => combineModelMetadata(model, metadata.get(model.id)));
+						models = models.map((model) => combineListedModel(model, metadata.get(model.id)));
 					}
 				} else if (res.status === 401) {
 					return { ok: false, error: mainT("api567Credentials.groupKeyRejected") };

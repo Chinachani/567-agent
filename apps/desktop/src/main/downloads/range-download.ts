@@ -6,6 +6,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { ProgressInfo } from "builder-util-runtime";
 
 const MIN_PARALLEL_BYTES = 4 * 1024 * 1024;
+const UPDATE_RANGE_BYTES = 4 * 1024 * 1024;
 const MAX_BYTES = Number.MAX_SAFE_INTEGER;
 const MAX_WORKERS = 4;
 const READ_TIMEOUT_MS = 30_000;
@@ -56,6 +57,8 @@ export interface FileDownloadOptions {
 	headers?: HeadersInit;
 	sha512?: string;
 	sha2?: string;
+	/** Verified mirrors of the same version can resume the official package's pieces. */
+	installerUrl?: URL;
 	maxBytes?: number;
 	allowHttp?: boolean;
 	allowUnknownLength?: boolean;
@@ -87,9 +90,10 @@ export class RangeFileDownloader {
 	private async runDownload(url: URL, destination: string, options: FileDownloadOptions): Promise<string> {
 		const digest = options.sha512 ?? options.sha2;
 		safeUrl(url.href, options.allowHttp);
+		const installer = digest ? options.installerUrl : undefined;
 		const key = createHash("sha256")
 			.update(
-				`${url.href}\n${options.sha512 ?? ""}\n${options.sha2 ?? ""}${digest ? "" : `\n${JSON.stringify([...new Headers(options.headers)])}`}`,
+				`${installer?.href ?? url.href}\n${options.sha512 ?? ""}\n${options.sha2 ?? ""}${digest ? "" : `\n${JSON.stringify([...new Headers(options.headers)])}`}`,
 			)
 			.digest("hex");
 		const directory = join(this.cacheRoot, key);
@@ -151,6 +155,12 @@ export class RangeFileDownloader {
 					clearTimeout(timeout);
 					throw error;
 				}
+				if (installer && (response.status === 429 || response.status === 403)) {
+					clearTimeout(timeout);
+					void response.body?.cancel().catch(() => {});
+					controller.abort(new Error("Update source rejected the request"));
+					controller.signal.throwIfAborted();
+				}
 				if ([301, 302, 303, 307, 308].includes(response.status)) {
 					await response.body?.cancel();
 					const location = response.headers.get("location");
@@ -189,7 +199,8 @@ export class RangeFileDownloader {
 			throw new Error("Too many update download redirects");
 		};
 		const transfer = async (path: string, start: number, end: number, segmented: boolean): Promise<void> => {
-			for (let attempt = 0; attempt < RETRIES; attempt++) {
+			let failures = 0;
+			while (true) {
 				controller.signal.throwIfAborted();
 				let offset = await fileSize(path);
 				// A retry without a validator or expected digest may refer to a new file.
@@ -199,10 +210,12 @@ export class RangeFileDownloader {
 					offset = 0;
 				}
 				if (total > 0 && offset === end - start + 1) return;
+				// Some GitHub relays cut a long-lived stream even when it is making progress.
+				const requestEnd = segmented && installer ? Math.min(end, start + offset + UPDATE_RANGE_BYTES - 1) : end;
 				try {
 					const { response, touch, dispose } = await request(
 						offset > 0 || segmented ? start + offset : undefined,
-						segmented ? end : undefined,
+						segmented ? requestEnd : undefined,
 					);
 					try {
 						const contentRange = response.status === 206 ? range(response.headers.get("content-range")) : null;
@@ -217,7 +230,7 @@ export class RangeFileDownloader {
 							(!contentRange ||
 								contentRange.start !== start + offset ||
 								contentRange.total !== total ||
-								contentRange.end > end)
+								contentRange.end > requestEnd)
 						)
 							throw new Error("Invalid update byte range");
 						const reset = response.status === 200;
@@ -258,7 +271,11 @@ export class RangeFileDownloader {
 						}
 						if (responseLength !== undefined && received !== responseLength)
 							throw new Error("Download byte range ended early");
-						if (total > 0 && saved !== end - start + 1) throw new Error("Download response ended early");
+						if (total > 0 && saved !== requestEnd - start + 1) throw new Error("Download response ended early");
+						if (requestEnd < end) {
+							failures = 0;
+							continue;
+						}
 						if (!total) total = saved;
 						return;
 					} finally {
@@ -266,8 +283,9 @@ export class RangeFileDownloader {
 					}
 				} catch (error) {
 					if (controller.signal.aborted) controller.signal.throwIfAborted();
-					if (error instanceof RangeUnsupportedError || attempt === RETRIES - 1) throw error;
-					await delay(500 * 2 ** attempt, undefined, { signal: controller.signal });
+					failures++;
+					if (error instanceof RangeUnsupportedError || failures >= RETRIES) throw error;
+					await delay(500 * 2 ** (failures - 1), undefined, { signal: controller.signal });
 				}
 			}
 		};

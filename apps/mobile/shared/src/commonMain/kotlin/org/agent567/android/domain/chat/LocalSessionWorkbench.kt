@@ -34,7 +34,12 @@ fun localSessionWorkbench(messages: List<LocalMessage>, running: Boolean): Sessi
     )
 }
 
-fun localSessionWorkbenchDetail(messages: List<LocalMessage>, kind: String, id: String): SessionWorkbenchDetail {
+fun localSessionWorkbenchDetail(
+    messages: List<LocalMessage>,
+    kind: String,
+    id: String,
+    documentBytes: ByteArray? = null,
+): SessionWorkbenchDetail {
     if (kind == "task") {
         val group = messageGroups(messages).firstOrNull { it.first().id == id } ?: error("任务记录已不存在")
         return SessionWorkbenchDetail(kind, id, group.first().content.take(100), buildString {
@@ -47,7 +52,13 @@ fun localSessionWorkbenchDetail(messages: List<LocalMessage>, kind: String, id: 
     }
     if (kind == "attachment") {
         val file = localSessionWorkbench(messages, false).attachments.firstOrNull { it.id == id } ?: error("附件记录已不存在")
-        return SessionWorkbenchDetail(kind, id, file.name, "", file.path, previewStatus = if (file.kind == "image") "binary" else "unavailable")
+        val text = documentBytes?.let { attachmentTextPreview(it, file.name) }
+        val status = when {
+            text != null -> "text"
+            documentBytes != null || file.kind == "image" -> "binary"
+            else -> "unavailable"
+        }
+        return SessionWorkbenchDetail(kind, id, file.name, text.orEmpty(), file.path, documentBytes?.size?.toLong(), status)
     }
     error("此手机 API 会话没有电脑文件修改记录")
 }

@@ -78,6 +78,23 @@ it("keeps a new cross-project session visible until the disk list confirms it", 
 	expect(store.get(sessionsMapAtom).get(cwd)).toEqual([]);
 });
 
+it("refreshes cached session access even when the title and activity time stay the same", async () => {
+	const { result } = renderHook(() => useProjectActions());
+	const store = getDefaultStore();
+	act(() => result.current.ensureLocalSession(cwd, { ...session, access: undefined }));
+	const reload = async (access: typeof session.access) => {
+		vi.mocked(window.agent567.session.listSessions).mockResolvedValueOnce([{ ...session, access }]);
+		await act(async () => result.current.loadSessions(cwd));
+		return store.get(sessionsMapAtom).get(cwd);
+	};
+	const confirmed = await reload(session.access);
+	expect(confirmed).toEqual([session]);
+	expect(await reload({ ...session.access })).toBe(confirmed);
+	const viewer = { ...session.access, resume: false };
+	expect(await reload(viewer)).toEqual([{ ...session, access: viewer }]);
+	expect((await reload({ ...viewer, readHistory: false }))?.[0].access?.readHistory).toBe(false);
+});
+
 it("keeps pending sessions isolated by project and forgets them when conversations are cleared", async () => {
 	const otherCwd = "/projects/two";
 	const other = { ...session, id: "two", path: "/sessions/two.jsonl", cwd: otherCwd };

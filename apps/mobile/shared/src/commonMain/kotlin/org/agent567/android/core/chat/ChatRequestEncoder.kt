@@ -54,38 +54,32 @@ object ChatRequestEncoder {
         }
 
     fun encodeContent(parts: List<ChatContentPart>): JsonElement {
-        val images = parts.filterIsInstance<ChatContentPart.Image>()
         val texts = parts.filterIsInstance<ChatContentPart.Text>()
-        if (images.isEmpty()) {
+        if (texts.size == parts.size) {
             return JsonPrimitive(texts.joinToString("") { it.text })
         }
         return buildJsonArray {
-            texts.forEach { text ->
-                if (text.text.isNotEmpty()) {
-                    add(
-                        buildJsonObject {
+            for (part in parts) {
+                if (part is ChatContentPart.Text && part.text.isEmpty()) continue
+                add(buildJsonObject {
+                    when (part) {
+                        is ChatContentPart.Text -> {
                             put("type", "text")
-                            put("text", text.text)
-                        },
-                    )
-                }
-            }
-            images.forEach { image ->
-                add(
-                    buildJsonObject {
-                        put("type", "image_url")
-                        put(
-                            "image_url",
-                            buildJsonObject {
-                                put("url", image.dataUrl)
-                            },
-                        )
-                    },
-                )
-            }
-            // 纯图且无文本时仍给出空 text，部分上游更稳
-            if (texts.isEmpty()) {
-                // already only images — fine
+                            put("text", part.text)
+                        }
+                        is ChatContentPart.Image -> {
+                            put("type", "image_url")
+                            put("image_url", buildJsonObject { put("url", part.dataUrl) })
+                        }
+                        is ChatContentPart.File -> {
+                            put("type", "file")
+                            put("file", buildJsonObject {
+                                put("filename", part.fileName)
+                                put("file_data", part.dataUrl)
+                            })
+                        }
+                    }
+                })
             }
         }
     }

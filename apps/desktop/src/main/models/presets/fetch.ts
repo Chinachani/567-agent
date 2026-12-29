@@ -1,4 +1,5 @@
 import { parseModelContext } from "../../../shared/model-context.js";
+import { supportsConversation } from "../../../shared/model-output-kind.js";
 import type { ModelDefinition } from "../model-settings-service.js";
 import { parseProviderModels } from "../parse-provider-models.js";
 import type { PresetProviderDef } from "./catalog.js";
@@ -29,7 +30,9 @@ export async function fetchPresetModels(
 ): Promise<PresetModelsResult> {
 	try {
 		const raw = await fetchByAdapter(def, apiKey, fetchImpl, signal);
-		const models = raw.filter((model) => def.isChatModel(model.id)).sort((a, b) => a.id.localeCompare(b.id));
+		const models = raw
+			.filter((model) => def.isChatModel(model.id, model.name))
+			.sort((a, b) => a.id.localeCompare(b.id));
 		if (models.length === 0) return { models: [], error: { code: "empty-models" } };
 		return { models };
 	} catch (err) {
@@ -173,22 +176,26 @@ interface OpenAICompatibleModel extends Record<string, unknown> {
 }
 
 export function parseOpenAICompatibleModel(raw: OpenAICompatibleModel | string): ModelDefinition | null {
-	if (typeof raw === "string") return raw ? { id: raw } : null;
-	if (!raw.id) return null;
 	// 键名不统一的网关写法（思考档位、模态、上下文、输出上限）交给「从接口拉取」同一个解析器识别，
 	// 两条路径对同一个网关看到的参数才一致；Kimi 明确给的 supports_* 仍然优先。
 	const rich = parseProviderModels({ data: [raw] })[0];
+	if (!rich || !supportsConversation(rich.id, rich)) return null;
+	if (typeof raw === "string") return { id: rich.id };
+	if (!raw.id) return null;
 	const context = parseModelContext(raw);
-	const reasoning = raw.supports_reasoning ?? rich?.reasoning;
-	const vision = raw.supports_image_in ?? (rich?.input?.includes("image") ? true : undefined);
+	const reasoning = raw.supports_reasoning ?? rich.reasoning;
+	const vision = raw.supports_image_in ?? (rich.input?.includes("image") ? true : undefined);
 	return {
 		id: raw.id,
+		...(rich.modelId ? { modelId: rich.modelId } : {}),
+		...(rich.gatewayApi ? { gatewayApi: rich.gatewayApi } : {}),
 		...(raw.display_name ? { name: raw.display_name } : {}),
 		...(reasoning === undefined ? {} : { reasoning }),
-		...(rich?.reasoningLevels?.length ? { reasoningLevels: rich.reasoningLevels } : {}),
+		...(rich.reasoningLevels?.length ? { reasoningLevels: rich.reasoningLevels } : {}),
 		...(vision === undefined ? {} : { input: vision ? ["text", "image"] : ["text"] }),
+		...(rich.officeInput === undefined ? {} : { officeInput: rich.officeInput }),
 		...context,
-		...(rich?.maxTokens ? { maxTokens: rich.maxTokens } : {}),
+		...(rich.maxTokens ? { maxTokens: rich.maxTokens } : {}),
 	};
 }
 

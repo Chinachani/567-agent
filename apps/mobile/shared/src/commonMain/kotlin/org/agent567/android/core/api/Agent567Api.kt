@@ -15,6 +15,7 @@ import io.ktor.client.request.request
 import io.ktor.client.request.header
 import io.ktor.client.request.put
 import io.ktor.client.request.post
+import io.ktor.client.request.prepareGet
 import io.ktor.client.request.preparePost
 import io.ktor.client.request.delete
 import io.ktor.client.request.setBody
@@ -24,7 +25,6 @@ import io.ktor.client.statement.readRawBytes
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.ContentType
-import io.ktor.http.Url
 import io.ktor.http.URLBuilder
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
@@ -73,7 +73,8 @@ import org.agent567.android.core.model.outputKind
 import org.agent567.android.core.model.MODEL_CONTEXT_CACHE_TTL_MS
 import org.agent567.android.core.model.parseModelContextMetadata
 import org.agent567.android.core.model.resolveModelContext
-import org.agent567.android.core.model.withFallback
+import org.agent567.android.core.model.asGatewaySupplement
+import org.agent567.android.core.model.withGatewayDeclarations
 import org.agent567.android.core.model.ModelsCatalog
 import org.agent567.android.core.model.ProviderModels
 import org.agent567.android.core.model.SubscriptionStatus
@@ -86,8 +87,9 @@ import org.agent567.android.core.net.Agent567Json
 import org.agent567.android.core.net.parseEnvelope
 import org.agent567.android.core.net.parseFailure
 import org.agent567.android.core.net.toAgent567Exception
-import org.agent567.android.app.normalizeGitHubDownloadPrefix
-import org.agent567.android.core.updates.discoverMoreToolsProxyPrefix
+import org.agent567.android.core.net.readBounded
+import org.agent567.android.core.updates.releaseApkAsset
+import org.agent567.android.core.updates.releaseTag
 
 private const val IMAGE_GENERATION_TIMEOUT_MS = 600_000L
 private const val MAX_TOOL_RESULT_CHARS = 120_000
@@ -107,7 +109,6 @@ data class AppUpdateCheckResult(
     val apkName: String? = null,
     val apkSize: Long? = null,
     val apkSha256: String? = null,
-    val releaseUrl: String? = null,
 )
 
 private fun isNewerVersion(remote: String, local: String): Boolean {
@@ -702,8 +703,12 @@ internal class Agent567Api(
 
     private suspend fun fetchGroupModels(groupName: String?, background: Boolean, allowProvision: Boolean): List<String> {
         val version = tokenRefresher.sessionVersion
+        // A session renewal may populate a previously unknown account ID.
+        val owner = preferences?.authUserId?.takeIf { it > 0 }
         fun accept(root: kotlinx.serialization.json.JsonElement, ids: List<String>): List<String> {
-            if (version != tokenRefresher.sessionVersion) throw Agent567Exception.Unauthorized()
+            if (version != tokenRefresher.sessionVersion || (owner != null && owner != preferences.authUserId)) {
+                throw Agent567Exception.Unauthorized()
+            }
             rememberModelContexts(root, groupName, primary = true)
             rememberOutputKinds(root, groupName, ids.toSet())
             // Background results are committed by the current account/route owner in the view model.
@@ -718,7 +723,11 @@ internal class Agent567Api(
             val root = checkedCatalogResponse(response)
             val ids = extractModelIds(root)
             // Old compatible gateways return {data:[]} even for an unsupported management endpoint.
-            if (ids.isNotEmpty() || (root as? JsonObject)?.get("success")?.jsonPrimitive?.content == "true") return accept(root, ids)
+            if (ids.isNotEmpty() || (root as? JsonObject)?.get("success")?.jsonPrimitive?.content == "true") {
+                accept(root, ids)
+                if (ids.isNotEmpty()) supplementGroupMetadata(groupName, ids, background)
+                return ids
+            }
         } catch (e: CancellationException) { throw e }
         catch (error: Exception) {
             // A rate limit or failed session renewal is not an unsupported catalog endpoint.
@@ -750,10 +759,20 @@ internal class Agent567Api(
             if (e is Agent567Exception.Api && e.httpStatus == 429 && cached.isEmpty()) throw e
             return modelCatalog(cached, activeGroup)
         }
-        if (modelIds.isNotEmpty() && modelIds.any { contexts(activeGroup)[it]?.takeIf { entry -> entry.isFresh(System.currentTimeMillis()) }?.metadata?.capacity == null }) {
-            refreshContextMetadata(activeGroup, background)
-        }
         return modelCatalog(modelIds, activeGroup)
+    }
+
+    private suspend fun supplementGroupMetadata(group: String?, ids: List<String>, background: Boolean) {
+        val now = System.currentTimeMillis()
+        val entries = contexts(group)
+        val missingCapacity = ids.any { entries[it]?.current(now)?.capacity == null }
+        // Some management catalogs list capacities but leave file support to the gateway.
+        if (missingCapacity || ids.any { id ->
+                val metadata = entries[id]?.current(now)
+                metadata?.officeInput == null || metadata.inferenceApi == null
+            }) {
+            refreshContextMetadata(group, existingKeyOnly = background || !missingCapacity)
+        }
     }
 
     private fun modelCatalog(modelIds: List<String>, activeGroup: String?): ModelsCatalog {
@@ -769,7 +788,17 @@ internal class Agent567Api(
 
     private fun catalogModels(ids: List<String>, group: String?): List<LlmModel> {
         val kinds = outputKinds(group)
-        return ids.map { id -> resolveContext(groupCatalogModel(id, group, kinds[id]), group) }
+        return ids.mapNotNull { id -> generationModel(id, group, kinds[id]) }
+    }
+
+    internal fun generationModel(
+        id: String,
+        group: String?,
+        kind: GroupModelKind? = outputKinds(group)[id],
+    ): LlmModel? {
+        if (kind == GroupModelKind.Retrieval) return null
+        val resolved = resolveContext(groupCatalogModel(id, group, kind), group)
+        return resolved.takeUnless { it.outputKind() == GroupModelKind.Retrieval }
     }
 
     internal fun cachedGroupModels(group: String) =
@@ -782,11 +811,16 @@ internal class Agent567Api(
             val item = entry as? JsonObject ?: continue
             val id = catalogId(item) ?: continue
             val kind = item.catalogOutputKind(id)
-            // A secondary /v1/models response may contain only context sizes. It cannot undo a drawing alias.
+            // Secondary metadata can be sparse. Preserve the declared purpose until a route is remapped.
             val mapped = (item["modelId"] ?: item["model_id"]) as? JsonPrimitive
             val remapped = ids != null && mapped?.isString == true && mapped.content.isNotBlank() && mapped.content != id
-            if (kind == GroupModelKind.ImageOnly || remapped || (kind == GroupModelKind.ConversationAndImage && id !in next)) {
-                if (kind == GroupModelKind.Conversation) next.remove(id) else next[id] = kind
+            when {
+                kind == GroupModelKind.Retrieval -> next[id] = kind
+                remapped && kind == GroupModelKind.Conversation -> next.remove(id)
+                remapped -> next[id] = kind
+                next[id] == GroupModelKind.Retrieval -> continue
+                kind == GroupModelKind.ImageOnly -> next[id] = kind
+                kind == GroupModelKind.ConversationAndImage && id !in next -> next[id] = kind
             }
         }
         if (previous == next) return
@@ -794,15 +828,17 @@ internal class Agent567Api(
         else transientOutputKinds[group.orEmpty()] = next
     }
 
+    private fun requireGenerationModel(model: String, group: String?): LlmModel =
+        generationModel(model, group) ?: throw Agent567Exception.Protocol("该模型仅用于检索，请切换模型。")
+
     private fun checkConversationModel(model: String, group: String?) {
-        val kind = outputKinds(group)[model]
-        if (kind == GroupModelKind.ImageOnly || resolveContext(groupCatalogModel(model, group, kind), group).outputKind() == GroupModelKind.ImageOnly) {
+        if (!requireGenerationModel(model, group).outputKind().supportsChat) {
             throw Agent567Exception.Protocol("该模型或分组仅用于绘图，请切换对话模型。")
         }
     }
 
     fun resolveContext(model: LlmModel, group: String?, useManual: Boolean = true): LlmModel {
-        val metadata = contexts(group)[model.id]?.takeIf { it.isFresh(System.currentTimeMillis()) }?.metadata
+        val metadata = contexts(group)[model.id]?.current(System.currentTimeMillis())
         val public = preferences?.publicModels
         val catalog = public?.lookup(metadata?.modelId ?: model.modelId) ?: public?.lookup(model.id)
         val manual = if (useManual) preferences?.getModelContextOverride(group, model.id, config.serverUrl) else null
@@ -824,8 +860,8 @@ internal class Agent567Api(
         contextMetadata.compute(contextKey(group)) { _, previous ->
             val cached = (previous ?: preferences?.getCachedModelContexts(group, config.serverUrl).orEmpty()).filterValues { it.isFresh(now) }
             val merged = metadata.mapValues { (id, item) ->
-                val original = cached[id]?.metadata
-                if (primary || original == null) item else original.withFallback(item)
+                val original = cached[id]?.current(now)
+                if (primary) item.withGatewayDeclarations(original) else item.asGatewaySupplement(original, now)
             }
             preferences?.setCachedModelContexts(group, merged, config.serverUrl)
             cached + merged.mapValues { CachedModelContext(it.value, now) }
@@ -835,18 +871,19 @@ internal class Agent567Api(
     private val contextMetadata = ConcurrentHashMap<Pair<Long?, String?>, Map<String, CachedModelContext>>()
     private val contextMetadataRequests = ConcurrentHashMap<Pair<Long?, String?>, Long>()
 
-    private suspend fun refreshContextMetadata(group: String?, background: Boolean) {
+    private suspend fun refreshContextMetadata(group: String?, existingKeyOnly: Boolean) {
         val version = tokenRefresher.sessionVersion
+        val owner = contextKey(group)
         val now = System.currentTimeMillis()
         var shouldRequest = false
-        contextMetadataRequests.compute(contextKey(group)) { _, previous ->
+        contextMetadataRequests.compute(owner) { _, previous ->
             if (previous != null && now >= previous && now - previous < MODEL_CONTEXT_CACHE_TTL_MS) previous
             else now.also { shouldRequest = true }
         }
         if (!shouldRequest) return
         try {
-            val apiKey = if (background) groupCredentials.existing(group) else ensureApiKeyForGroup(group)
-            if (apiKey.isNullOrBlank()) { contextMetadataRequests.remove(contextKey(group), now); return }
+            val apiKey = if (existingKeyOnly) groupCredentials.existing(group) else ensureApiKeyForGroup(group)
+            if (apiKey.isNullOrBlank()) { contextMetadataRequests.remove(owner, now); return }
             val response = accountRequest {
                 bareClient.get(config.gatewayBaseUrl.trimEnd('/') + "/v1/models") {
                     header(HttpHeaders.Authorization, "Bearer $apiKey")
@@ -856,15 +893,15 @@ internal class Agent567Api(
             }
             if (response.status.isSuccess()) {
                 val root = Agent567Json.parseToJsonElement(response.bodyAsTextSafe())
-                if (version != tokenRefresher.sessionVersion) return
+                if (version != tokenRefresher.sessionVersion || owner != contextKey(group)) return
                 rememberModelContexts(root, group)
                 rememberOutputKinds(root, group)
             }
         } catch (error: CancellationException) {
-            contextMetadataRequests.remove(contextKey(group), now)
+            contextMetadataRequests.remove(owner, now)
             throw error
         } catch (_: Exception) {
-            contextMetadataRequests.remove(contextKey(group), now)
+            contextMetadataRequests.remove(owner, now)
         }
     }
 
@@ -905,6 +942,7 @@ internal class Agent567Api(
         size: String = "1024x1024",
         referenceImages: List<String> = emptyList(),
     ): GeneratedImageResult = withContext(Dispatchers.Default) {
+        requireGenerationModel(model, groupName)
         suspend fun requestImages(): GeneratedImageResult {
             val editing = referenceImages.isNotEmpty()
             require(referenceImages.size <= 6) { "Too many reference images" }
@@ -1048,7 +1086,7 @@ internal class Agent567Api(
             val modelInfo = resolveContext(groupCatalogModel(model, groupName, outputKinds(groupName)[model]), groupName)
             val effort = modelInfo.selectedReasoningLevel?.takeIf { modelInfo.reasoning && it in modelInfo.reasoningLevels }
             val inferenceApi = preferences?.getModelInferenceApi(groupName, model, config.serverUrl)
-                ?: InferenceApi.DefaultChat
+                ?: InferenceApi.automatic(modelInfo)
             val currentServiceIdentity = preferences?.serviceIdentity(config.apiBaseUrl) ?: serviceIdentity(config.apiBaseUrl)
             val normalizedGroup = groupName?.trim()?.takeIf { it.isNotEmpty() }
             val replayTarget = if (inferenceApi == InferenceApi.Responses) {
@@ -1070,10 +1108,11 @@ internal class Agent567Api(
             val localToolExecutor = toolExecutor.takeUnless { modelInfo.tools == false }
             var sentSignedReasoning = replayTarget != null && hasSignedReasoningForTarget(activeMessages, replayTarget)
             fun buildRequestBody(currentMessages: List<ChatMessage>): String {
-                val wireMessages = ChatRequestEncoder.encodeMessages(currentMessages)
                 val bodyJson = buildJsonObject {
                     put("model", model)
-                    put("messages", kotlinx.serialization.json.JsonArray(wireMessages))
+                    if (inferenceApi != InferenceApi.Responses) {
+                        put("messages", kotlinx.serialization.json.JsonArray(ChatRequestEncoder.encodeMessages(currentMessages)))
+                    }
                     put("stream", true)
                     put("stream_options", buildJsonObject { put("include_usage", true) })
                     if (effort != null) put("reasoning_effort", effort)
@@ -1346,46 +1385,28 @@ internal class Agent567Api(
     suspend fun checkAppUpdate(): AppUpdateCheckResult {
         return try {
             val url = "https://api.github.com/repos/Chinachani/567-agent/releases/latest"
-            val response = bareClient.get(url) {
+            val text = bareClient.prepareGet(url) {
                 header(HttpHeaders.UserAgent, "567-Agent-Mobile")
+            }.execute { response ->
+                check(response.status.value == 200 && response.call.request.url.toString() == url)
+                response.readBounded(1024 * 1024)
             }
-            val text = response.bodyAsTextSafe()
-            if (!response.status.isSuccess()) {
-                throw Agent567Exception.Api(
-                    httpStatus = response.status.value,
-                    code = null,
-                    message = "GitHub release lookup failed",
-                    rawBody = text,
-                )
-            }
-            val root = org.agent567.android.core.net.Agent567Json.parseToJsonElement(text) as? kotlinx.serialization.json.JsonObject
-            val tagName = (root?.get("tag_name") as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()
-            if (tagName.isBlank()) {
-                throw Agent567Exception.Api(
-                    httpStatus = response.status.value,
-                    code = null,
-                    message = "GitHub response did not include a release tag",
-                    rawBody = text,
-                )
-            }
-            val body = (root?.get("body") as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()
-            val releaseUrl = (root?.get("html_url") as? kotlinx.serialization.json.JsonPrimitive)?.content
-                ?.takeIf { it.startsWith("https://github.com/Chinachani/567-agent/releases/tag/") }
-            val assets = root?.get("assets") as? kotlinx.serialization.json.JsonArray
-            val apk = org.agent567.android.core.updates.releaseApkAsset(assets)
-            val cleanTag = tagName.removePrefix("v").trim()
+            val root = Agent567Json.parseToJsonElement(text) as JsonObject
+            val tagName = (root["tag_name"] as? JsonPrimitive)?.content.orEmpty()
+            check(releaseTag.matches(tagName))
+            check(root["draft"]?.toString() != "true" && root["prerelease"]?.toString() != "true")
+            val body = (root["body"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            val apk = releaseApkAsset(root["assets"] as? JsonArray, tagName)
             val current = AppVersion.NAME
-            val hasUpdate = isNewerVersion(cleanTag, current)
             AppUpdateCheckResult(
-                hasUpdate = hasUpdate,
-                latestVersion = tagName.ifBlank { "v$current" },
+                hasUpdate = isNewerVersion(tagName, current),
+                latestVersion = tagName,
                 currentVersion = "v$current",
                 releaseNotes = body,
-                apkUrl = resolvePublicReleaseApkUrl(apk?.url, hasUpdate, apk?.size),
+                apkUrl = apk?.url,
                 apkName = apk?.name,
                 apkSize = apk?.size,
                 apkSha256 = apk?.sha256,
-                releaseUrl = releaseUrl,
             )
         } catch (e: Exception) {
             if (e is CancellationException) throw e
@@ -1395,31 +1416,8 @@ internal class Agent567Api(
                 currentVersion = "v${AppVersion.NAME}",
                 releaseNotes = "",
                 apkUrl = null,
-                error = e.message ?: "检查更新失败",
+                error = "检查更新失败",
             )
-        }
-    }
-
-    /** Only rewrite GitHub's public release asset URL; the metadata request above stays anonymous/direct. */
-    private suspend fun resolvePublicReleaseApkUrl(assetUrl: String?, hasUpdate: Boolean, size: Long?): String? {
-        val candidate = assetUrl?.takeIf { it.isNotBlank() } ?: return null
-        val parsed = runCatching { Url(candidate) }.getOrNull() ?: return null
-        if (parsed.protocol.name != "https" || parsed.host != "github.com" || parsed.user != null || parsed.password != null) {
-            return null
-        }
-        if ('?' in candidate || '#' in candidate || !parsed.encodedPath.startsWith("/") ||
-            !parsed.encodedPath.contains("/releases/download/")
-        ) {
-            return null
-        }
-        val source = preferences?.downloadSource ?: org.agent567.android.app.AppPreferences.DOWNLOAD_SOURCE_GITHUB
-        return when (source) {
-            org.agent567.android.app.AppPreferences.DOWNLOAD_SOURCE_AUTO ->
-                (if (hasUpdate && size != null) discoverMoreToolsProxyPrefix(bareClient, candidate, size) else null)?.let { "$it$candidate" } ?: candidate
-            org.agent567.android.app.AppPreferences.DOWNLOAD_SOURCE_GH_PROXY -> "https://gh-proxy.com/$candidate"
-            org.agent567.android.app.AppPreferences.DOWNLOAD_SOURCE_CUSTOM ->
-                normalizeGitHubDownloadPrefix(preferences?.customPrefix)?.let { "$it$candidate" } ?: candidate
-            else -> candidate
         }
     }
 

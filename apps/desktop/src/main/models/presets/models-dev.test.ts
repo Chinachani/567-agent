@@ -57,6 +57,10 @@ const RAW_API_JSON = {
 				name: "Veo 3.1",
 				modalities: { input: ["text", "image"], output: ["video"] },
 			},
+			"gemini-render": {
+				name: "Gemini Flash Image Preview",
+				modalities: { input: ["text"], output: ["text", "image"] },
+			},
 		},
 	},
 	// 不在预设目录里,应当被裁掉。

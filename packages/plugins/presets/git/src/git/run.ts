@@ -1,6 +1,7 @@
 import type { PluginCommandRunResult } from "@vetta-org/plugin-sdk";
+import { collapseByPath, exceedsUntrackedLimit, matchesDiscard, parseStatus } from "./parseStatus";
 import { enqueueWrite, getGitCommand } from "./runtime";
-import type { ChangeEntry, ChangeSection } from "./types";
+import type { ChangeEntry, ChangeSection, StatusGroups } from "./types";
 
 /** Max git processes in flight for a per-file fan-out (one `git diff` each). */
 const FANOUT_CONCURRENCY = 8;
@@ -44,13 +45,61 @@ export async function resolveRepoRoot(cwd: string): Promise<string | null> {
 	}
 }
 
-/** Raw `git status --porcelain=v2 -z` output (working tree + index + untracked). */
-export async function statusPorcelain(root: string): Promise<string> {
-	const res = await git(root, ["status", "--porcelain=v2", "-z", "--untracked-files=all"]);
+async function statusOutput(root: string, mode: "all" | "normal" | "no", paths?: readonly string[]): Promise<string> {
+	const args = ["status", "--porcelain=v2", "-z", "--untracked-files=" + mode];
+	const res = await git(root, paths ? ["--literal-pathspecs", ...args, "--", ...paths] : args);
 	if (res.exitCode !== 0) {
 		throw new Error(res.stderr.trim() || `git status failed (exit ${res.exitCode})`);
 	}
 	return res.stdout;
+}
+
+function outputExceeded(error: unknown): boolean {
+	return /Command output exceeded \d+ bytes\b/i.test(String(error));
+}
+
+/** Let Git collapse wholly untracked directories, respecting nested ignore rules. */
+export async function statusPorcelain(root: string): Promise<string> {
+	try {
+		const raw = await statusOutput(root, "all");
+		if (!exceedsUntrackedLimit(raw)) return raw;
+	} catch (error) {
+		if (!outputExceeded(error)) throw error;
+	}
+	return statusOutput(root, "normal");
+}
+
+export async function readStatus(root: string): Promise<StatusGroups> {
+	try {
+		return parseStatus(await statusPorcelain(root));
+	} catch (error) {
+		if (!outputExceeded(error)) throw error;
+		// A flat directory can still overflow the host buffer. Preserve tracked changes.
+		const groups = parseStatus(await statusOutput(root, "no"));
+		return { ...groups, untrackedSummary: { directories: [], truncated: true } };
+	}
+}
+
+function isFilePath(path: string): boolean {
+	return path.split("/").every((part) => part !== "" && part !== "." && part !== "..");
+}
+
+export class FileSelectionChanged extends Error {
+	constructor() {
+		super("File selection changed. Refresh Git status and try again.");
+	}
+}
+
+/** A literal Git pathspec can still select a whole subtree if a file became a directory. */
+export async function verifyFiles(root: string, paths: readonly string[]): Promise<StatusGroups> {
+	if (!paths.length || !paths.every(isFilePath)) throw new FileSelectionChanged();
+	const groups = parseStatus(await statusOutput(root, "all", paths));
+	const selected = new Set(paths);
+	const current = collapseByPath(groups);
+	if (groups.untrackedSummary || current.length !== selected.size || current.some((entry) => !selected.has(entry.path))) {
+		throw new FileSelectionChanged();
+	}
+	return groups;
 }
 
 /** Initialize a repository at the given directory. */
@@ -73,6 +122,7 @@ export function initRepo(cwd: string): Promise<void> {
  * the worktree diff, which carries git's `<<<<<<<` markers.
  */
 export async function fileDiff(root: string, entry: ChangeEntry, section: ChangeSection): Promise<string> {
+	if (!isFilePath(entry.path) || (entry.origPath && !isFilePath(entry.origPath))) return "";
 	if (entry.code === "U") {
 		// --no-index: 0 = identical, 1 = differs (the normal case), >1 = real error.
 		const res = await git(root, ["diff", "--no-index", "--", "/dev/null", entry.path]);
@@ -84,7 +134,7 @@ export async function fileDiff(root: string, entry: ChangeEntry, section: Change
 	// Renames: pass both paths so git pairs them instead of showing a lone add.
 	const paths = entry.origPath ? [entry.origPath, entry.path] : [entry.path];
 	const args = section === "staged" ? ["diff", "--cached", "--", ...paths] : ["diff", "--", ...paths];
-	const res = await git(root, args);
+	const res = await git(root, ["--literal-pathspecs", ...args]);
 	if (res.exitCode === 0 || res.exitCode === 1) return res.stdout;
 	throw new Error(res.stderr.trim() || `git diff failed (exit ${res.exitCode})`);
 }
@@ -152,7 +202,10 @@ function sumNumstat(out: string, addsOnly = false): { a: number; d: number } {
  * files. `untrackedTruncated` marks the totals as a lower bound: more untracked
  * files existed than {@link UNTRACKED_STAT_LIMIT} allowed us to count.
  */
-export async function diffStat(root: string): Promise<{ additions: number; deletions: number; untrackedTruncated: boolean }> {
+export async function diffStat(
+	root: string,
+	groups: StatusGroups,
+): Promise<{ additions: number; deletions: number; untrackedTruncated: boolean }> {
 	let additions = 0;
 	let deletions = 0;
 
@@ -169,19 +222,14 @@ export async function diffStat(root: string): Promise<{ additions: number; delet
 		deletions += cached.d + unstaged.d;
 	}
 
-	// Untracked files: every line counts as an addition (one --no-index diff each),
-	// capped and rate-limited — see UNTRACKED_STAT_LIMIT.
-	const others = await git(root, ["ls-files", "--others", "--exclude-standard", "-z"]);
-	const files = others.stdout.split("\0").filter(Boolean);
-	const counted = files.slice(0, UNTRACKED_STAT_LIMIT);
-	const adds = await mapLimit(counted, FANOUT_CONCURRENCY, (f) =>
-		git(root, ["diff", "--no-index", "--numstat", "--", "/dev/null", f])
-			.then((r) => sumNumstat(r.stdout, true).a)
-			.catch(() => 0),
-	);
-	additions += adds.reduce((sum, n) => sum + n, 0);
-
-	return { additions, deletions, untrackedTruncated: files.length > counted.length };
+	// Reuse this refresh's bounded list. A second ls-files --others would enumerate the entire tree again.
+	const files = groups.unstaged.filter((entry) => entry.code === "U");
+	const untracked = await diffStatForEntries(root, files);
+	return {
+		additions: additions + untracked.additions,
+		deletions,
+		untrackedTruncated: !!groups.untrackedSummary || untracked.untrackedTruncated,
+	};
 }
 
 /**
@@ -192,17 +240,23 @@ export async function diffStat(root: string): Promise<{ additions: number; delet
 export async function diffStatForEntries(
 	root: string,
 	entries: readonly ChangeEntry[],
-): Promise<{ additions: number; deletions: number }> {
-	const per = await mapLimit(entries, FANOUT_CONCURRENCY, async (entry) => {
+): Promise<{ additions: number; deletions: number; untrackedTruncated: boolean }> {
+	let untracked = 0;
+	const files = entries.filter((entry) => {
+		if (!isFilePath(entry.path)) return false;
+		if (entry.code === "U") untracked++;
+		return entry.code !== "U" || untracked <= UNTRACKED_STAT_LIMIT;
+	});
+	const per = await mapLimit(files, FANOUT_CONCURRENCY, async (entry) => {
 		if (entry.code === "U") {
 			const r = await git(root, ["diff", "--no-index", "--numstat", "--", "/dev/null", entry.path]).catch(() => null);
 			return r ? { a: sumNumstat(r.stdout, true).a, d: 0 } : { a: 0, d: 0 };
 		}
-		const head = await git(root, ["diff", "HEAD", "--numstat", "--", entry.path]);
+		const head = await git(root, ["--literal-pathspecs", "diff", "HEAD", "--numstat", "--", entry.path]);
 		if (head.exitCode === 0 || head.exitCode === 1) return sumNumstat(head.stdout);
 		// No HEAD yet: combine staged + unstaged for this path.
-		const cached = sumNumstat((await git(root, ["diff", "--cached", "--numstat", "--", entry.path])).stdout);
-		const unstaged = sumNumstat((await git(root, ["diff", "--numstat", "--", entry.path])).stdout);
+		const cached = sumNumstat((await git(root, ["--literal-pathspecs", "diff", "--cached", "--numstat", "--", entry.path])).stdout);
+		const unstaged = sumNumstat((await git(root, ["--literal-pathspecs", "diff", "--numstat", "--", entry.path])).stdout);
 		return { a: cached.a + unstaged.a, d: cached.d + unstaged.d };
 	});
 	let additions = 0;
@@ -211,7 +265,7 @@ export async function diffStatForEntries(
 		additions += p.a;
 		deletions += p.d;
 	}
-	return { additions, deletions };
+	return { additions, deletions, untrackedTruncated: untracked > UNTRACKED_STAT_LIMIT };
 }
 
 /**
@@ -267,13 +321,23 @@ export function gitSync(root: string): Promise<void> {
  * Stage paths. Also the "mark as resolved" action for conflicts — git models
  * resolution as "the worktree content is now what I want in the index".
  */
-export function stagePaths(root: string, paths: readonly string[]): Promise<void> {
-	return runGit(root, ["add", "--", ...paths]);
+export function stagePaths(root: string, paths: readonly string[], resetIndexFirst = false): Promise<void> {
+	return enqueueWrite(async () => {
+		await verifyFiles(root, paths);
+		if (resetIndexFirst) await runGitRaw(root, ["reset", "-q"]);
+		await runGitRaw(root, ["--literal-pathspecs", "add", "--", ...paths]);
+	});
+}
+
+/** Recheck inside the write queue in case a large directory appeared since the last refresh. */
+async function stageAllRaw(root: string): Promise<void> {
+	if ((await readStatus(root)).untrackedSummary) throw new FileSelectionChanged();
+	await runGitRaw(root, ["add", "-A"]);
 }
 
 /** Stage everything, including untracked files (`add -A`). */
 export function stageAll(root: string): Promise<void> {
-	return runGit(root, ["add", "-A"]);
+	return enqueueWrite(() => stageAllRaw(root));
 }
 
 /**
@@ -284,9 +348,11 @@ export function stageAll(root: string): Promise<void> {
  */
 export function unstagePaths(root: string, paths: readonly string[]): Promise<void> {
 	return enqueueWrite(async () => {
-		const res = await getGitCommand().run("git", ["restore", "--staged", "--", ...paths], { cwd: root, timeoutMs: 60_000 });
+		await verifyFiles(root, paths);
+		const args = ["--literal-pathspecs", "restore", "--staged", "--", ...paths];
+		const res = await getGitCommand().run("git", args, { cwd: root, timeoutMs: 60_000 });
 		if (res.exitCode === 0) return;
-		await runGitRaw(root, ["rm", "--cached", "-q", "--", ...paths]);
+		await runGitRaw(root, ["--literal-pathspecs", "rm", "--cached", "-q", "--", ...paths]);
 	});
 }
 
@@ -305,8 +371,10 @@ export function unstageAll(root: string): Promise<void> {
  */
 export function discardPaths(root: string, tracked: readonly string[], untracked: readonly string[]): Promise<void> {
 	return enqueueWrite(async () => {
-		if (tracked.length > 0) await runGitRaw(root, ["restore", "--", ...tracked]);
-		if (untracked.length > 0) await runGitRaw(root, ["clean", "-f", "-q", "--", ...untracked]);
+		const groups = await verifyFiles(root, [...tracked, ...untracked]);
+		if (!matchesDiscard(groups, tracked, untracked)) throw new FileSelectionChanged();
+		if (tracked.length > 0) await runGitRaw(root, ["--literal-pathspecs", "restore", "--", ...tracked]);
+		if (untracked.length > 0) await runGitRaw(root, ["--literal-pathspecs", "clean", "-f", "-q", "--", ...untracked]);
 	});
 }
 
@@ -316,8 +384,9 @@ export type ConflictSide = "ours" | "theirs";
 /** Resolve conflicts by taking one side verbatim, then staging the result. */
 export function resolveWithSide(root: string, side: ConflictSide, paths: readonly string[]): Promise<void> {
 	return enqueueWrite(async () => {
-		await runGitRaw(root, ["checkout", `--${side}`, "--", ...paths]);
-		await runGitRaw(root, ["add", "--", ...paths]);
+		await verifyFiles(root, paths);
+		await runGitRaw(root, ["--literal-pathspecs", "checkout", `--${side}`, "--", ...paths]);
+		await runGitRaw(root, ["--literal-pathspecs", "add", "--", ...paths]);
 	});
 }
 
@@ -349,7 +418,7 @@ export interface CommitOptions {
  */
 export function gitCommit(root: string, message: string, options: CommitOptions = {}): Promise<void> {
 	return enqueueWrite(async () => {
-		if (options.stageAll) await runGitRaw(root, ["add", "-A"]);
+		if (options.stageAll) await stageAllRaw(root);
 		const args = ["commit", ...(options.amend ? ["--amend"] : []), "-m", message];
 		const res = await getGitCommand().run("git", args, { cwd: root, timeoutMs: COMMIT_TIMEOUT_MS });
 		if (res.exitCode === 0) return;

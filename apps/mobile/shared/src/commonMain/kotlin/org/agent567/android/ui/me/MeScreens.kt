@@ -99,7 +99,12 @@ import org.agent567.android.domain.device.DeviceStatus
 import org.agent567.android.ui.connect.DesktopTargetPicker
 import org.agent567.android.ui.i18n.Str
 import org.agent567.android.ui.theme.agent567Extra
-import org.agent567.android.ui.updates.ReleaseNotesBody
+import org.agent567.android.ui.updates.AppUpdateDialog
+import org.agent567.android.ui.updates.releasePackage
+import org.agent567.android.ui.updates.UpdateDownloadActions
+import org.agent567.android.ui.updates.UpdateDownloadPanel
+import org.agent567.android.ui.updates.hasDownloadFor
+import org.agent567.android.ui.updates.rememberUpdateDownloadActions
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -1035,17 +1040,16 @@ fun AboutScreen(
     onBack: () -> Unit,
     onCheckUpdate: ((org.agent567.android.core.api.AppUpdateCheckResult) -> Unit) -> Unit = {},
     knownUpdate: org.agent567.android.core.api.AppUpdateCheckResult? = null,
-    downloadSource: String = "github",
+    downloadSource: String = "auto",
     customDownloadPrefix: String = "",
     onSaveDownloadSource: (source: String, customPrefix: String) -> Boolean = { _, _ -> false },
+    updateDownloads: UpdateDownloadActions = rememberUpdateDownloadActions(downloadSource, customDownloadPrefix),
 ) {
-    val releaseApkCompatible = org.agent567.android.ui.updates.canUseReleaseApk()
-    val updateDownloads = org.agent567.android.ui.updates.rememberUpdateDownloadActions()
     val downloadState by updateDownloads.state.collectAsState()
-    val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
+    // After process recreation the badge carries only a version. Refresh before offering any action.
+    val pendingVersion = knownUpdate?.takeIf { it.hasUpdate && it.releasePackage() == null }?.latestVersion
     var checkingUpdate by remember { mutableStateOf(false) }
-    var updateResult by remember(knownUpdate) { mutableStateOf(knownUpdate) }
-    var updateOpenError by remember { mutableStateOf<String?>(null) }
+    var updateResult by remember { mutableStateOf(knownUpdate.takeIf { pendingVersion == null }) }
     var showNoUpdateNotice by remember { mutableStateOf(false) }
     var updateCheckError by remember { mutableStateOf<String?>(null) }
     var showDownloadSourceDialog by remember { mutableStateOf(false) }
@@ -1054,6 +1058,26 @@ fun AboutScreen(
     var downloadSourceSaved by remember { mutableStateOf(false) }
     var downloadSourceSaveFailed by remember { mutableStateOf(false) }
     var openDocument by remember { mutableStateOf<AboutDocument?>(null) }
+
+    fun checkUpdate() {
+        if (checkingUpdate) return
+        checkingUpdate = true
+        onCheckUpdate { result ->
+            checkingUpdate = false
+            when {
+                result.error != null -> updateCheckError = Str.updateCheckFailed
+                result.hasUpdate -> updateResult = result
+                else -> showNoUpdateNotice = true
+            }
+        }
+    }
+
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        if (pendingVersion != null && !downloadState.hasDownloadFor(pendingVersion)) checkUpdate()
+    }
+    androidx.compose.runtime.LaunchedEffect(knownUpdate) {
+        if (knownUpdate?.releasePackage() != null) updateResult = knownUpdate
+    }
     Scaffold(
         containerColor = MaterialTheme.agent567Extra.pageBackground,
         topBar = {
@@ -1092,26 +1116,13 @@ fun AboutScreen(
                     Icons.Default.Refresh,
                     Str.updateCheck,
                     if (checkingUpdate) Str.updateChecking else "当前版本 v${AppVersion.NAME}",
-                    onClick = {
-                        if (checkingUpdate) return@ProfileRow
-                        checkingUpdate = true
-                        onCheckUpdate { result ->
-                            checkingUpdate = false
-                            if (result.hasUpdate) {
-                                updateResult = result
-                                updateOpenError = null
-                            } else if (!result.error.isNullOrBlank()) {
-                                updateCheckError = result.error
-                            } else {
-                                showNoUpdateNotice = true
-                            }
-                        }
-                    },
+                    onClick = ::checkUpdate,
                     showDivider = false,
                 )
-                org.agent567.android.ui.updates.UpdateDownloadPanel(
+                UpdateDownloadPanel(
                     downloadState, updateDownloads::pause, updateDownloads::resume, updateDownloads::install,
                     modifier = Modifier.padding(start = 32.dp),
+                    onSave = updateDownloads::save,
                 )
                 androidx.compose.material3.HorizontalDivider(
                     modifier = Modifier.padding(start = 36.dp),
@@ -1159,47 +1170,18 @@ fun AboutScreen(
         )
     }
 
-    updateResult?.let { update ->
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { updateResult = null },
-            title = {
-                Text("${Str.updateNewVersion} ${update.latestVersion}", style = MaterialTheme.typography.titleLarge)
+    updateResult?.takeUnless { downloadState.hasDownloadFor(it.latestVersion) }?.let { update ->
+        AppUpdateDialog(
+            update = update,
+            onRecheck = {
+                updateResult = null
+                checkUpdate()
             },
-            text = {
-                ReleaseNotesBody(
-                    releaseNotes = update.releaseNotes,
-                    errorText = updateOpenError,
-                )
+            onDownload = {
+                updateDownloads.start(it)
+                updateResult = null
             },
-            confirmButton = {
-                androidx.compose.material3.FilledTonalButton(
-                    onClick = {
-                        if (releaseApkCompatible && !update.apkUrl.isNullOrBlank() && !update.apkSha256.isNullOrBlank() && update.apkSize != null) {
-                            updateDownloads.start(update)
-                            updateResult = null
-                            updateOpenError = null
-                            return@FilledTonalButton
-                        }
-                        val targetUrl = update.releaseUrl ?: "https://github.com/Chinachani/567-agent/releases/latest"
-                        try {
-                            uriHandler.openUri(targetUrl)
-                            updateResult = null
-                            updateOpenError = null
-                        } catch (_: Exception) {
-                            updateOpenError = "无法打开下载页面，请检查浏览器或网络后重试。"
-                        }
-                    },
-                ) {
-                    Text(if (releaseApkCompatible && !update.apkUrl.isNullOrBlank() && !update.apkSha256.isNullOrBlank()) Str.githubDownloadPackage else Str.updateOpenRelease)
-                }
-            },
-            dismissButton = {
-                Row {
-                    TextButton(onClick = { updateResult = null }) {
-                        Text(Str.updateLater)
-                    }
-                }
-            },
+            onDismiss = { updateResult = null },
         )
     }
 

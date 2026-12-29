@@ -10,7 +10,6 @@ import {
 	runningSessionPathsAtom,
 	scheduledSessionPathsAtom,
 	sessionContextMenuAtom,
-	sessionDisplayLabel,
 } from "@shared/store/atoms";
 import { DEFAULT_VISIBLE_SESSIONS } from "@vetta-org/theme-ui/project";
 import { useAtomValue, useSetAtom } from "jotai";
@@ -25,11 +24,11 @@ import {
 import {
 	isSidebarConversationActive,
 	type SidebarConversationInfo,
-	sidebarConversationIdentity,
 	sidebarConversationKey,
 } from "../services/sidebar-conversation-projection";
 import { buildSidebarSessionOrdering } from "../services/sidebar-session-order";
 import { reuseUnchangedSessionViews } from "./stableSessionViews";
+import { useSidebarConversationIdentities } from "./useSidebarConversationIdentities";
 
 export interface ProjectGroupSessionView extends AutomationGroupRowFields {
 	key: string;
@@ -78,7 +77,7 @@ export function useProjectGroupModel({
 	project,
 	sessions,
 }: UseProjectGroupModelArgs) {
-	const { t, i18n } = useTranslation("project");
+	const { t } = useTranslation("project");
 	const setContextMenu = useSetAtom(sessionContextMenuAtom);
 	const setProjectContextMenu = useSetAtom(projectContextMenuAtom);
 	const renamingSessionPath = useAtomValue(renamingSessionPathAtom);
@@ -172,14 +171,11 @@ export function useProjectGroupModel({
 	const projectType = project.type;
 	const projectBadge = getProjectBadge(project, projectType, t);
 
-	// t 在 changeLanguage 后可能保持同一引用；读 i18n.language 强制语言切换时重算未命名团队会话文案。
+	const identities = useSidebarConversationIdentities(merged, t("sidebar.session.untitledTeam"));
 	const sessionViews: ProjectGroupSessionView[] = useMemo(() => {
-		void i18n.language;
 		const toView = (session: SidebarConversationInfo): ProjectGroupSessionView => {
-			const identity = sidebarConversationIdentity(session, {
-				conversationLabel: session.kind === "conversation" ? sessionDisplayLabel(session) : undefined,
-				untitledTeamLabel: t("sidebar.session.untitledTeam"),
-			});
+			const identity = identities.get(session)!;
+			const isRenaming = identity.mutable && renamingSessionPath === session.path;
 			const isSessionActive = isSidebarConversationActive(session, activeSessionPath, activeTeamSessionId);
 			const isRunning = runningSessionPaths.has(session.path);
 			const isSchedule =
@@ -190,10 +186,10 @@ export function useProjectGroupModel({
 				key: identity.key,
 				showSource: showExternal,
 				path: session.path,
-				label: identity.label,
+				label: isRenaming ? identity.label : identity.displayLabel,
 				active: isSessionActive,
 				pinned: pinnedSessionPaths.has(session.path),
-				renaming: identity.mutable && renamingSessionPath === session.path,
+				renaming: isRenaming,
 				running: isRunning,
 				scheduled: isSchedule,
 				iconClassName: identity.iconClassName,
@@ -215,13 +211,12 @@ export function useProjectGroupModel({
 		activeTeamSessionId,
 		collapsed.groupsByHeadPath,
 		expandedTaskIds,
-		i18n.language,
+		identities,
 		renamingSessionPath,
 		runningSessionPaths,
 		pinnedSessionPaths,
 		scheduledBasenames,
 		scheduledSessionPaths,
-		t,
 		ordering.visible,
 		showExternal,
 	]);

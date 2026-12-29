@@ -5,6 +5,7 @@ import {
 	type PresetProviderModelsListViewLabels,
 } from "@vetta-org/theme-ui/settings";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { settingsSearchText } from "./SettingsListSearch";
 import type { PresetProviderRow, PresetProvidersSectionLabels } from "./usePresetProvidersSectionModel";
 
 export function PresetProviderModelsList({
@@ -50,18 +51,17 @@ export function PresetProviderModelsList({
 		},
 		[providerId],
 	);
-	const normalizedQuery = searchQuery.trim().normalize("NFKC").toLocaleLowerCase();
-	const allRows = useMemo(
-		() => row.modelRows.map((model) => ({ ...model, test: tests[model.id] })),
-		[row.modelRows, tests],
+	const normalizedQuery = settingsSearchText(searchQuery.trim());
+	const index = useMemo(
+		() => row.modelRows.map((model) => settingsSearchText(`${model.name}\n${model.id}`)),
+		[row.modelRows],
 	);
 	const modelRows = useMemo(() => {
-		if (!normalizedQuery) return allRows;
-		return allRows.filter((model) => {
-			const searchable = `${model.name}\n${model.id}`.normalize("NFKC").toLocaleLowerCase();
-			return searchable.includes(normalizedQuery);
-		});
-	}, [allRows, normalizedQuery]);
+		const matches = normalizedQuery
+			? row.modelRows.filter((_, position) => index[position].includes(normalizedQuery))
+			: row.modelRows;
+		return matches.map((model) => ({ ...model, test: tests[model.id] }));
+	}, [index, normalizedQuery, row.modelRows, tests]);
 	const viewLabels: PresetProviderModelsListViewLabels = {
 		clearSearch: labels.clearModelSearch,
 		listLabel: labels.modelListLabel(row.displayName),

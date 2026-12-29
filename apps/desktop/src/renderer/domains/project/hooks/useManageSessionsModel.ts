@@ -12,7 +12,6 @@ import {
 	type Project,
 	pinnedSessionPathsAtom,
 	runningSessionPathsAtom,
-	sessionDisplayLabel,
 	setSessionPinnedAtom,
 } from "@shared/store/atoms";
 import { showToast } from "@shared/store/toast-atoms";
@@ -28,8 +27,9 @@ import { useTranslation } from "react-i18next";
 import { conversationTagIds } from "../../../../shared/conversation-tags";
 import type { ProjectsPanelModel } from "../components/sidebar/projects/panel/types";
 import { filterManageSessions, moveSelection, selectionAfterRemoval } from "../services/manage-sessions";
-import { type SidebarConversationInfo, sidebarConversationIdentity } from "../services/sidebar-conversation-projection";
+import type { SidebarConversationInfo } from "../services/sidebar-conversation-projection";
 import { buildSidebarSessionOrdering } from "../services/sidebar-session-order";
+import { useSidebarConversationIdentities } from "./useSidebarConversationIdentities";
 
 const isMac = typeof navigator !== "undefined" && navigator.platform.toUpperCase().includes("MAC");
 const MODIFIER_LABEL = isMac ? "⌘" : "Ctrl";
@@ -42,6 +42,8 @@ const EMPTY_SESSIONS: SidebarConversationInfo[] = [];
 interface SessionView {
 	readonly id: string;
 	readonly label: string;
+	readonly originalLabel: string;
+	readonly searchText: string;
 	readonly iconClassName?: string;
 	readonly session: SidebarConversationInfo;
 }
@@ -145,17 +147,21 @@ export function useManageSessionsModel(panel: ProjectsPanelModel): ManageSession
 		if (open && !isBatch && sessionsCwd) loadSessionsRef.current(sessionsCwd);
 	}, [open, isBatch, sessionsCwd]);
 
+	const identities = useSidebarConversationIdentities(rawSessions, t("sidebar.session.untitledTeam"));
 	const views = useMemo<SessionView[]>(() => {
-		void i18n.language;
 		const ordered = buildSidebarSessionOrdering(rawSessions, pinnedPaths, Number.MAX_SAFE_INTEGER, true).all;
 		return ordered.map((session) => {
-			const identity = sidebarConversationIdentity(session, {
-				conversationLabel: session.kind === "conversation" ? sessionDisplayLabel(session) : undefined,
-				untitledTeamLabel: t("sidebar.session.untitledTeam"),
-			});
-			return { id: identity.key, label: identity.label, iconClassName: identity.iconClassName, session };
+			const identity = identities.get(session)!;
+			return {
+				id: identity.key,
+				label: identity.displayLabel,
+				originalLabel: identity.label,
+				searchText: identity.displayLabel.toLowerCase(),
+				iconClassName: identity.iconClassName,
+				session,
+			};
 		});
-	}, [rawSessions, pinnedPaths, t, i18n.language]);
+	}, [rawSessions, pinnedPaths, identities]);
 
 	// 标签页只给「对话」：项目内会话没有标签，且至少有一个标签才有切换的意义。
 	const tabs = useMemo<ManageSessionsTabView[]>(
@@ -427,7 +433,7 @@ export function useManageSessionsModel(panel: ProjectsPanelModel): ManageSession
 					backToList();
 					return;
 				case "rename":
-					setRenameValue(targetView.label);
+					setRenameValue(targetView.originalLabel);
 					setStep("rename");
 					return;
 				case "tags":
@@ -451,7 +457,7 @@ export function useManageSessionsModel(panel: ProjectsPanelModel): ManageSession
 		if (renameRequest.current) return;
 		const name = renameValue.trim();
 		if (!name) return;
-		if (!targetView || name === targetView.label) {
+		if (!targetView || name === targetView.originalLabel) {
 			backToList();
 			return;
 		}

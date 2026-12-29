@@ -1,7 +1,8 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Api, type AssistantMessage, type AssistantMessageEvent, EventStream, type Model } from "@567agent/ai";
+import { createProviderTestTransport, sseResponse } from "@567agent/ai/testing";
 import {
 	type CodingAgentRuntimeCompositionOptions,
 	createCodingAgentRuntimeSessionSelection,
@@ -22,6 +23,8 @@ import {
 import { RuntimeHost } from "@567agent/runtime-core";
 import { DesktopRuntimeBackendPool } from "@567agent/runtime-desktop";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { rememberOfficeSelection, runWithOfficeSelection } from "../conversations/office-attachments.js";
+import { parseInteractivePrompt } from "../conversations/prompt-request-schema.js";
 import { getDesktopUserQuestionBroker } from "../conversations/user-question-broker.js";
 import { DesktopRuntimeConfigurationService } from "../runtime-configuration/runtime-configuration-service.js";
 import { DesktopScreenControlService } from "../screen-control/desktop-screen-control-service.js";
@@ -42,6 +45,75 @@ describe("Desktop RuntimeHost capabilities", () => {
 		for (const dispose of disposers.splice(0).reverse()) await dispose();
 		for (const directory of directories.splice(0).reverse()) {
 			await rm(directory, { recursive: true, force: true });
+		}
+	});
+
+	it("sends a selected original on the local Chat request only, keeping the path for history and tools", async () => {
+		const cwd = await temporaryDirectory("desktop-office-workspace-");
+		const sessionDir = await temporaryDirectory("desktop-office-sessions-");
+		const file = join(cwd, "预算.XLS");
+		const content = Buffer.from("private-original");
+		await writeFile(file, content);
+		const chat: Model<Api> = { ...MODEL, api: "openai-completions", officeInput: true };
+		const reply = () =>
+			sseResponse([
+				{
+					data: {
+						id: "answer",
+						object: "chat.completion.chunk",
+						created: 1,
+						model: chat.id,
+						choices: [{ index: 0, delta: { role: "assistant", content: "done" }, finish_reason: "stop" }],
+					},
+				},
+				{ data: "[DONE]" },
+			]);
+		const transport = createProviderTestTransport([reply(), reply()]);
+		const onPayload = vi.fn();
+		const stream = createDesktopModelStream({ info: vi.fn() });
+		const pool = new DesktopRuntimeBackendPool({
+			compositionDefaults: {
+				modelRegistry: modelRegistry(chat),
+				initialModel: chat,
+				initialThinkingLevel: "off",
+				resolveSystemPromptOptions: () => ({ customPrompt: "Base prompt", scenario: "conversation" }),
+				streamFn: (model, context, options) =>
+					stream(model, context, { ...options, fetch: transport.fetch, onPayload }),
+			},
+		});
+		const runtime = new RuntimeHost({ sessionBackend: pool });
+		registerDisposal(runtime, pool);
+		const { sessionId } = await runtime.createSession({
+			cwd,
+			sessionDir,
+			agent: createCodingAgentRuntimeSessionSelection({ scenario: "conversation" }),
+		});
+		const sender = {};
+		await rememberOfficeSelection(sender, [file]);
+		const prompt = parseInteractivePrompt({
+			text: "Read the spreadsheet",
+			attachments: [{ kind: "file", path: file }],
+			modelKey: `${chat.provider}/${chat.id}`,
+			streamingBehavior: "followUp",
+		});
+		await runWithOfficeSelection(sender, sessionId, prompt, () => runtime.prompt(sessionId, prompt.request));
+		const messages = JSON.parse(transport.requests[0].body!).messages;
+		expect(messages.at(-1).content).toEqual([
+			{ type: "text", text: prompt.request.text },
+			{
+				type: "file",
+				file: {
+					filename: "预算.XLS",
+					file_data: `data:application/vnd.ms-excel;base64,${content.toString("base64")}`,
+				},
+			},
+		]);
+		expect(onPayload).not.toHaveBeenCalled();
+		await runtime.prompt(sessionId, { text: "Follow up" });
+		const history = await readFile(runtime.getSessionPath(sessionId)!, "utf8");
+		expect(history).toContain("预算.XLS");
+		for (const value of [history, JSON.stringify(runtime.getFullHistory(sessionId)), transport.requests[1].body]) {
+			expect(value).not.toContain(content.toString("base64"));
 		}
 	});
 

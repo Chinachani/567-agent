@@ -12,6 +12,7 @@ import type {
 	ToolCall,
 } from "../../types.js";
 import { parseStreamingJson } from "../../utils/json-parse.js";
+import { parseFinalToolArguments, validateToolCallBatch } from "../tool-call-validation.js";
 import { fromClaudeCodeName } from "./tools.js";
 
 type StreamBlock = TextContent | ThinkingContent | (ToolCall & { partialJson: string });
@@ -82,6 +83,7 @@ export class AnthropicEventReducer {
 		if (!this.#messageStarted) this.#fail("Stream ended without message_start");
 		if (this.#activeBlocks.size > 0) this.#fail("Stream ended with open content blocks");
 		if (!this.#messageStopped) this.#fail("Stream ended without message_stop");
+		validateToolCallBatch(this.model, this.output);
 	}
 
 	#startMessage(event: Anthropic.Messages.RawMessageStartEvent): void {
@@ -164,7 +166,7 @@ export class AnthropicEventReducer {
 		} else if (block.type === "thinking") {
 			this.stream.push({ type: "thinking_end", contentIndex, content: block.thinking, partial: this.output });
 		} else {
-			if (block.partialJson.length > 0) block.arguments = parseStreamingJson(block.partialJson);
+			block.arguments = parseFinalToolArguments(this.model, block.partialJson || block.arguments);
 			Reflect.deleteProperty(block, "partialJson");
 			this.stream.push({ type: "toolcall_end", contentIndex, toolCall: block, partial: this.output });
 		}

@@ -19,6 +19,7 @@ export interface ModelOption {
 	tags?: string[];
 	output?: string[];
 	imageOnly?: boolean;
+	retrievalOnly?: boolean;
 	/** Whether this model supports image input */
 	supportsImage?: boolean;
 	/** 输入模态（text / image / …），模型详情里展示 */
@@ -46,8 +47,10 @@ function flattenModels(config: ModelsConfigData, remote?: boolean): ModelOption[
 		if (providerConfig.disabled) continue;
 		const drawingGroup = isDrawingProvider(provider, providerConfig);
 		for (const model of providerConfig.models ?? []) {
+			const kind = modelOutputKind(model.id, model);
 			const raw = model as Record<string, unknown>;
 			const tags = Array.isArray(raw.tags) ? (raw.tags as string[]) : undefined;
+			const overrideApi = providerConfig.modelOverrides?.[model.id]?.api;
 
 			result.push({
 				provider,
@@ -57,12 +60,14 @@ function flattenModels(config: ModelsConfigData, remote?: boolean): ModelOption[
 				remote,
 				tags,
 				output: model.output,
-				imageOnly: drawingGroup || modelOutputKind(model.id, model) === "image-only",
+				imageOnly: kind !== "retrieval" && (drawingGroup || kind === "image-only"),
+				retrievalOnly: kind === "retrieval",
 				supportsImage: model.input?.includes("image") ?? false,
 				inputModalities: model.input?.length ? [...model.input] : undefined,
 				contextWindow: model.contextWindow,
 				maxTokens: model.maxTokens,
-				api: model.api ?? providerConfig.api,
+				api:
+					typeof overrideApi === "string" ? overrideApi : (model.api ?? model.automaticApi ?? providerConfig.api),
 				reasoning: model.reasoning,
 				reasoningLevels: model.reasoningLevels,
 				defaultReasoningLevel: model.defaultReasoningLevel,
@@ -77,8 +82,8 @@ export interface UseModelOptionsResult {
 	config: ModelsConfigData | null;
 	/** Merged local + remote options (local wins on duplicate key) */
 	options: ModelOption[];
-	/** Image-output-only keys kept for invalidating previously selected chat models. */
-	imageOnlyKeys: ReadonlySet<string>;
+	/** Non-chat keys kept for invalidating previously selected chat models. */
+	nonChatKeys: ReadonlySet<string>;
 	/** Options grouped by provider, in insertion order */
 	grouped: Map<string, ModelOption[]>;
 	/** Configured default model key, if any */
@@ -122,11 +127,11 @@ export function useModelOptions(): UseModelOptionsResult {
 		const localKeys = new Set(localModels.map((m) => m.key));
 		return [...localModels, ...remoteModels.filter((m) => !localKeys.has(m.key))];
 	}, [localModels, remoteModels]);
-	const imageOnlyKeys = useMemo(
-		() => new Set(merged.filter((model) => model.imageOnly).map((model) => model.key)),
+	const nonChatKeys = useMemo(
+		() => new Set(merged.filter((model) => model.imageOnly || model.retrievalOnly).map((model) => model.key)),
 		[merged],
 	);
-	const options = useMemo(() => merged.filter((model) => !model.imageOnly), [merged]);
+	const options = useMemo(() => merged.filter((model) => !nonChatKeys.has(model.key)), [merged, nonChatKeys]);
 
 	const grouped = useMemo(() => {
 		const groups = new Map<string, ModelOption[]>();
@@ -162,5 +167,5 @@ export function useModelOptions(): UseModelOptionsResult {
 
 	const defaultKey = useAtomValue(selectableDefaultModelAtom) ?? undefined;
 
-	return { config, options, imageOnlyKeys, grouped, defaultKey, iconFor, labelFor };
+	return { config, options, nonChatKeys, grouped, defaultKey, iconFor, labelFor };
 }

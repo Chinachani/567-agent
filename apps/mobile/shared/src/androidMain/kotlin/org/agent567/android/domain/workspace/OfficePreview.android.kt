@@ -16,16 +16,35 @@ private const val MAX_EXPANDED_BYTES = 48 * MIB
 private const val MAX_PART_BYTES = 4 * MIB
 private const val MAX_XML_BYTES = 12 * MIB
 private const val MAX_TEXT = 128 * 1024
+private const val MAX_ATTACHMENT_TEXT = 512 * 1024
 private const val TRUNCATED = "\n\n（预览已截断）"
 private val sheetPath = Regex("xl/worksheets/sheet([0-9]{1,9})\\.xml")
 private val slidePath = Regex("ppt/slides/slide([0-9]{1,9})\\.xml")
 
 internal class OfficePreviewError(message: String, cause: Throwable? = null) : IllegalArgumentException(message, cause)
 
-internal fun readOfficePreview(extension: String, open: () -> InputStream): String {
+internal fun readOfficePreview(extension: String, open: () -> InputStream): String =
+    readOfficeText(extension, requireComplete = false, open)
+
+internal actual fun readOfficeAttachment(extension: String, bytes: ByteArray, preview: Boolean): String? {
+    return try {
+        val text = readOfficeText(extension, requireComplete = !preview) { bytes.inputStream() }
+        // Empty sheets and slides can contain only images. Keep the original in that case.
+        text.takeIf { value ->
+            value.lineSequence().any { line ->
+                line.isNotBlank() && line != "【分页】" &&
+                    !(line.endsWith('】') && (line.startsWith("【工作表 ") || line.startsWith("【第 ")))
+            }
+        }
+    } catch (_: OfficePreviewError) {
+        null
+    }
+}
+
+private fun readOfficeText(extension: String, requireComplete: Boolean, open: () -> InputStream): String {
     try {
         val parts = open().use { readParts(it, extension) }
-        val output = PreviewText()
+        val output = PreviewText(requireComplete)
         when (extension) {
             "docx" -> output.readParagraphs(parts.required("word/document.xml"), "document")
             "xlsx" -> {
@@ -166,16 +185,18 @@ private fun XmlPullParser.attr(key: String): String? {
     return null
 }
 
-private class PreviewText {
+private class PreviewText(val requireComplete: Boolean) {
     private val text = StringBuilder()
+    private val limit = if (requireComplete) MAX_ATTACHMENT_TEXT else MAX_TEXT
     var truncated = false
         private set
 
     fun append(value: String, count: Int = 1) {
         if (truncated || value.isEmpty()) return
         repeat(count) {
-            val space = MAX_TEXT - text.length
+            val space = limit - text.length
             if (value.length > space) {
+                if (requireComplete) throw OfficePreviewError("文档正文超过手机读取上限")
                 text.append(value, 0, space)
                 truncated = true
                 return
@@ -190,7 +211,7 @@ private class PreviewText {
 
     fun result(): String {
         if (!truncated) return text.toString().trimEnd('\n')
-        var end = MAX_TEXT - TRUNCATED.length
+        var end = limit - TRUNCATED.length
         if (text[end - 1].isHighSurrogate()) end--
         return text.substring(0, end) + TRUNCATED
     }
@@ -347,7 +368,7 @@ private fun PreviewText.readOpenDocument(xml: ByteArray, extension: String) {
     var inBody = false
     var paragraph = false
     var page = 0
-    var row = PreviewText()
+    var row = PreviewText(requireComplete)
     var cell: PreviewText? = null
     var fallback = ""
     var columns = 1
@@ -374,11 +395,11 @@ private fun PreviewText.readOpenDocument(xml: ByteArray, extension: String) {
                     append("【工作表 ${++page}$title】\n")
                 }
                 "table-row" -> {
-                    row = PreviewText()
+                    row = PreviewText(requireComplete)
                     rows = repetitions("number-rows-repeated")
                 }
                 "table-cell", "covered-table-cell" -> {
-                    cell = PreviewText()
+                    cell = PreviewText(requireComplete)
                     columns = repetitions("number-columns-repeated")
                     fallback = attr("string-value") ?: attr("value") ?: attr("date-value") ?: attr("boolean-value").orEmpty()
                 }

@@ -6,7 +6,7 @@ import { resolveDiffScope } from "../git/aiContext";
 import { generateCommitMessage } from "../git/aiMessage";
 import { loadDraft, saveDraft } from "../git/draftStore";
 import { readMergeMessage } from "../git/mergeMsg";
-import { gitCommit, gitPush, headCommitMessage } from "../git/run";
+import { FileSelectionChanged, gitCommit, gitPush, headCommitMessage } from "../git/run";
 import { emitRefreshSignal, notifyError, onCommitRequest } from "../git/runtime";
 import type { StatusGroups } from "../git/types";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -39,10 +39,10 @@ export function CommitBox({ root, groups }: { root: string; groups: StatusGroups
 
 	const hasStaged = groups.staged.length > 0;
 	const hasConflicts = groups.conflict.length > 0;
-	const hasAnyChange = groups.staged.length + groups.unstaged.length > 0;
-	// Empty index + dirty worktree: the button stages everything rather than
-	// sitting disabled, which is where a newcomer otherwise gets stuck.
-	const stageAll = !hasStaged && groups.unstaged.length > 0;
+	const needsStaging = !hasStaged && !!groups.untrackedSummary;
+	// Only offer the empty-index shortcut when the whole worktree is visible.
+	const stageAll = !hasStaged && !needsStaging && groups.unstaged.length > 0;
+	const hasAnyChange = hasStaged || stageAll;
 
 	// 载入该仓库的草稿；没有草稿时用 git 为进行中的合并准备好的 MERGE_MSG 兜底。
 	useEffect(() => {
@@ -66,7 +66,10 @@ export function CommitBox({ root, groups }: { root: string; groups: StatusGroups
 		return () => clearTimeout(timer);
 	}, [root, message]);
 
-	const disabledReason = hasConflicts ? t("commit.blockedByConflicts") : !hasAnyChange ? t("commit.nothingToCommit") : null;
+	let disabledReason = null;
+	if (hasConflicts) disabledReason = t("commit.blockedByConflicts");
+	else if (needsStaging) disabledReason = t("commit.stageFirst");
+	else if (!hasAnyChange) disabledReason = t("commit.nothingToCommit");
 	const canCommit = pending === null && disabledReason === null && message.trim().length > 0;
 
 	const run = useCallback(
@@ -78,7 +81,10 @@ export function CommitBox({ root, groups }: { root: string; groups: StatusGroups
 					await saveDraft(root, "");
 					emitRefreshSignal();
 				})
-				.catch((err: unknown) => notifyError(t("commit.failed"), err))
+				.catch((err: unknown) => {
+					if (err instanceof FileSelectionChanged) notifyError(t("status.selectionChanged"));
+					else notifyError(t("commit.failed"), err);
+				})
 				.finally(() => setPending(null));
 		},
 		[root, t],
@@ -102,13 +108,13 @@ export function CommitBox({ root, groups }: { root: string; groups: StatusGroups
 	}, [canCommit, run, root, message, stageAll]);
 
 	const amend = useCallback(() => {
-		if (pending !== null || hasConflicts) return;
+		if (pending !== null || hasConflicts || needsStaging) return;
 		run("amend", async () => {
 			// Amending with an empty box would wipe the previous message; reuse it.
 			const text = message.trim().length > 0 ? message : await headCommitMessage(root);
 			await gitCommit(root, text, { stageAll, amend: true });
 		});
-	}, [pending, hasConflicts, run, root, message, stageAll]);
+	}, [pending, hasConflicts, needsStaging, run, root, message, stageAll]);
 
 	/**
 	 * Generate into the box. The scope comes from the same function the commit path
@@ -247,7 +253,7 @@ export function CommitBox({ root, groups }: { root: string; groups: StatusGroups
 						<DropdownMenuItem disabled={!canCommit} onSelect={commitAndPush}>
 							{t("commit.andPush")}
 						</DropdownMenuItem>
-						<DropdownMenuItem disabled={pending !== null || hasConflicts} onSelect={amend}>
+						<DropdownMenuItem disabled={pending !== null || hasConflicts || needsStaging} onSelect={amend}>
 							{t("commit.amend")}
 						</DropdownMenuItem>
 					</DropdownMenuContent>

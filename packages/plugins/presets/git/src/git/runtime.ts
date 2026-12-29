@@ -1,5 +1,5 @@
 import type { PluginAiApi, PluginCommandApi, PluginFsApi, PluginOfficialApi, PluginStorageApi, PluginUiApi } from "@vetta-org/plugin-sdk";
-import type { ChangeCode, TurnChangeDelta } from "./types";
+import type { StatusGroups, TurnChangeDelta } from "./types";
 
 /**
  * Module Federation may duplicate this module across remote/host boundaries, so
@@ -22,7 +22,7 @@ export type TurnPhase = "start" | "end";
  * re-show when the user switches back to this conversation.
  */
 interface TurnCardState {
-	baseline: Map<string, ChangeCode> | null;
+	baseline: StatusGroups | null;
 	delta: TurnChangeDelta | null;
 }
 
@@ -110,11 +110,11 @@ function turnCardState(cwd: string): TurnCardState {
 }
 
 /** Read the persisted pre-turn baseline for a cwd (null = not yet established). */
-export function getTurnBaseline(cwd: string): Map<string, ChangeCode> | null {
+export function getTurnBaseline(cwd: string): StatusGroups | null {
 	return turnCardState(cwd).baseline;
 }
 
-export function setTurnBaseline(cwd: string, baseline: Map<string, ChangeCode> | null): void {
+export function setTurnBaseline(cwd: string, baseline: StatusGroups | null): void {
 	turnCardState(cwd).baseline = baseline;
 }
 

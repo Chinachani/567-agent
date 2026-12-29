@@ -39,6 +39,8 @@ export type CacheRetention = "none" | "short" | "long";
 export type Transport = "sse" | "websocket" | "auto";
 
 export interface StreamOptions {
+	/** Request-scoped originals for the final user message. Never part of conversation history. */
+	loadOfficeFiles?: (signal: AbortSignal) => Promise<readonly { filename: string; mimeType: string; data: string }[]>;
 	temperature?: number;
 	maxTokens?: number;
 	signal?: AbortSignal;
@@ -206,6 +208,8 @@ export interface Model<TApi extends Api> {
 	reasoningLevels?: string[];
 	defaultReasoningLevel?: string;
 	input: ("text" | "image")[];
+	/** Explicit declaration of Office file parts on Chat Completions. */
+	officeInput?: boolean;
 	cost: {
 		input: number; // $/million tokens
 		output: number; // $/million tokens

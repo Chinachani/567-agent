@@ -44,6 +44,7 @@ internal fun LlmModel.capabilitySummary(): String? = buildList {
     contextWindow?.let { add("上下文 ${formatTokenCount(it)}") }
     if (reasoning) add(if (reasoningLevels.isEmpty()) "深度推理" else "可调思考")
     if ("image" in input) add("识图")
+    if (supportsOfficeInput) add("Office 原件")
     if (tools == true) add("工具调用")
     if (tools == false) add("不支持工具")
     addAll(tags.take(3))

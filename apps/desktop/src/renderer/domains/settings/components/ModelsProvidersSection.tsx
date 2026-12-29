@@ -3,26 +3,34 @@ import { useTranslation } from "react-i18next";
 import { SETTINGS_SECTION } from "../registry";
 import { ModelsProviderForm } from "./ModelsProviderForm";
 import { ModelsProviderRow } from "./ModelsProviderRow";
-import { useState } from "react";
-import { SettingsListSearch, matchesSettingsSearch } from "./SettingsListSearch";
+import { useMemo, useState } from "react";
+import { SettingsListSearch, settingsSearchTerms, settingsSearchText } from "./SettingsListSearch";
 import type { ModelsSettingsModel } from "./useModelsSettingsModel";
 
 export function ModelsProvidersSection({ model }: { model: ModelsSettingsModel }): JSX.Element {
 	const { t } = useTranslation("settings");
 	const [query, setQuery] = useState("");
-	const names = model.providerNames.filter((name) => {
-		const provider = model.config?.providers[name];
-		return (
-			name === model.editingProvider ||
-			name === model.addingModelFor ||
-			name === model.editingModel?.provider ||
-			matchesSettingsSearch(query, [
-				name,
-				provider?.displayName ?? "",
-				...(provider?.models?.flatMap((item) => [item.id, item.name ?? ""]) ?? []),
-			])
-		);
-	});
+	const { config, providerNames } = model;
+	const index = useMemo(
+		() =>
+			providerNames.map((name) => {
+				const provider = config?.providers[name];
+				const fields = [name, provider?.displayName];
+				for (const item of provider?.models ?? []) fields.push(item.id, item.name);
+				return settingsSearchText(fields.join(" "));
+			}),
+		[config, providerNames],
+	);
+	const terms = settingsSearchTerms(query);
+	const names = terms.length
+		? providerNames.filter(
+				(name, position) =>
+					name === model.editingProvider ||
+					name === model.addingModelFor ||
+					name === model.editingModel?.provider ||
+					terms.every((term) => index[position].includes(term)),
+			)
+		: providerNames;
 
 	return (
 		<ModelsProvidersSectionView

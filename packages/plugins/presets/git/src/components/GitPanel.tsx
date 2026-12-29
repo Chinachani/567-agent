@@ -1,8 +1,8 @@
 import { useActivityTab, useTranslation } from "@vetta-org/plugin-sdk";
 import { Button } from "@vetta-org/ui";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { countChanges, parseStatus } from "../git/parseStatus";
-import { initRepo, resolveRepoRoot, statusPorcelain } from "../git/run";
+import { countChanges } from "../git/parseStatus";
+import { initRepo, readStatus, resolveRepoRoot } from "../git/run";
 import { onRefreshSignal } from "../git/runtime";
 import type { StatusGroups } from "../git/types";
 import { GitChanges } from "./GitChanges";
@@ -11,6 +11,12 @@ import { GitIcon, GraphIcon, RefreshIcon } from "./icons";
 import { InitRepoCta } from "./InitRepoCta";
 
 type ViewTab = "changes" | "graph";
+
+function changeCountLabel(groups: StatusGroups): string {
+	const count = countChanges(groups);
+	if (!groups.untrackedSummary) return String(count);
+	return count ? count + "+" : "…";
+}
 
 type State =
 	| { kind: "loading" }
@@ -40,9 +46,9 @@ export function GitPanel(): JSX.Element {
 				setState({ kind: "not-repo" });
 				return;
 			}
-			const raw = await statusPorcelain(root);
+			const groups = await readStatus(root);
 			if (id !== loadIdRef.current) return;
-			setState({ kind: "ready", root, groups: parseStatus(raw) });
+			setState({ kind: "ready", root, groups });
 		} catch (err) {
 			if (id !== loadIdRef.current) return;
 			setState({ kind: "error", message: err instanceof Error ? err.message : String(err) });
@@ -72,8 +78,6 @@ export function GitPanel(): JSX.Element {
 		await load();
 	}, [cwd, load]);
 
-	const count = state.kind === "ready" ? countChanges(state.groups) : null;
-
 	const handleRefresh = useCallback(() => {
 		if (view === "graph") setGraphReloadToken((n) => n + 1);
 		else void load();
@@ -92,7 +96,7 @@ export function GitPanel(): JSX.Element {
 						<button type="button" onClick={() => setView("changes")} className={seg(view === "changes")}>
 							<GitIcon className="h-3 w-3" />
 							{t("view.tabChanges")}
-							{count !== null && <span className="text-muted-foreground">{count}</span>}
+							<span className="text-muted-foreground">{changeCountLabel(state.groups)}</span>
 						</button>
 						<button type="button" onClick={() => setView("graph")} className={seg(view === "graph")}>
 							<GraphIcon className="h-3 w-3" />

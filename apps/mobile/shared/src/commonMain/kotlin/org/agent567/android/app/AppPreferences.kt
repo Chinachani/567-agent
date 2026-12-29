@@ -434,7 +434,7 @@ class AppPreferences(
         Agent567Json.decodeFromString<List<String>>(storage.getString(modelListKey(group, server), "[]"))
     }.getOrDefault(emptyList())
 
-    // Opaque image aliases must stay classified for as long as the cached model list can be restored.
+    // Keep opaque aliases classified even if the entire group is filtered out of both pickers.
     internal fun cachedOutputKinds(group: String?, server: String): Map<String, GroupModelKind> = runCatching {
         Agent567Json.decodeFromString<Map<String, GroupModelKind>>(storage.getString(modelListKey(group, server) + ":outputs", "{}"))
     }.getOrDefault(emptyMap())
@@ -497,10 +497,15 @@ class AppPreferences(
         val key = modelListKey(group, server)
         if (models.isEmpty()) {
             storage.remove(key)
-            storage.remove("$key:outputs")
         } else {
             storage[key] = Agent567Json.encodeToString(models)
         }
+    }
+
+    internal fun removeCachedGroup(group: String) {
+        val key = modelListKey(group, serverUrl.value)
+        storage.remove(key)
+        storage.remove("$key:outputs")
     }
 
     fun getCachedGroupKey(group: String?, namespace: String = "legacy"): String? {

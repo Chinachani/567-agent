@@ -27,6 +27,7 @@ fun UpdateDownloadPanel(
     onResume: () -> Unit,
     onInstall: () -> Unit,
     modifier: Modifier = Modifier,
+    onSave: () -> Unit = {},
 ) {
     if (state.phase == UpdateDownloadPhase.Idle) return
     val numericStyle = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum")
@@ -46,17 +47,25 @@ fun UpdateDownloadPanel(
             )
         }
         Text(when (state.phase) {
-            UpdateDownloadPhase.Ready -> Str.updateDownloadReady
+            UpdateDownloadPhase.Ready -> when {
+                state.saving -> Str.updateSaving
+                state.saveOnly -> state.saveMessage ?: Str.updateSaveReady
+                else -> Str.updateDownloadReady
+            }
             UpdateDownloadPhase.Paused -> Str.updateDownloadPaused
             UpdateDownloadPhase.Pausing -> Str.updateDownloadPausing
             UpdateDownloadPhase.Error -> state.error ?: Str.updateDownloadFailed
             UpdateDownloadPhase.Verifying -> Str.updateDownloadVerifying
-            else -> Str.updateDownloadInstallHint
+            else -> if (state.saveOnly) Str.updateReleaseSaveHint else Str.updateDownloadInstallHint
         }, style = MaterialTheme.typography.bodySmall)
         when (state.phase) {
             UpdateDownloadPhase.Downloading -> TextButton(onClick = onPause, modifier = Modifier.heightIn(min = 48.dp)) { Text(Str.updateDownloadPause) }
             UpdateDownloadPhase.Paused, UpdateDownloadPhase.Error -> TextButton(onClick = onResume, modifier = Modifier.heightIn(min = 48.dp)) { Text(Str.updateDownloadResume) }
-            UpdateDownloadPhase.Ready -> Button(onClick = onInstall, modifier = Modifier.heightIn(min = 48.dp)) { Text(Str.updateDownloadInstall) }
+            UpdateDownloadPhase.Ready -> Button(
+                onClick = if (state.saveOnly) onSave else onInstall,
+                enabled = !state.saving,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) { Text(if (state.saveOnly) Str.updateSaveApk else Str.updateDownloadInstall) }
             else -> Unit
         }
     }

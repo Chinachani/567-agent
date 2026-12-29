@@ -88,6 +88,19 @@ const row: PresetProviderRow = {
 afterEach(cleanup);
 
 describe("PresetProviderModelsList", () => {
+	it("保留搜索词，目录刷新后立即按新名称和 ID 匹配", async () => {
+		const user = userEvent.setup();
+		const { rerender } = render(<PresetProviderModelsList row={row} labels={labels} />);
+		await user.type(screen.getByRole("searchbox"), "ＣＯＤＥＲ");
+		expect(screen.getByText("Coding Expert")).toBeTruthy();
+		const refreshed = { ...row, modelRows: [{ ...row.modelRows[0]!, name: "New Coder" }] };
+		rerender(<PresetProviderModelsList row={refreshed} labels={labels} />);
+		expect(screen.getByText("New Coder")).toBeTruthy();
+		expect(screen.queryByText("Coding Expert")).toBeNull();
+		rerender(<PresetProviderModelsList row={{ ...row, modelRows: row.modelRows.slice(2) }} labels={labels} />);
+		expect(screen.getByText("No matching models")).toBeTruthy();
+	});
+
 	it("按模型名称或 ID 即时过滤，并能清除搜索恢复完整列表", async () => {
 		const user = userEvent.setup();
 		render(<PresetProviderModelsList row={row} labels={labels} />);

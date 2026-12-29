@@ -6,6 +6,10 @@ import type { CodexRequestBody, OpenAICodexResponsesOptions } from "./options.js
 
 const OPENAI_BETA_RESPONSES_WEBSOCKETS = "responses_websockets=2026-02-06";
 const SESSION_WEBSOCKET_CACHE_TTL_MS = 5 * 60 * 1000;
+const MAX_CACHED_SESSIONS = 32;
+const MAX_QUEUED_FRAMES = 4096;
+const MAX_QUEUED_BYTES = 32 * 1024 * 1024;
+const MAX_TOTAL_QUEUED_BYTES = 128 * 1024 * 1024;
 
 type WebSocketEventType = "open" | "message" | "error" | "close";
 type WebSocketListener = (event: unknown) => void;
@@ -19,8 +23,7 @@ interface WebSocketLike {
 
 interface CachedWebSocketConnection {
 	socket: WebSocketLike;
-	busy: boolean;
-	idleTimer?: ReturnType<typeof setTimeout>;
+	idleTimer: ReturnType<typeof setTimeout>;
 }
 
 type WebSocketConstructor = new (
@@ -29,6 +32,7 @@ type WebSocketConstructor = new (
 ) => WebSocketLike;
 
 const websocketSessionCache = new Map<string, CachedWebSocketConnection>();
+let totalQueuedBytes = 0;
 
 export async function processCodexWebSocketStream(
 	url: string,
@@ -72,51 +76,24 @@ async function acquireWebSocket(
 	}
 
 	const cacheKey = JSON.stringify([url, Array.from(headers.entries()).sort(), sessionId]);
+	// Only idle sockets live in the cache. Concurrent turns always acquire separate sockets.
 	const cached = websocketSessionCache.get(cacheKey);
+	let reusable: WebSocketLike | undefined;
 	if (cached) {
-		if (cached.idleTimer) {
-			clearTimeout(cached.idleTimer);
-			cached.idleTimer = undefined;
-		}
-		if (!cached.busy && isWebSocketReusable(cached.socket)) {
-			cached.busy = true;
-			return {
-				socket: cached.socket,
-				release: ({ keep } = {}) => {
-					if (!keep || !isWebSocketReusable(cached.socket)) {
-						closeWebSocketSilently(cached.socket);
-						websocketSessionCache.delete(cacheKey);
-						return;
-					}
-					cached.busy = false;
-					scheduleSessionWebSocketExpiry(cacheKey, cached);
-				},
-			};
-		}
-		if (cached.busy) {
-			const socket = await connectWebSocket(url, headers, signal);
-			return { socket, release: () => closeWebSocketSilently(socket) };
-		}
-		if (!isWebSocketReusable(cached.socket)) {
-			closeWebSocketSilently(cached.socket);
-			websocketSessionCache.delete(cacheKey);
-		}
+		clearTimeout(cached.idleTimer);
+		websocketSessionCache.delete(cacheKey);
+		if (isWebSocketReusable(cached.socket)) reusable = cached.socket;
+		else closeWebSocketSilently(cached.socket);
 	}
-
-	const socket = await connectWebSocket(url, headers, signal);
-	const entry: CachedWebSocketConnection = { socket, busy: true };
-	websocketSessionCache.set(cacheKey, entry);
+	const socket = reusable ?? (await connectWebSocket(url, headers, signal));
 	return {
 		socket,
 		release: ({ keep } = {}) => {
-			if (!keep || !isWebSocketReusable(entry.socket)) {
-				closeWebSocketSilently(entry.socket);
-				if (entry.idleTimer) clearTimeout(entry.idleTimer);
-				if (websocketSessionCache.get(cacheKey) === entry) websocketSessionCache.delete(cacheKey);
+			if (!keep || !isWebSocketReusable(socket) || websocketSessionCache.has(cacheKey)) {
+				closeWebSocketSilently(socket);
 				return;
 			}
-			entry.busy = false;
-			scheduleSessionWebSocketExpiry(cacheKey, entry);
+			cacheIdleSocket(cacheKey, socket);
 		},
 	};
 }
@@ -171,60 +148,52 @@ async function connectWebSocket(url: string, headers: Headers, signal?: AbortSig
 	});
 }
 
+function frameSize(data: unknown): number {
+	if (typeof data === "string") return data.length * 2;
+	if (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) return data.byteLength;
+	if (data && typeof data === "object" && "size" in data && typeof data.size === "number") return data.size;
+	return 0;
+}
+
 async function* parseWebSocket(socket: WebSocketLike, signal?: AbortSignal): AsyncGenerator<Record<string, unknown>> {
-	const queue: Record<string, unknown>[] = [];
-	let pending: (() => void) | null = null;
-	let done = false;
-	let failed: Error | null = null;
-	let sawCompletion = false;
+	// Queue raw frames, not parallel decode promises. Blob reads can finish out of wire order.
+	const queue: { data: unknown; size: number }[] = [];
+	let queuedBytes = 0;
+	let pending: (() => void) | undefined;
+	let failure: Error | undefined;
+	let overflow = false;
 	let emittedOutput = false;
 	const wake = () => {
-		if (!pending) return;
-		const resolve = pending;
-		pending = null;
-		resolve();
+		pending?.();
+		pending = undefined;
+	};
+	const fail = (error: Error) => {
+		failure ??= error;
+		wake();
 	};
 	const onMessage: WebSocketListener = (event) => {
-		void (async () => {
-			if (!event || typeof event !== "object" || !("data" in event)) return;
-			try {
-				const text = await decodeWebSocketData((event as { data?: unknown }).data);
-				if (!text) return;
-				const parsed = JSON.parse(text) as Record<string, unknown>;
-				const type = typeof parsed.type === "string" ? parsed.type : "";
-				if (
-					type === "response.completed" ||
-					type === "response.done" ||
-					type === "response.failed" ||
-					type === "response.incomplete"
-				) {
-					sawCompletion = true;
-					done = true;
-				}
-				queue.push(parsed);
-				wake();
-			} catch (error) {
-				failed = createResponsesJsonParseError("openai-codex", error);
-				done = true;
-				wake();
-			}
-		})();
-	};
-	const onError: WebSocketListener = (event) => {
-		failed = extractWebSocketError(event);
-		done = true;
+		if (failure || !event || typeof event !== "object" || !("data" in event)) return;
+		const data = event.data;
+		const size = frameSize(data);
+		if (
+			!Number.isSafeInteger(size) ||
+			size < 0 ||
+			queue.length >= MAX_QUEUED_FRAMES ||
+			queuedBytes + size > MAX_QUEUED_BYTES ||
+			totalQueuedBytes + size > MAX_TOTAL_QUEUED_BYTES
+		) {
+			overflow = true;
+			fail(createWebSocketError("WebSocket receive queue limit exceeded", { retryable: false }));
+			return;
+		}
+		queuedBytes += size;
+		totalQueuedBytes += size;
+		queue.push({ data, size });
 		wake();
 	};
-	const onClose: WebSocketListener = (event) => {
-		if (!sawCompletion && !failed) failed = extractWebSocketCloseError(event);
-		done = true;
-		wake();
-	};
-	const onAbort = () => {
-		failed = createAbortedWebSocketError();
-		done = true;
-		wake();
-	};
+	const onError: WebSocketListener = (event) => fail(extractWebSocketError(event));
+	const onClose: WebSocketListener = (event) => fail(extractWebSocketCloseError(event));
+	const onAbort = () => fail(createAbortedWebSocketError());
 
 	socket.addEventListener("message", onMessage);
 	socket.addEventListener("error", onError);
@@ -233,24 +202,41 @@ async function* parseWebSocket(socket: WebSocketLike, signal?: AbortSignal): Asy
 	try {
 		while (true) {
 			if (signal?.aborted) throw createAbortedWebSocketError();
-			if (queue.length > 0) {
-				const next = queue.shift() as Record<string, unknown>;
-				if (!isLifecycleOnlyEvent(next)) emittedOutput = true;
-				yield next;
+			// A close can arrive immediately after a valid terminal frame. Drain those frames first.
+			if (failure && (overflow || queue.length === 0)) throw emittedOutput ? markNotRetryable(failure) : failure;
+			const frame = queue.shift();
+			if (!frame) {
+				await new Promise<void>((resolve) => {
+					pending = resolve;
+				});
 				continue;
 			}
-			if (done) break;
-			await new Promise<void>((resolve) => {
-				pending = resolve;
-			});
+			let next: Record<string, unknown>;
+			try {
+				const text = await decodeWebSocketData(frame.data);
+				if (!text) continue;
+				next = JSON.parse(text) as Record<string, unknown>;
+				if (!next || typeof next !== "object") throw new Error("Expected a Responses event");
+			} catch (error) {
+				throw createResponsesJsonParseError("openai-codex", error);
+			} finally {
+				queuedBytes -= frame.size;
+				totalQueuedBytes -= frame.size;
+			}
+			if (signal?.aborted) throw createAbortedWebSocketError();
+			if (overflow) throw failure;
+			if (!isLifecycleOnlyEvent(next)) emittedOutput = true;
+			yield next;
+			if (
+				next.type === "response.completed" ||
+				next.type === "response.done" ||
+				next.type === "response.failed" ||
+				next.type === "response.incomplete"
+			)
+				return;
 		}
-		const error =
-			failed ??
-			(sawCompletion
-				? null
-				: createWebSocketError("WebSocket stream closed before response.completed", { retryable: true }));
-		if (error) throw emittedOutput ? markNotRetryable(error) : error;
 	} finally {
+		totalQueuedBytes -= queuedBytes;
 		socket.removeEventListener("message", onMessage);
 		socket.removeEventListener("error", onError);
 		socket.removeEventListener("close", onClose);
@@ -280,13 +266,21 @@ function closeWebSocketSilently(socket: WebSocketLike, code = 1000, reason = "do
 	} catch {}
 }
 
-function scheduleSessionWebSocketExpiry(sessionId: string, entry: CachedWebSocketConnection): void {
-	if (entry.idleTimer) clearTimeout(entry.idleTimer);
-	entry.idleTimer = setTimeout(() => {
-		if (entry.busy) return;
-		closeWebSocketSilently(entry.socket, 1000, "idle_timeout");
-		websocketSessionCache.delete(sessionId);
+function cacheIdleSocket(key: string, socket: WebSocketLike): void {
+	if (websocketSessionCache.size >= MAX_CACHED_SESSIONS) {
+		const oldest = websocketSessionCache.entries().next().value;
+		if (oldest) {
+			websocketSessionCache.delete(oldest[0]);
+			clearTimeout(oldest[1].idleTimer);
+			closeWebSocketSilently(oldest[1].socket, 1000, "idle_capacity");
+		}
+	}
+	const idleTimer = setTimeout(() => {
+		if (websocketSessionCache.get(key)?.socket !== socket) return;
+		websocketSessionCache.delete(key);
+		closeWebSocketSilently(socket, 1000, "idle_timeout");
 	}, SESSION_WEBSOCKET_CACHE_TTL_MS);
+	websocketSessionCache.set(key, { socket, idleTimer });
 }
 
 function extractWebSocketError(event: unknown): Error {

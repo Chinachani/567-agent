@@ -26,6 +26,7 @@ interface PendingRequest {
 
 export class RemoteConnection {
 	private state: RemoteConnectionState = "idle";
+	private activeAttempt?: symbol;
 	private readonly connectionId: string;
 	private readonly logger;
 	private readonly now: () => number;
@@ -74,13 +75,21 @@ export class RemoteConnection {
 	}
 
 	async connect(): Promise<void> {
-		if (this.state === "online" || this.state === "connecting") return;
+		if (this.activeAttempt) return;
+		// A logical connection (and its event cursor) can outlive multiple transports.
+		const attempt = Symbol();
+		this.activeAttempt = attempt;
 		this.setState(this.state === "idle" ? "connecting" : "reconnecting");
 		try {
 			await this.transport.connect({
-				onFrame: (frame) => this.handleFrame(frame),
-				onClose: (reason) => this.handleClose(reason),
+				onFrame: (frame) => {
+					if (this.activeAttempt === attempt) this.handleFrame(frame);
+				},
+				onClose: (reason) => {
+					if (this.activeAttempt === attempt) this.handleClose(reason);
+				},
 			});
+			if (this.activeAttempt !== attempt) return;
 			await this.transport.send({
 				type: "hello",
 				protocolVersion: REMOTE_PROTOCOL_VERSION,
@@ -91,9 +100,17 @@ export class RemoteConnection {
 				connectionId: this.connectionId,
 			});
 		} catch (error) {
-			this.setState("failed");
+			if (this.activeAttempt === attempt) {
+				// A failed hello can leave an open socket. Release it before listeners retry.
+				await this.transport.close().catch(() => this.logger.debug("remote handshake cleanup failed"));
+				if (this.activeAttempt === attempt) {
+					this.activeAttempt = undefined;
+					this.setState("failed");
+				}
+			}
 			throw error;
 		}
+		if (this.activeAttempt !== attempt) return;
 		this.logger.info("remote connection handshake sent", {
 			deviceId: this.options.deviceId,
 			connectionId: this.connectionId,
@@ -102,6 +119,7 @@ export class RemoteConnection {
 
 	async close(): Promise<void> {
 		if (this.state === "closed") return;
+		this.activeAttempt = undefined;
 		this.rejectPending("remote connection closed");
 		this.setState("closed");
 		await this.transport.close();
@@ -211,8 +229,9 @@ export class RemoteConnection {
 				// A fresh stream lets existing peers reconnect and use the canonical turn snapshot.
 				if (this.state === "online") {
 					journal.reset();
-					this.handleClose("remote event replay window expired");
+					const attempt = this.activeAttempt;
 					void this.transport.close().catch(() => this.logger.debug("remote event recovery close failed"));
+					if (this.activeAttempt === attempt) this.handleClose("remote event replay window expired");
 				}
 				return;
 			}
@@ -324,7 +343,8 @@ export class RemoteConnection {
 	}
 
 	private handleClose(reason?: string): void {
-		if (this.state === "closed" || this.state === "reconnecting") return;
+		if (!this.activeAttempt) return;
+		this.activeAttempt = undefined;
 		this.reconnectCount += 1;
 		this.rejectPending("remote transport closed");
 		this.logger.warn("remote transport closed", {

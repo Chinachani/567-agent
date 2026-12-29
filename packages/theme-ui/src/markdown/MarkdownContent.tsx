@@ -7,7 +7,7 @@ import type { MarkdownHost } from "./host";
 import { MarkdownImage } from "./MarkdownImage";
 import { createContext, memo, useContext, useMemo, useRef } from "react";
 import type { JSX } from "react";
-import ReactMarkdown from "react-markdown";
+import { SafeMarkdown } from "./SafeMarkdown";
 import type { Components, Options } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { BuiltinCodeBlock, Formula } from "./builtin-renderers";
@@ -134,14 +134,16 @@ const MarkdownDocument = memo(function MarkdownDocument({
 	);
 	return (
 		<MarkdownCodeLiveContext.Provider value={live}>
-			<ReactMarkdown
+			<SafeMarkdown
+				source={text}
+				live={live}
 				remarkPlugins={activeRemarkPlugins}
 				rehypePlugins={rehypePlugins}
 				components={resolvedComponents}
 				urlTransform={chatUrlTransform}
 			>
 				{markdownSource}
-			</ReactMarkdown>
+			</SafeMarkdown>
 		</MarkdownCodeLiveContext.Provider>
 	);
 });

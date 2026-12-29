@@ -1,7 +1,14 @@
+import { type DefaultTreeAdapterMap, parseFragment } from "parse5";
+
 export type GitHubUpdateSource = "github" | "gh-proxy" | "auto" | "custom";
 
 export const GH_PROXY_UPDATE_PREFIX = "https://gh-proxy.com/";
 export const MORETOOLS_GITHUB_PROXY_URL = "https://www.moretools.app/zh-CN/github-proxy";
+export const AUTO_GITHUB_PROXY_PREFIXES = [
+	"https://github.cnxiaobai.com/",
+	"https://ghproxy.monkeyray.net/",
+	"https://ghproxy.net/",
+];
 
 /** Normalize a user supplied HTTPS URL prefix or return null when it is unsafe/invalid. */
 export function normalizeGitHubUpdateProxyUrl(value: unknown): string | null {
@@ -30,14 +37,26 @@ export function resolveGitHubUpdateProxyPrefix(source: GitHubUpdateSource, custo
 }
 
 export function parseMoreToolsGitHubProxyPrefixes(html: string): string[] {
-	// MoreTools displays each proxy as a literal URL. Ignore analytics, schema and other markup URLs.
-	const entries = /<span\b[^>]*>\s*(https:\/\/(?:[a-z0-9-]+\.)+[a-z]{2,}\/?)\s*<\/span>/gi;
+	// Only literal host names in the listing are candidates, never hrefs or embedded scripts.
+	const nodes: DefaultTreeAdapterMap["node"][] = [parseFragment(html)];
 	const prefixes = new Set<string>();
-	for (const match of html.matchAll(entries)) {
-		const prefix = normalizeGitHubUpdateProxyUrl(match[1]);
+	while (nodes.length) {
+		const node = nodes.pop()!;
+		if ("tagName" in node && /^(script|style|noscript|template|textarea|title|svg)$/.test(node.tagName)) continue;
+		if ("childNodes" in node) {
+			for (let index = node.childNodes.length - 1; index >= 0; index--) nodes.push(node.childNodes[index]);
+		}
+		if (!("value" in node)) continue;
+		const value = node.value.trim();
+		if (!/^https:\/\/(?:[a-z0-9-]{1,63}\.)+[a-z]{2,63}\/?$/i.test(value)) continue;
+		const prefix = normalizeGitHubUpdateProxyUrl(value);
 		if (!prefix) continue;
 		const { hostname } = new URL(prefix);
-		if (/(^|\.)(moretools\.app|github\.com|githubusercontent\.com|localhost|local|internal)$/.test(hostname))
+		if (
+			/(^|\.)(moretools\.app|github\.com|githubusercontent\.com|localhost|local|internal|lan|home\.arpa)$/.test(
+				hostname,
+			)
+		)
 			continue;
 		prefixes.add(prefix);
 	}

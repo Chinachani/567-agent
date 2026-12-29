@@ -39,6 +39,8 @@ export function contentText(value: unknown): string | undefined {
 export type AgentWireDialect = "jsonrpc" | "codex" | "pi";
 export interface JsonRpcRequestOptions {
 	readonly timeoutMs?: number;
+	/** A caller-managed inactivity deadline in place of the fixed request timeout. */
+	readonly timeoutSignal?: AbortSignal;
 	readonly onSettled?: () => void;
 	readonly onResult?: (result: unknown) => void;
 }
@@ -58,6 +60,17 @@ const APPROVAL_TIMEOUT_MS = 120_000;
 const MAX_APPROVAL_IDS = 4096;
 
 type RpcId = string | number;
+
+function watchTimeout(timeout: number | AbortSignal, label: string, expire: (error: Error) => void) {
+	if (typeof timeout === "number") {
+		const timer = setTimeout(() => expire(new Error(`${label} timed out`)), timeout);
+		return () => clearTimeout(timer);
+	}
+	timeout.throwIfAborted();
+	const abort = () => expire(toError(timeout.reason));
+	timeout.addEventListener("abort", abort, { once: true });
+	return () => timeout.removeEventListener("abort", abort);
+}
 
 interface PendingApproval {
 	readonly id: RpcId;
@@ -103,11 +116,11 @@ export class JsonRpcLineClient {
 	async request(method: string, params: WireRecord = {}, options: JsonRpcRequestOptions = {}): Promise<unknown> {
 		if (this.closedError) throw this.closedError;
 		const id = `567-agent-${++this.nextId}`;
-		const timeoutMs = options.timeoutMs ?? REQUEST_TIMEOUT_MS;
+		const timeout = options.timeoutSignal ?? options.timeoutMs ?? REQUEST_TIMEOUT_MS;
 		return await new Promise((resolve, reject) => {
 			const finish = (error?: Error, result?: unknown) => {
 				if (!this.pending.delete(id)) return;
-				clearTimeout(timer);
+				stopTimeout();
 				try {
 					options.onSettled?.();
 					if (error) {
@@ -120,7 +133,7 @@ export class JsonRpcLineClient {
 					reject(error);
 				}
 			};
-			const timer = setTimeout(() => finish(new Error(`${method} timed out`)), timeoutMs);
+			const stopTimeout = watchTimeout(timeout, method, finish);
 			this.pending.set(id, finish);
 			void this.write(this.dialect === "pi" ? { ...params, type: method, id } : { id, method, params }).catch(
 				(error: unknown) => {
@@ -171,8 +184,8 @@ export class JsonRpcLineClient {
 		if (this.pendingApproval?.operationId === operationId) this.pendingApproval.controller.abort();
 	}
 
-	async untilExit<T>(work: Promise<T>, timeoutMs: number, label: string): Promise<T> {
-		let timer: ReturnType<typeof setTimeout> | undefined;
+	async untilExit<T>(work: Promise<T>, timeout: number | AbortSignal, label: string): Promise<T> {
+		let stopTimeout: (() => void) | undefined;
 		let onFailure: ((error: Error) => void) | undefined;
 		try {
 			return await Promise.race([
@@ -184,12 +197,12 @@ export class JsonRpcLineClient {
 					}
 					onFailure = reject;
 					this.failureListeners.add(reject);
-					timer = setTimeout(() => reject(new Error(`${label} timed out`)), timeoutMs);
+					stopTimeout = watchTimeout(timeout, label, reject);
 				}),
 			]);
 		} finally {
 			if (onFailure) this.failureListeners.delete(onFailure);
-			clearTimeout(timer);
+			stopTimeout?.();
 		}
 	}
 

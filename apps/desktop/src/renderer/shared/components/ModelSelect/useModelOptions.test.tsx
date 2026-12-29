@@ -31,6 +31,23 @@ const config: ModelsConfigData = {
 	},
 };
 
+it("resolves the selector API from a manual choice, the automatic route and the provider default", () => {
+	const { options } = renderOptions({
+		providers: {
+			"567api": {
+				api: "openai-responses",
+				modelOverrides: { manual: { api: "openai-responses" } },
+				models: [
+					{ id: "manual", automaticApi: "openai-completions" },
+					{ id: "alias", automaticApi: "openai-completions" },
+					{ id: "other" },
+				],
+			},
+		},
+	});
+	expect(options.map((option) => option.api)).toEqual(["openai-responses", "openai-completions", "openai-responses"]);
+});
+
 describe("useModelOptions 停用的服务商", () => {
 	it("被停用（disabled）的服务商不出现在模型选项与分组里", () => {
 		const { options, grouped } = renderOptions(config);
@@ -73,6 +90,7 @@ it("filters proxy names, upstream aliases and dedicated groups for both local an
 			proxy: { models: [
 				{ id: "legacy", modelId: "relay/gemini-3-pro-image/4k", output: ["text", "image"] },
 				{ id: "vip-gpt-image-2", modelId: "alias" },
+				{ id: "sort", modelId: "bge-reranker-v2" },
 				{ id: "vision", input: ["image"], output: ["text"] },
 			] },
 			"567api_image": { models: [{ id: "opaque", output: ["text"] }] },
@@ -85,7 +103,7 @@ it("filters proxy names, upstream aliases and dedicated groups for both local an
 	const store = createStore();
 	store.set(localModelsConfigAtom, data);
 	expect(store.get(selectableDefaultModelAtom)).toBeNull();
-	for (const key of ["567api_image/removed", "proxy/old/banana-pro/2K", "567api_123/gone"]) {
+	for (const key of ["567api_image/removed", "proxy/old/banana-pro/2K", "567api_123/gone", "proxy/sort"]) {
 		store.set(localModelsConfigAtom, { ...data, defaultModel: key });
 		expect(store.get(selectableDefaultModelAtom)).toBeNull();
 		expect(renderOptions({ ...data, defaultModel: key }).defaultKey).toBeUndefined();

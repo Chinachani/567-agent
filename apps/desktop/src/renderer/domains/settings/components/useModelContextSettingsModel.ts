@@ -1,7 +1,8 @@
 import { isDrawingProvider } from "@shared/lib/chat-model";
+import { modelLabels } from "@shared/lib/model-labels";
 import { selectedModelAtom } from "@shared/store/atoms";
 import { useAtomValue } from "jotai";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ModelsConfigData } from "../../../../preload/api-types/models";
 import { parseContextCapacityInput, resolveModelContext } from "../../../../shared/model-context";
 import { getModelContextReference } from "../../../../shared/model-context-reference";
@@ -10,7 +11,7 @@ import {
 	type ModelInferenceApi,
 	resolveAutomaticModelInferenceApi,
 } from "../../../../shared/model-inference-api";
-import { modelOutputKind } from "../../../../shared/model-output-kind";
+import { supportsConversation } from "../../../../shared/model-output-kind";
 
 export function useModelContextSettingsModel(config: ModelsConfigData, providerIds?: readonly string[]) {
 	const activeModel = useAtomValue(selectedModelAtom);
@@ -39,21 +40,31 @@ export function useModelContextSettingsModel(config: ModelsConfigData, providerI
 			dispose();
 		};
 	}, []);
-	const options = Object.entries(current.providers)
-		.filter(([providerId]) => !providerIds || providerIds.includes(providerId))
-		.filter(([providerId, provider]) => !isDrawingProvider(providerId, provider))
-		.flatMap(([providerId, provider]) =>
-			(provider.models ?? [])
-				.filter((model) => modelOutputKind(model.id, model) !== "image-only")
-				.map((model) => ({
-					value: JSON.stringify([providerId, model.id]),
-					providerId,
-					model,
-					label: `${model.name ?? model.id} · ${provider.displayName ?? providerId}`,
-					active: `${providerId}/${model.id}` === activeModel,
-					defaultModel: `${providerId}/${model.id}` === current.defaultModel,
-				})),
-		);
+	const options = useMemo(() => {
+		const allowed = providerIds && new Set(providerIds);
+		const models = Object.entries(current.providers)
+			.filter(([id, provider]) => (!allowed || allowed.has(id)) && !isDrawingProvider(id, provider))
+			.flatMap(([provider, config]) =>
+				(config.models ?? [])
+					.filter((model) => supportsConversation(model.id, model))
+					.map((model) => ({
+						key: JSON.stringify([provider, model.id]),
+						provider,
+						model,
+						modelId: model.id,
+						displayName: model.name ?? model.id,
+					})),
+			);
+		const labels = modelLabels(models, (id) => current.providers[id].displayName ?? id, true);
+		return models.map((entry) => ({
+			value: entry.key,
+			providerId: entry.provider,
+			model: entry.model,
+			label: labels.get(entry.key)!,
+			active: `${entry.provider}/${entry.modelId}` === activeModel,
+			defaultModel: `${entry.provider}/${entry.modelId}` === current.defaultModel,
+		}));
+	}, [current, providerIds, activeModel]);
 	const selected =
 		options.find((entry) => entry.value === selection) ??
 		options.find((entry) => entry.active) ??
@@ -65,7 +76,14 @@ export function useModelContextSettingsModel(config: ModelsConfigData, providerI
 	}, [key, selection]);
 	const provider = selected ? current.providers[selected.providerId] : undefined;
 	const apiOverride = selected ? provider?.modelOverrides?.[selected.model.id]?.api : undefined;
-	const automaticApi = resolveAutomaticModelInferenceApi(selected?.model.api, provider?.api);
+	const modelApi = selected?.model.api ?? selected?.model.automaticApi;
+	const automaticApi = resolveAutomaticModelInferenceApi(modelApi, provider?.api);
+	const nativeApi = modelApi ?? provider?.api;
+	const compatible =
+		!nativeApi ||
+		isModelInferenceApi(nativeApi) ||
+		nativeApi === "openai-compatible" ||
+		automaticApi === "openai-completions";
 	const effectiveApi = typeof apiOverride === "string" ? apiOverride : automaticApi;
 	const saveProtocol = async (api: ModelInferenceApi | null): Promise<void> => {
 		if (!selected || pending.current) return;
@@ -127,7 +145,7 @@ export function useModelContextSettingsModel(config: ModelsConfigData, providerI
 				}
 			: undefined,
 		options,
-		protocolSupported: isModelInferenceApi(effectiveApi),
+		protocolSupported: isModelInferenceApi(apiOverride) || (compatible && isModelInferenceApi(effectiveApi)),
 		protocol: isModelInferenceApi(apiOverride) ? apiOverride : "auto",
 		automaticApi,
 		effectiveApi,

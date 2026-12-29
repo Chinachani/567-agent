@@ -47,6 +47,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -88,9 +89,6 @@ import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Brush
-import androidx.compose.material3.Switch
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.ui.window.Dialog
 import androidx.compose.material.icons.filled.Check
@@ -139,12 +137,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalConfiguration
@@ -162,6 +163,7 @@ import org.agent567.android.domain.error.UiErrorAction
 import org.agent567.android.domain.session.LocalMessage
 import org.agent567.android.domain.session.MessageImage
 import org.agent567.android.domain.session.MessageStatus
+import org.agent567.android.domain.chat.MAX_DIRECT_FILE_BYTES
 import org.agent567.android.domain.chat.continuableAssistantId
 import org.agent567.android.domain.chat.prepareRetryTurn
 import org.agent567.android.domain.session.PendingQuestion
@@ -173,6 +175,7 @@ import org.agent567.android.ui.components.EmptyState
 import org.agent567.android.ui.components.TourStep
 import org.agent567.android.ui.components.tourTarget
 import org.agent567.android.ui.components.ListRow
+import org.agent567.android.ui.sessions.SessionSearchField
 import org.agent567.android.ui.components.MobileIconTile
 import org.agent567.android.ui.components.Agent567ErrorBanner
 import org.agent567.android.ui.LocalMotionEnabled
@@ -229,7 +232,7 @@ class ChatReadingPosition(val list: androidx.compose.foundation.lazy.LazyListSta
 @Composable
 fun rememberChatReadingPosition(initialIndex: Int = 0): ChatReadingPosition {
     val list = rememberLazyListState(initialFirstVisibleItemIndex = initialIndex)
-    val following = androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(true) }
+    val following = rememberSaveable { mutableStateOf(true) }
     return remember(list, following) { ChatReadingPosition(list, following) }
 }
 
@@ -405,15 +408,20 @@ fun ChatScreen(
         onRejected = { toastNotice = Str.imageAttachmentRejected },
     )
 
+    val directChat = surface == ChatSurface.Cloud
+    val fileBudget = if (directChat) MAX_DIRECT_FILE_BYTES else MAX_MESSAGE_FILE_TOTAL_BYTES
+    val availableBytes = (fileBudget - pendingFiles.sumOf { it.byteSize() }).coerceAtLeast(0)
+    val rejectedFile = if (directChat) Str.directFileRejected else Str.documentAttachmentRejected
     val launchFilePicker = rememberFileAttachmentPicker(
+        maxTotalBytes = availableBytes,
         onPicked = { pickedFiles ->
             var countRemaining = (MAX_MESSAGE_FILE_COUNT - pendingFiles.size).coerceAtLeast(0)
-            var bytesRemaining = (MAX_MESSAGE_FILE_TOTAL_BYTES - pendingFiles.sumOf { it.byteSize() }).coerceAtLeast(0)
+            var bytesRemaining = availableBytes
             pickedFiles.forEach { picked ->
                 if (countRemaining <= 0) {
                     toastNotice = Str.documentAttachmentLimit
                 } else if (picked.bytes.isEmpty() || picked.bytes.size > MAX_MESSAGE_FILE_BYTES || picked.bytes.size > bytesRemaining) {
-                    toastNotice = Str.documentAttachmentRejected
+                    toastNotice = rejectedFile
                 } else {
                     onAddPendingFile(
                         PendingFileAttachment(
@@ -428,7 +436,7 @@ fun ChatScreen(
                 }
             }
         },
-        onRejected = { toastNotice = Str.documentAttachmentRejected },
+        onRejected = { toastNotice = rejectedFile },
     )
 
     var followTail by readingPosition.following
@@ -1082,117 +1090,64 @@ fun ChatScreen(
             onDismissRequest = onCloseImagePicker,
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         ) {
-            Column(
-                Modifier
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
-                    .verticalScroll(rememberScrollState()),
-            ) {
+            val pickingModel = activeImageGroup != null && !imageGroupExpanded
+            val header: @Composable () -> Unit = {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("智能绘图配置", style = MaterialTheme.typography.titleMedium)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            if (imageGenEnabled) "已启用" else "已关闭",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (imageGenEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.agent567Extra.secondaryText,
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Switch(
-                            checked = imageGenEnabled,
-                            onCheckedChange = onToggleImageGen,
-                        )
-                    }
+                    Text("对话绘图", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                    Switch(
+                        checked = imageGenEnabled,
+                        onCheckedChange = onToggleImageGen,
+                        modifier = Modifier.semantics { contentDescription = "对话绘图" },
+                    )
                 }
                 Text(
-                    "开启后，对话时主模型可自动调用画图工具扩写提示词并生成画面",
+                    "让助手画图，或输入 /绘图。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.agent567Extra.secondaryText,
                 )
-                Spacer(Modifier.height(16.dp))
-
                 if (imageGenEnabled) {
-                    if (groupDirectoryUnavailable) CatalogReadFailure("分组", availableGroups.isNotEmpty(), onRefreshCatalog)
-                    if (imageCatalogUnavailable) CatalogReadFailure("绘图模型", availableImageModels.isNotEmpty(), onRefreshCatalog)
-                    // 第一级：画图分组（支持自动折叠联动）
-                    Card(
-                        shape = RoundedCornerShape(10.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(Modifier.padding(12.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column {
-                                    Text("画图分组", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold))
-                                    Text(
-                                        if (activeImageGroup != null) "当前：${activeImageGroup.ifEmpty { Str.mobileDefaultGroup }}" else "未选择分组（请点击选择）",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.primary,
-                                    )
-                                }
-                                TextButton(onClick = { onToggleGroupExpanded(!imageGroupExpanded) }) {
-                                    Text(if (imageGroupExpanded) "收起分组" else "更改分组")
-                                }
-                            }
-
-                            AnimatedVisibility(
-                                visible = imageGroupExpanded || activeImageGroup == null,
-                                enter = fadeIn() + expandVertically(),
-                                exit = fadeOut() + shrinkVertically(),
-                            ) {
-                                Column(Modifier.padding(top = 8.dp)) {
-                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
-                                    Spacer(Modifier.height(6.dp))
-                                    availableGroups.keys.forEach { groupName ->
-                                        val isSelected = groupName == activeImageGroup
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .background(if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else Color.Transparent)
-                                                .clickable {
-                                                    onSelectImageGroup(groupName)
-                                                }
-                                                .padding(horizontal = 8.dp, vertical = 8.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                        ) {
-                                            Text(
-                                                groupName.ifEmpty { Str.mobileDefaultGroup },
-                                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal),
-                                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                            )
-                                            if (isSelected) {
-                                                Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                    Spacer(Modifier.height(12.dp))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    if (groupDirectoryUnavailable) {
+                        CatalogReadFailure("分组", availableGroups.isNotEmpty(), onRefreshCatalog)
                     }
-
-                    Spacer(Modifier.height(16.dp))
-
-                    // 第二级：展现该分组下的生图模型
-                    Text("绘图模型", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold))
-                    Text("选择生成画面的底层模型", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.agent567Extra.secondaryText)
-                    Spacer(Modifier.height(8.dp))
-
-                    if (activeImageGroup == null) {
-                        Text("请先在上方选择画图分组", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.agent567Extra.secondaryText)
-                    } else {
-                        if (imageModelsLoading) androidx.compose.material3.LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                        ImageModelChoices(activeImageGroup, availableImageModels, imageGroupModelIds, activeImageModel, onSelectImageModel)
+                    ImageGroupHeader(activeImageGroup, imageGroupExpanded, onToggleGroupExpanded)
+                    if (pickingModel) {
+                        if (imageCatalogUnavailable) {
+                            CatalogReadFailure("绘图模型", availableImageModels.isNotEmpty(), onRefreshCatalog)
+                        }
+                        if (imageModelsLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    } else if (availableGroups.isEmpty() && !groupDirectoryUnavailable) {
+                        if (catalogLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                        else TextButton(onClick = onRefreshCatalog) { Text("刷新分组") }
                     }
                 }
-                Spacer(Modifier.height(28.dp))
+            }
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                when {
+                    !imageGenEnabled -> {
+                        header()
+                        Spacer(Modifier.height(24.dp))
+                    }
+                    !pickingModel -> DrawingChoices(
+                        entries = availableGroups.keys.toList(),
+                        selected = activeImageGroup,
+                        onSelect = onSelectImageGroup,
+                        header = header,
+                    )
+                    imageGroupModelIds.isEmpty() && (imageModelsLoading || imageCatalogUnavailable) -> header()
+                    else -> ImageModelChoices(
+                        group = activeImageGroup,
+                        suggested = availableImageModels,
+                        catalog = imageGroupModelIds,
+                        selected = activeImageModel,
+                        header = header,
+                        onSelect = onSelectImageModel,
+                    )
+                }
             }
         }
     }
@@ -1223,7 +1178,7 @@ fun ChatScreen(
                 AttachmentActionRow(
                     icon = Icons.Default.AttachFile,
                     title = Str.importDocument,
-                    subtitle = Str.importDocumentHint,
+                    subtitle = if (directChat) Str.directDocumentHint else Str.importDocumentHint,
                     onClick = {
                         scope.launch { attachmentSheetState.hide(); attachmentChooserOpen = false; launchFilePicker() }
                     },
@@ -1338,68 +1293,119 @@ fun ChatScreen(
     }
 
     if (modelPickerOpen) {
+        var modelQuery by rememberSaveable(surface, activeGroup) { mutableStateOf("") }
+        val searchable = models.size > 5 || modelQuery.isNotEmpty()
         ModalBottomSheet(
             onDismissRequest = onCloseModelPicker,
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         ) {
-            Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                if (surface == ChatSurface.Desktop) Text(Str.desktopServiceRoute(desktopServiceRoute), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+            val viewport = if (searchable) Modifier.heightIn(max = 640.dp).fillMaxHeight(0.94f) else Modifier
+            val index = remember(models, surface) {
+                modelPickerEntries(models, grouped = surface == ChatSurface.Desktop)
+            }
+            val grouped = remember(index, modelQuery, selectedModel?.id) {
+                index.matchingModels(modelQuery, selectedModel?.id)
+            }
+            val list = rememberLazyListState()
+            val keyboardOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+            val showSearch = searchable && models.isNotEmpty()
+            // Let the heading scroll away on short screens, keeping the search and first result in view.
+            LaunchedEffect(keyboardOpen, showSearch, modelQuery) {
+                if (showSearch) list.scrollToItem(if (keyboardOpen) 1 else 0)
+            }
+            LazyColumn(
+                modifier = viewport.fillMaxWidth(),
+                state = list,
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+            ) {
+                item {
+                    Column {
+                        if (surface == ChatSurface.Desktop) {
+                            Text(
+                                Str.desktopServiceRoute(desktopServiceRoute),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                if (surface == ChatSurface.Desktop) "电脑会话模型" else activeGroup?.ifEmpty { Str.mobileDefaultGroup } ?: Str.selectModel,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                            IconButton(onClick = onRefreshCatalog, enabled = !catalogLoading && !reasoningSaving) {
+                                RotatingRefreshIcon(isRefreshing = catalogLoading, contentDescription = "刷新")
+                            }
+                        }
+                        modelPickerNotice?.let {
+                            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                        }
+                        if (reasoningSaving || catalogLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                        if (surface == ChatSurface.Cloud && chatCatalogUnavailable) {
+                            CatalogReadFailure("模型", models.isNotEmpty(), onRefreshCatalog)
+                        } else if (models.isEmpty() && !catalogLoading) {
+                            EmptyState(title = Str.noModels, subtitle = "点右上角刷新模型列表。")
+                        }
+                    }
+                }
+                if (showSearch) {
+                    item {
+                        SessionSearchField(
+                            modelQuery,
+                            Str.searchModelPlaceholder,
+                            { modelQuery = it },
+                            Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                        )
+                    }
+                }
+                if (grouped.isEmpty() && models.isNotEmpty()) {
+                    item { Text("没有匹配的模型，换个关键词试试。", style = MaterialTheme.typography.bodySmall) }
+                }
+                if (models.isNotEmpty() && modelQuery.isBlank() && selectedModel != null &&
+                    onSelectReasoning != null && selectedModel.reasoningLevels.isNotEmpty()
                 ) {
-                    Text(
-                        if (surface == ChatSurface.Desktop) "电脑当前会话 · 模型列表" else "${activeGroup?.ifEmpty { Str.mobileDefaultGroup } ?: "未选分组"} · 模型列表",
-                        modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                    IconButton(onClick = onRefreshCatalog, enabled = !catalogLoading && !reasoningSaving) {
-                        RotatingRefreshIcon(isRefreshing = catalogLoading, contentDescription = "刷新")
+                    item {
+                        ReasoningSelector(
+                            selectedModel,
+                            !isStreaming && !reasoningSaving && (surface != ChatSurface.Desktop || !catalogLoading),
+                            onSelectReasoning,
+                        )
                     }
                 }
-                modelPickerNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
-                if (reasoningSaving) LinearProgressIndicator(Modifier.fillMaxWidth())
-                if (surface == ChatSurface.Cloud && chatCatalogUnavailable) CatalogReadFailure("模型", models.isNotEmpty(), onRefreshCatalog)
-                if (models.isEmpty() && !(surface == ChatSurface.Cloud && chatCatalogUnavailable)) {
-                    EmptyState(title = Str.noModels, subtitle = "正在拉取或该分组暂无模型，点击右上角刷新")
-                } else {
-                    val grouped = remember(models, surface) {
-                        if (surface == ChatSurface.Desktop) models.groupBy { it.displayGroupName() }
-                        else mapOf("" to models)
+                grouped.forEach { (group, entries) ->
+                    if (group.isNotBlank()) {
+                        item {
+                            Text(
+                                group,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            )
+                        }
                     }
-                    LazyColumn(Modifier.fillMaxWidth()) {
-                        if (selectedModel != null && onSelectReasoning != null && selectedModel.reasoningLevels.isNotEmpty()) {
-                            item {
-                                ReasoningSelector(selectedModel, !isStreaming && !reasoningSaving &&
-                                    (surface != ChatSurface.Desktop || !catalogLoading), onSelectReasoning)
-                            }
-                        }
-                        grouped.forEach { (group, entries) ->
-                            if (group.isNotBlank()) item {
-                                Text(group, style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
-                            }
-                            items(entries.size) { index ->
-                                val model = entries[index]
-                                val selected = model.id == selectedModel?.id
-                                ListRow(
-                                    title = model.name,
-                                    subtitle = model.capabilitySummary(),
-                                    trailing = if (selected) {
-                                        { Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
-                                    } else {
-                                        null
-                                    },
-                                    onClick = { if (!reasoningSaving) onSelectModel(model) },
-                                    showDivider = index < entries.lastIndex,
-                                )
-                            }
-                        }
+                    items(entries.size, key = { entries[it].model.id }) { position ->
+                        val entry = entries[position]
+                        val model = entry.model
+                        val selected = model.id == selectedModel?.id
+                        ListRow(
+                            title = model.name,
+                            titleMaxLines = 2,
+                            subtitle = entry.subtitle,
+                            trailing = if (selected) {
+                                { Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
+                            } else {
+                                null
+                            },
+                            onClick = { if (!reasoningSaving) onSelectModel(model) },
+                            showDivider = position < entries.lastIndex,
+                        )
                     }
                 }
-                Spacer(Modifier.height(24.dp))
             }
         }
     }

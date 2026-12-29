@@ -49,6 +49,7 @@ object ResponsesRequestEncoder {
                                 when (part) {
                                     is ChatContentPart.Text -> part.text.isNotEmpty()
                                     is ChatContentPart.Image -> true
+                                    is ChatContentPart.File -> true
                                 }
                             }
                             if (nonEmptyParts.isNotEmpty()) {
@@ -102,6 +103,11 @@ object ResponsesRequestEncoder {
                     is ChatContentPart.Image -> add(buildJsonObject {
                         put("type", "input_image")
                         put("image_url", part.dataUrl)
+                    })
+                    is ChatContentPart.File -> add(buildJsonObject {
+                        put("type", "input_file")
+                        put("filename", part.fileName)
+                        put("file_data", part.dataUrl)
                     })
                 }
             }

@@ -21,7 +21,7 @@ class ReleaseApkAssetTest {
     }
 
     @Test fun officialAssetCarriesTheSizeAndDigestThatAMirrorCannotReplace() {
-        val result = releaseApkAsset(JsonArray(listOf(asset())))!!
+        val result = releaseApkAsset(JsonArray(listOf(asset())), "v9.0.0")!!
         assertEquals(1000L, result.size)
         assertEquals(digest, result.sha256)
         assertTrue(result.url.startsWith("https://github.com/Chinachani/567-agent/"))
@@ -30,13 +30,17 @@ class ReleaseApkAssetTest {
     @Test fun foreignRepositoriesCredentialsAndDebugPackagesAreNotOfferedAsProductionUpdates() {
         for (candidate in listOf(
             asset(url = "https://github.com/another/repo/releases/download/v9/file.apk"),
+            asset(url = "$RELEASE_BASE/latest/download/567-agent-9.0.0.apk"),
+            asset(url = "$RELEASE_BASE/download/v8.0.0/567-agent-9.0.0.apk"),
+            asset(url = "$RELEASE_BASE/download/v9.0.0/567-agent-9.0.0-debug.apk"),
             asset(url = "https://user:secret@github.com/Chinachani/567-agent/releases/download/v9/file.apk"),
             asset(name = "567-agent-9.0.0-debugTest.apk"),
-        )) assertNull(releaseApkAsset(JsonArray(listOf(candidate))))
+        )) assertNull(releaseApkAsset(JsonArray(listOf(candidate)), "v9.0.0"))
+        assertNull(releaseApkAsset(JsonArray(listOf(asset())), "v9.0.1"))
     }
 
     @Test fun oldOrIncompleteMetadataKeepsTheReleaseLinkWithoutPretendingToHaveIntegrityData() {
-        val result = releaseApkAsset(JsonArray(listOf(asset(sha = "", size = -1))))!!
+        val result = releaseApkAsset(JsonArray(listOf(asset(sha = "", size = -1))), "v9.0.0")!!
         assertNull(result.size)
         assertNull(result.sha256)
     }

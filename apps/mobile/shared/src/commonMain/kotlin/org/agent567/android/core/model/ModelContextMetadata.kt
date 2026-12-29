@@ -8,6 +8,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.longOrNull
+import org.agent567.android.core.chat.InferenceApi
 
 const val MAX_MODEL_CONTEXT = 10_000_000L
 internal const val MODEL_CONTEXT_CACHE_TTL_MS = 12L * 60 * 60 * 1000
@@ -51,11 +52,52 @@ data class ModelContextMetadata(
     val maxInputTokens: Long? = null,
     // An empty list alone cannot distinguish a budget/toggle/fixed model from an unspecified preset.
     val nonEffortReasoning: Boolean = false,
+    val officeInput: Boolean? = null,
+    // A management refresh must not extend the lifetime of a supplemental gateway declaration.
+    val gatewayOfficeFetchedAt: Long? = null,
+    val inferenceApi: String? = null,
+    val gatewayApiFetchedAt: Long? = null,
 )
 
 @Serializable
 internal data class CachedModelContext(val metadata: ModelContextMetadata, val fetchedAt: Long) {
     fun isFresh(now: Long): Boolean = now >= fetchedAt && now - fetchedAt < MODEL_CONTEXT_CACHE_TTL_MS
+
+    fun current(now: Long): ModelContextMetadata? {
+        if (!isFresh(now)) return null
+        fun expired(time: Long?) = time != null && (now < time || now - time >= MODEL_CONTEXT_CACHE_TTL_MS)
+        var current = metadata
+        if (expired(current.gatewayOfficeFetchedAt)) current = current.copy(officeInput = null, gatewayOfficeFetchedAt = null)
+        if (expired(current.gatewayApiFetchedAt)) current = current.copy(inferenceApi = null, gatewayApiFetchedAt = null)
+        return current
+    }
+}
+
+internal fun ModelContextMetadata.withGatewayDeclarations(previous: ModelContextMetadata?): ModelContextMetadata {
+    if (previous == null || previous.modelId != modelId) return this
+    var current = this
+    if (officeInput == null && previous.gatewayOfficeFetchedAt != null) {
+        current = current.copy(officeInput = previous.officeInput, gatewayOfficeFetchedAt = previous.gatewayOfficeFetchedAt)
+    }
+    if (inferenceApi == null && previous.gatewayApiFetchedAt != null) {
+        current = current.copy(inferenceApi = previous.inferenceApi, gatewayApiFetchedAt = previous.gatewayApiFetchedAt)
+    }
+    return current
+}
+
+internal fun ModelContextMetadata.asGatewaySupplement(primary: ModelContextMetadata?, now: Long): ModelContextMetadata {
+    val merged = primary?.withFallback(this) ?: this
+    val remapped = primary?.modelId != null && modelId != null && primary.modelId != modelId
+    val primaryOffice = primary?.officeInput?.takeIf { primary.gatewayOfficeFetchedAt == null }
+    val primaryApi = primary?.inferenceApi?.takeIf { primary.gatewayApiFetchedAt == null }
+    val gatewayOffice = officeInput.takeUnless { remapped || primaryOffice != null }
+    val gatewayApi = inferenceApi.takeUnless { remapped || primaryApi != null }
+    return merged.copy(
+        officeInput = primaryOffice ?: gatewayOffice,
+        gatewayOfficeFetchedAt = now.takeIf { gatewayOffice != null },
+        inferenceApi = primaryApi ?: gatewayApi,
+        gatewayApiFetchedAt = now.takeIf { gatewayApi != null },
+    )
 }
 
 private fun JsonElement?.text(limit: Int = 1024): String? =
@@ -167,7 +209,9 @@ private fun JsonObject.modelMetadata(): ModelContextMetadata {
         input = input,
         output = formats("output"),
         tools = tools,
+        officeInput = flag("magpie_chat_office") ?: (flags?.get("input") as? JsonObject)?.flag("office"),
         modelId = firstValue("modelId", "model_id").text(),
+        inferenceApi = InferenceApi.fromGateway(firstValue("supported_endpoint_types", "supportedEndpointTypes").modalities())?.wireValue,
         nonEffortReasoning = nonEffort,
         maxInputTokens = maxInput,
     )
@@ -214,7 +258,9 @@ internal fun ModelContextMetadata.withFallback(fallback: ModelContextMetadata?):
         input = input.ifEmpty { fallback?.input.orEmpty() },
         output = output.ifEmpty { fallback?.output.orEmpty() },
         tools = tools ?: fallback?.tools,
+        officeInput = officeInput ?: fallback?.officeInput,
         modelId = modelId ?: fallback?.modelId,
+        inferenceApi = inferenceApi ?: fallback?.inferenceApi,
         nonEffortReasoning = nonEffort,
     )
 }
@@ -271,6 +317,7 @@ fun resolveModelContext(
     }
     return model.copy(
         modelId = upstream,
+        api = metadata?.inferenceApi,
         contextWindow = override ?: resolved.capacity,
         contextWindowSource = when {
             override != null -> "manual"
@@ -287,5 +334,7 @@ fun resolveModelContext(
         input = resolved.input,
         output = output,
         tools = resolved.tools,
+        // Only this route's current provider metadata can opt into sending document originals.
+        officeInput = metadata?.officeInput,
     )
 }

@@ -90,7 +90,7 @@ beforeEach(() => {
 		value: {
 			skills: { list: async () => [] },
 			plugins: { listAll: async () => [] },
-			session: { listSessions: async () => projectSessions.current },
+			session: { listSessions: vi.fn(async () => projectSessions.current) },
 			// 面板打开后会去读生效的开关键；默认绑定即 mod+k。
 			config: { get: async () => ({}), onShortcutsChanged: () => () => undefined },
 		},
@@ -322,6 +322,47 @@ it("keeps projects and settings available when the query and the session cache a
 			.flatMap((group) => group.items)
 			.some((item) => item.id === "ability:marketplace-search"),
 	).toBe(false);
+});
+
+it("reuses the recent shortlist until the sidebar cache changes, without reading history or older messages", () => {
+	store.set(commandMenuOpenAtom, false);
+	const readOldMessage = vi.fn(() => "Old message");
+	const old = sessionResult("/old", "Old").session;
+	Object.defineProperty(old, "firstMessage", { enumerable: true, get: readOldMessage });
+	const sessions = Array.from({ length: 7 }, (_, index) => ({
+		...sessionResult(`/s${index}`, `Session ${index}`).session,
+		modifiedAt: index + 2,
+	}));
+	const newest = { ...sessions[1], name: "Latest", modifiedAt: 10 };
+	const cache = new Map([
+		["/w/alpha", [old, ...sessions]],
+		["/w/alpine", [newest]],
+	]);
+	const lookup = vi.spyOn(cache, "get");
+	store.set(sessionsMapAtom, cache);
+	const { result } = render();
+	expect(lookup).not.toHaveBeenCalled();
+	act(() => store.set(commandMenuOpenAtom, true));
+	expect(result.current.groups[0].items.map((item) => item.title)).toEqual([
+		"Latest",
+		"Session 6",
+		"Session 5",
+		"Session 4",
+		"Session 3",
+		"Session 2",
+	]);
+	expect(readOldMessage).not.toHaveBeenCalled();
+	act(() => result.current.onClose());
+	lookup.mockClear();
+	act(() => store.set(commandMenuOpenAtom, true));
+	expect(result.current.groups[0].items[0].title).toBe("Latest");
+	expect(lookup).not.toHaveBeenCalled();
+	act(() => result.current.onClose());
+	act(() => store.set(sessionsMapAtom, new Map([["/w/alpha", [sessions[0]]]])));
+	act(() => store.set(commandMenuOpenAtom, true));
+	expect(result.current.groups[0].items.map((item) => item.title)).toEqual(["Session 0"]);
+	expect(window.agent567.session.listSessions).not.toHaveBeenCalled();
+	expect(useSessionSearch).not.toHaveBeenCalledWith(true, expect.anything());
 });
 
 it("opens the most recent cached conversation by Enter before the user types a query", () => {

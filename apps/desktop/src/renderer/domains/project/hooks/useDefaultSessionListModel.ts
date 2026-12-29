@@ -9,7 +9,6 @@ import {
 	runningSessionPathsAtom,
 	scheduledSessionPathsAtom,
 	sessionContextMenuAtom,
-	sessionDisplayLabel,
 } from "@shared/store/atoms";
 import { useAtom, useAtomValue, useSetAtom } from "jotai";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -24,11 +23,11 @@ import {
 import {
 	isSidebarConversationActive,
 	type SidebarConversationInfo,
-	sidebarConversationIdentity,
 	sidebarConversationKey,
 } from "../services/sidebar-conversation-projection";
 import { buildSidebarSessionOrdering } from "../services/sidebar-session-order";
 import { reuseUnchangedSessionViews } from "./stableSessionViews";
+import { useSidebarConversationIdentities } from "./useSidebarConversationIdentities";
 
 const DEFAULT_VISIBLE_DEFAULT_SESSIONS = 5;
 
@@ -88,7 +87,7 @@ export function useDefaultSessionListModel({
 	onSelectSession,
 	sessions,
 }: UseDefaultSessionListModelArgs) {
-	const { t, i18n } = useTranslation("project");
+	const { t } = useTranslation("project");
 	const setContextMenu = useSetAtom(sessionContextMenuAtom);
 	const viewCacheRef = useRef(new Map<string, DefaultSessionListItemView>());
 	const [renamingSessionPath, setRenamingSessionPath] = useAtom(renamingSessionPathAtom);
@@ -167,14 +166,10 @@ export function useDefaultSessionListModel({
 
 	const isClaw = filter === "claw";
 
-	// t 在 changeLanguage 后可能保持同一引用；读 i18n.language 强制语言切换时重算未命名团队会话文案。
+	const identities = useSidebarConversationIdentities(sessions, t("sidebar.session.untitledTeam"));
 	const { allViews, visibleKeys } = useMemo(() => {
-		void i18n.language;
 		const toView = (session: SidebarConversationInfo): DefaultSessionListItemView => {
-			const identity = sidebarConversationIdentity(session, {
-				conversationLabel: session.kind === "conversation" ? sessionDisplayLabel(session) : undefined,
-				untitledTeamLabel: t("sidebar.session.untitledTeam"),
-			});
+			const identity = identities.get(session)!;
 			const isActive = isSidebarConversationActive(session, activeSessionPath, activeTeamSessionId);
 			const isRenaming = identity.mutable && renamingSessionPath === session.path;
 			const isRunning = runningSessionPaths.has(session.path);
@@ -185,7 +180,7 @@ export function useDefaultSessionListModel({
 			return {
 				key: identity.key,
 				path: session.path,
-				label: identity.label,
+				label: isRenaming ? identity.label : identity.displayLabel,
 				active: isActive,
 				pinned: pinnedSessionPaths.has(session.path),
 				renaming: isRenaming,
@@ -229,7 +224,7 @@ export function useDefaultSessionListModel({
 		collapsed.groupsByHeadPath,
 		expandedTaskIds,
 		ordering.visible,
-		i18n.language,
+		identities,
 		renamingSessionPath,
 		runningSessionPaths,
 		pinnedSessionPaths,
@@ -239,7 +234,6 @@ export function useDefaultSessionListModel({
 		tagColorById,
 		tagFilterId,
 		tags,
-		t,
 	]);
 
 	const visibleViews = allViews.filter(({ key }) => visibleKeys.has(key));

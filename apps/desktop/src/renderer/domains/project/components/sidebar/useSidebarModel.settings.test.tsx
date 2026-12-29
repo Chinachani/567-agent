@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
-import { renderHook } from "@testing-library/react";
+import { act, renderHook } from "@testing-library/react";
 import { createStore, Provider } from "jotai";
 import { expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import { initI18n } from "@shared/i18n";
+import { abilityUpdateCountAtom } from "@shared/store/atoms";
 import { useSidebarModel } from "./useSidebarModel";
 import { SIDEBAR_NAV_LAYOUT_STORAGE_KEY } from "./sidebar-nav-layout";
 
@@ -28,6 +29,33 @@ it("drops moved settings entries from saved sidebar navigation while keeping wor
 	expect(items.some((item) => item.key.startsWith("/settings/"))).toBe(false);
 	expect(items.some((item) => item.key === "/agent-bridge")).toBe(false);
 	expect(items.map((item) => item.key)).toEqual(expect.arrayContaining(["new-session", "/abilities", "/automation"]));
+});
+
+it("shows known ability updates in both navigation regions and hides the badge after the last update", () => {
+	initI18n();
+	localStorage.removeItem(SIDEBAR_NAV_LAYOUT_STORAGE_KEY);
+	const store = createStore();
+	const { result } = renderHook(() => useSidebarModel({ onCollapse: vi.fn() }), {
+		wrapper: ({ children }: { children: ReactNode }) => <Provider store={store}>{children}</Provider>,
+	});
+	const pinned = () => result.current.navItems.find((item) => item.key === "/abilities");
+	const more = () => result.current.moreNavItems.find((item) => item.key === "/abilities");
+	expect(pinned()?.badge).toBeUndefined();
+	act(() => store.set(abilityUpdateCountAtom, 2));
+	expect(pinned()?.badge).toEqual({ kind: "count", count: 2 });
+	expect(pinned()?.title).toContain("2");
+	expect(result.current.navItems.find((item) => item.key === "/knowledge")?.badge?.kind).toBe("text");
+	act(() => result.current.actions.unpinNavItem("/abilities"));
+	act(() => store.set(abilityUpdateCountAtom, 1));
+	const item = more();
+	if (!item) throw new Error("Missing abilities navigation item");
+	expect(item.badge).toEqual({ kind: "count", count: 1 });
+	act(() => result.current.actions.openNavItem(item));
+	expect(navigate).toHaveBeenLastCalledWith({ to: "/abilities" });
+	act(() => store.set(abilityUpdateCountAtom, 0));
+	expect(more()?.badge).toBeUndefined();
+	expect(more()?.title).toBeUndefined();
+	localStorage.removeItem(SIDEBAR_NAV_LAYOUT_STORAGE_KEY);
 });
 
 it("exposes knowledge and automation by default while keeping an explicitly customized pinned region", () => {

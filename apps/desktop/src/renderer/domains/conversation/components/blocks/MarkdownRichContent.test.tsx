@@ -55,6 +55,64 @@ afterEach(() => {
 });
 
 describe("Markdown rich content user flows", () => {
+	it("opens a long historical message ending in the reported multiline formula pattern", async () => {
+		// This synthetic prefix reproduces index 1774 in a 1774-event buffer with the old tokenizer.
+		const text = "row\n".repeat(439) + "before\n\\[\na\nb\n\\]\nafter";
+		const view = render(<MarkdownContent {...environment} text={text} />);
+		await waitFor(() => expect(view.container.querySelector("math")).toBeTruthy());
+		expect(view.container.textContent).toContain("before");
+		expect(view.container.textContent).toContain("after");
+	});
+
+	it.each(["\n", "\r\n", "\r"])("renders multiline TeX across containers and the following table with %j", async (eol) => {
+		vi.stubGlobal(
+			"ResizeObserver",
+			class {
+				observe() {}
+				disconnect() {}
+			},
+		);
+		const text = [
+			"Before", "\\[", "a +", "b", "\\]", "After", "",
+			"> \\[", "> c +", "> d", "> \\]", "",
+			"- \\(e +", "  f", "  \\)", "",
+			"| Result |", "| --- |", "| done |",
+		].join(eol);
+		const view = render(<MarkdownContent {...environment} text={text} />);
+		await waitFor(() => expect(view.container.querySelectorAll("math")).toHaveLength(3));
+		expect(view.container.querySelector("blockquote math")).toBeTruthy();
+		expect(view.container.querySelector("li math")).toBeTruthy();
+		expect(screen.getByText("done").tagName).toBe("TD");
+	});
+
+	it("shows failed Markdown as inert source and recovers without replacing the adjacent message", () => {
+		let fail = true;
+		const definition = {
+			remarkPlugins: [
+				() => {
+					if (fail) throw new RangeError("Invalid Markdown token index");
+				},
+			],
+		};
+		function messages(text: string) {
+			return (
+				<>
+					<MarkdownContent {...environment} text="**Earlier**" />
+					<MarkdownContent {...environment} text={text} definition={definition} />
+				</>
+			);
+		}
+		const source = "**unfinished** <img src=x>";
+		const view = render(messages(source), { onCaughtError: () => {} });
+		const earlier = screen.getByText("Earlier");
+		expect(screen.getByText(source)).toBeTruthy();
+		expect(view.container.querySelector("img")).toBeNull();
+		fail = false;
+		view.rerender(messages("**Complete**"));
+		expect(screen.getByText("Complete").tagName).toBe("STRONG");
+		expect(screen.getByText("Earlier")).toBe(earlier);
+	});
+
 	it("keeps malformed SVG source readable without crashing the message", async () => {
 		const source = '<svg><text>\ud800</text></svg>';
 		render(<MarkdownContent {...environment} text={`\`\`\`svg\n${source}\n\`\`\``} />);

@@ -732,6 +732,17 @@ export class DesktopConversationRemoteOperations implements DesktopRemoteOperati
 		}
 	}
 
+	async fileUploadWorkspace(sessionId: string): Promise<string> {
+		const managed = this.sessions.get(sessionId);
+		if (!managed?.canInteract || this.deletingSessions.has(sessionId))
+			throw new RemoteOperationError("forbidden", "File upload requires a writable session");
+		const { session } = managed;
+		const access = await this.conversations.resolveSessionAccess?.(session.sessionPath, session.cwd);
+		if (!access?.resume || !access.readHistory || this.sessions.get(sessionId) !== managed)
+			throw new RemoteOperationError("forbidden", "File upload access changed");
+		return session.cwd;
+	}
+
 	async storeRemotePromptAttachment(
 		sessionId: string,
 		fileName: string,

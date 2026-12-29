@@ -6,6 +6,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import org.agent567.android.domain.chat.ATTACHMENT_TOOL
 import org.agent567.android.ui.i18n.Str
 
 /** The small, user-facing projection shown in a tool trace header. */
@@ -43,6 +44,7 @@ fun presentTool(toolName: String, arguments: String?): ToolPresentation {
             toolName == "workspace_install_tool" -> "安装开发工具"
             toolName == "workspace_read_execution_log" -> "读取执行输出"
             toolName == "web_search" -> "联网搜索"
+            toolName == ATTACHMENT_TOOL -> if (args.string("query") == null) "读取附件" else "搜索附件"
             toolName == "mobile_ability_search" -> "查找手机能力"
             toolName == "mobile_ability_install" -> "安装手机能力"
             toolName == "mobile_skill_read" -> "读取技能说明"
@@ -54,6 +56,7 @@ fun presentTool(toolName: String, arguments: String?): ToolPresentation {
         }
     val summary =
         when {
+            toolName == ATTACHMENT_TOOL -> args.string("query")
             toolName.startsWith("mobile_") -> args.firstString("tool", "id", "query")
             toolName == "read" || toolName == "read_file" ||
                 toolName == "write" || toolName == "write_file" ||

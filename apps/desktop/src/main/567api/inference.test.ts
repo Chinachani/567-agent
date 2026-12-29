@@ -92,6 +92,57 @@ it("signs actual OpenAI requests afresh across turns while preserving group, aut
 	expect(model.headers?.["X-567-Nonce"]).toBe("frozen");
 });
 
+it(
+	"sends legacy managed DeepSeek through Chat, respects a manual choice, and leaves private providers alone",
+	{ timeout: 20_000 },
+	async () => {
+		const { createCodingAgentAuthRuntime } = await import("@567agent/coding-agent/host-services");
+		const { NodeTransactionalTextStorage } = await import("@567agent/runtime-node/host");
+		const { createDesktopModelRuntime } = await import("../models/desktop-model-runtime.js");
+		const { createApi567InferenceStream } = await import("./inference.js");
+		const path = join(fixture.home, "models.json");
+		const id = "route/DS-v4-flash";
+		const provider = {
+			baseUrl: model.baseUrl,
+			api: "openai-responses",
+			managedChatProtocolVersion: 1,
+			headers: { "X-567-Group": "default" },
+			models: [{ id }, { id: "deepseek-chat", api: "openai-responses" }],
+		};
+		const write = (override: boolean) => {
+			const providers = {
+				"567api": { ...provider, modelOverrides: override ? { [id]: { api: "openai-responses" } } : {} },
+				"567api_private": { ...provider, baseUrl: "https://private.example/v1" },
+			};
+			writeFileSync(path, JSON.stringify({ providers }));
+		};
+		write(false);
+		const auth = createCodingAgentAuthRuntime(new NodeTransactionalTextStorage(join(fixture.home, "auth.json")));
+		const catalog = createDesktopModelRuntime(auth, path);
+		const request = vi.fn<typeof fetch>().mockResolvedValueOnce(reply());
+		const selected = catalog.find("567api", id)!;
+		expect(selected.api).toBe("openai-completions");
+		const answer = await createApi567InferenceStream()(
+			selected,
+			{ messages: [{ role: "user", content: "hi", timestamp: 1 }] },
+			{ apiKey: "sk-fixture", fetch: request },
+		).result();
+		expect(answer.stopReason).toBe("stop");
+		expect(request).toHaveBeenCalledTimes(1);
+		const [url, init] = request.mock.calls[0];
+		expect(String(url)).toBe("https://api.567.wiki/v1/chat/completions");
+		expect(JSON.parse(String(init?.body))).toMatchObject({ model: id, messages: expect.any(Array), stream: true });
+		expect(catalog.find("567api", "deepseek-chat")?.api).toBe("openai-responses");
+		expect(catalog.find("567api_private", id)?.api).toBe("openai-responses");
+		write(true);
+		catalog.refresh();
+		expect(catalog.find("567api", id)?.api).toBe("openai-responses");
+		write(false);
+		catalog.refresh();
+		expect(catalog.find("567api", id)?.api).toBe("openai-completions");
+	},
+);
+
 it("keeps diagnostics separate across concurrent sessions without reading or replaying JSON replies", async () => {
 	const { createDesktopModelStream } = await import("../agent-runtime/model-stream.js");
 	const log = { info: vi.fn() };

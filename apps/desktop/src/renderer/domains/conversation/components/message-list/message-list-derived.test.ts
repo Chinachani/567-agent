@@ -1,8 +1,30 @@
 import { createConversationAgentMessage, createConversationUserMessage } from "@shared/conversation";
+import { modelLabels } from "@shared/lib/model-labels";
 import { describe, expect, it } from "vitest";
 import { collectAgentUsages, collectModelSwitchLabels, userModelSwitchFingerprint } from "./message-list-derived";
 
 describe("message-list-derived", () => {
+	it("identifies the provider on a model switch even when both models have the same name and ID", () => {
+		const models = [
+			{ key: "a/chat", provider: "a", modelId: "chat", displayName: "Writer" },
+			{ key: "b/chat", provider: "b", modelId: "chat", displayName: "Writer" },
+			{ key: "b/fast", provider: "b", modelId: "fast", displayName: "Fast" },
+		];
+		const messages = models.map(({ key, provider, modelId }) =>
+			createConversationUserMessage({ id: key, text: "hi", model: { provider, id: modelId } }),
+		);
+		const names = modelLabels(models, (provider) => (provider === "a" ? "Local" : "Cloud"));
+		expect(collectModelSwitchLabels(messages, names)).toEqual(
+			new Map([
+				["b/chat", "Writer · Cloud"],
+				["b/fast", "Fast"],
+			]),
+		);
+		const sameSource = modelLabels([...models].reverse(), () => "Cloud");
+		expect(sameSource.get("a/chat")).toBe("Writer · a/chat");
+		expect(sameSource.get("b/chat")).toBe("Writer · b/chat");
+	});
+
 	it("keeps the model-switch fingerprint stable while only the assistant tail grows", () => {
 		const user = createConversationUserMessage({
 			id: "u1",

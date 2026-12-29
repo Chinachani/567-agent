@@ -10,17 +10,22 @@ export const promptResourceRefSchema = z
 	})
 	.passthrough();
 
-export const promptAttachmentRefSchema = z
+const attachmentPath = z
+	.string()
+	.trim()
+	.min(1)
+	.refine((path) => isAbsolute(path) || isSshProjectUri(path), "Attachment path must be absolute");
+
+const selectedAttachmentSchema = z
 	.object({
 		kind: z.enum(["file", "directory", "image"]),
-		path: z
-			.string()
-			.trim()
-			.min(1)
-			.refine((path) => isAbsolute(path) || isSshProjectUri(path), "Attachment path must be absolute")
-			.transform(toToolFacingAttachmentPath),
+		path: attachmentPath,
 	})
 	.passthrough();
+
+export const promptAttachmentRefSchema = selectedAttachmentSchema.extend({
+	path: attachmentPath.transform(toToolFacingAttachmentPath),
+});
 
 /**
  * 文件面板与 @ 选择器给出的远端文件是 `ssh://<hostId>/<路径>`——那是宿主用来决定「去哪台
@@ -41,12 +46,12 @@ const promptImageSchema = z
 	})
 	.passthrough();
 
-export const promptRequestSchema: z.ZodType<PromptRequest> = z
+const selectedPromptSchema = z
 	.object({
 		text: z.string().min(1),
 		messageId: z.string().trim().min(1).optional(),
 		promptRef: promptResourceRefSchema.optional(),
-		attachments: z.array(promptAttachmentRefSchema).optional(),
+		attachments: z.array(selectedAttachmentSchema).optional(),
 		images: z.array(promptImageSchema).optional(),
 		streamingBehavior: z.enum(["steer", "followUp"]).optional(),
 		modelKey: z.string().min(1).optional(),
@@ -55,10 +60,31 @@ export const promptRequestSchema: z.ZodType<PromptRequest> = z
 	})
 	.passthrough();
 
-export function parsePromptRequest(value: unknown): PromptRequest {
-	const result = promptRequestSchema.safeParse(value);
-	if (result.success) return result.data;
+export const promptRequestSchema: z.ZodType<PromptRequest> = selectedPromptSchema.extend({
+	attachments: z.array(promptAttachmentRefSchema).optional(),
+});
+
+export interface InteractivePrompt {
+	request: PromptRequest;
+	localFiles: string[];
+}
+
+export function parseInteractivePrompt(value: unknown): InteractivePrompt {
+	const result = selectedPromptSchema.safeParse(value);
+	if (result.success) {
+		const request = result.data;
+		const localFiles: string[] = [];
+		for (const file of request.attachments ?? []) {
+			if (isSshProjectUri(file.path)) file.path = toToolFacingAttachmentPath(file.path);
+			else if (file.kind === "file") localFiles.push(file.path);
+		}
+		return { request, localFiles };
+	}
 	const issue = result.error.issues[0];
 	const path = issue?.path.map(String).join(".");
 	throw new Error(`Invalid prompt request${path ? ` ${path}` : ""}${issue ? `: ${issue.message}` : ""}`);
+}
+
+export function parsePromptRequest(value: unknown): PromptRequest {
+	return parseInteractivePrompt(value).request;
 }

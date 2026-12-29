@@ -7,7 +7,9 @@ import { setAppMonitorWindowVisible } from "./app-monitor/app-monitor-service.js
 import { type RendererConsoleLevel, shouldPersistRendererConsoleMessage } from "./logger/renderer-console-policy.js";
 import { getAppLogger } from "./logger.js";
 import { isMainWindowAppNavigation } from "./main-window-navigation.js";
+import { createMainWindowRecovery } from "./main-window-recovery.js";
 import { openExternalUrl } from "./open-external.js";
+import { isQuitCleanupStarted } from "./quit-cleanup.js";
 import { configureMainWindowMediaPermissions } from "./speech-input/media-permissions.js";
 import { attachUiZoom, getInitialTrafficLightPosition } from "./ui-zoom/ui-zoom-service.js";
 
@@ -106,11 +108,26 @@ export function createWindow(): BrowserWindow {
 		});
 	});
 	setAppMonitorWindowVisible(mainWindow.isVisible());
+	const win = mainWindow;
+	const recovery = createMainWindowRecovery({
+		isActive: () =>
+			win === mainWindow &&
+			!win.isDestroyed() &&
+			!win.webContents.isDestroyed() &&
+			!isQuitCleanupStarted() &&
+			!(app as typeof app & { isQuitting?: boolean }).isQuitting,
+		isVisible: () => win.isVisible() && !win.isMinimized(),
+		reload: () => void loadMainWindow(win),
+		onLimit: () => windowLog.warn("main renderer recovery limit reached"),
+	});
+	win.webContents.on("render-process-gone", (_event, details) => recovery.gone(details.reason));
+	win.on("restore", recovery.shown);
 
 	mainWindow.on("ready-to-show", () => {
 		windowLog.info("ready-to-show");
 	});
 	mainWindow.on("show", () => {
+		recovery.shown();
 		windowLog.info("show");
 		setAppMonitorWindowVisible(true);
 	});
@@ -126,6 +143,7 @@ export function createWindow(): BrowserWindow {
 		setAppMonitorWindowVisible(false);
 	});
 	mainWindow.webContents.on("did-finish-load", () => {
+		recovery.loaded();
 		windowLog.info("did-finish-load", mainWindow?.webContents.getURL());
 	});
 	mainWindow.webContents.on("did-fail-load", (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {

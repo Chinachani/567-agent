@@ -52,6 +52,40 @@ it("filters inside one selector as the user types, preserves selection on no mat
 	expect(screen.queryByRole("combobox")).toBeNull();
 });
 
+it("distinguishes identical names from a single provider when choosing a context window", async () => {
+	const user = userEvent.setup();
+	Object.defineProperty(window, "agent567", {
+		configurable: true,
+		value: { models: { onChanged: () => () => {} } },
+	});
+	const models = [
+		{ id: "slow", name: "Writer", contextWindow: 32000 },
+		{ id: "fast", name: "Writer", contextWindow: 64000 },
+	];
+	render(<ModelContextSettings config={{ providers: { local: { models } } }} />);
+	await user.click(screen.getByRole("button", { name: "模型" }));
+	await user.click(screen.getByRole("option", { name: /Writer.*fast/ }));
+	expect(screen.getByRole("button", { name: "模型" }).textContent).toContain("fast");
+	expect(screen.getByText("64,000")).toBeTruthy();
+});
+
+it("shows the automatic managed endpoint and native DeepSeek preset accurately", () => {
+	Object.defineProperty(window, "agent567", {
+		configurable: true,
+		value: { models: { onChanged: () => () => {} } },
+	});
+	for (const provider of [
+		{ api: "openai-responses", models: [{ id: "alias", automaticApi: "openai-completions" }] },
+		{ api: "openai-completions-deepseek", models: [{ id: "deepseek-chat" }] },
+	]) {
+		const view = render(<ModelContextSettings config={{ providers: { model: provider } }} />);
+		expect(screen.getByText("自动模式当前使用：Chat Completions")).toBeDefined();
+		view.unmount();
+	}
+	render(<ModelContextSettings config={{ providers: { custom: { api: "anthropic-messages", models: [{ id: "claude" }] } } }} />);
+	expect(screen.queryByRole("button", { name: "调用协议" })).toBeNull();
+});
+
 it("saves the selected model's protocol, survives reopening and preserves it on a failed save", async () => {
 	const user = userEvent.setup();
 	let saved: ModelsConfigData = {

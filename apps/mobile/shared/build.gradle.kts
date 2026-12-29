@@ -121,6 +121,10 @@ kotlin {
             implementation(libs.androidx.camera.view)
             implementation(libs.mlkit.barcode.scanning)
         }
+        getByName("androidHostTest").dependencies {
+            // Exercise the Office parser on the JVM, where the Android XML pull factory is a stub.
+            implementation("net.sf.kxml:kxml2:2.3.0")
+        }
         getByName("androidDeviceTest").dependencies {
             implementation(libs.androidx.activity.compose)
             implementation(libs.androidx.compose.uiTestJunit4)

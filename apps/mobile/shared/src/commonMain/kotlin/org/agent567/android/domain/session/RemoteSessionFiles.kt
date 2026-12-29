@@ -4,6 +4,9 @@ import kotlin.io.encoding.Base64
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.Serializable
+import org.agent567.android.data.session.sha256MigrationArchive
+import org.agent567.android.domain.conversation.FILE_CHUNK_BYTES
+import org.agent567.android.domain.conversation.MAX_UPLOAD_BYTES
 
 @Serializable
 data class RemoteSessionFile(
@@ -12,6 +15,7 @@ data class RemoteSessionFile(
     val isDirectory: Boolean,
     val size: Long,
     val modifiedAt: Double,
+    val canSaveOriginal: Boolean = false,
 )
 
 @Serializable
@@ -28,11 +32,37 @@ data class RemoteSessionFileChunk(
     val totalSize: Int,
     val modifiedAt: Double,
     val mimeType: String,
+    val originalSha256: String? = null,
 )
 
 data class RemoteSessionFileContent(val bytes: ByteArray, val mimeType: String)
 
 class RemoteFilesUnsupportedException : IllegalStateException("Desktop file browsing is unavailable")
+
+typealias SaveRemoteOriginal = suspend (RemoteSessionFile, suspend (ByteArray) -> Unit) -> Unit
+
+/** The directory entry fixes the revision and size before the user selects a destination. */
+internal suspend fun copyRemoteOriginal(
+    file: RemoteSessionFile,
+    write: suspend (ByteArray) -> Unit,
+    read: suspend (offset: Int, length: Int) -> RemoteSessionFileChunk?,
+) {
+    require(file.canSaveOriginal && !file.isDirectory && file.modifiedAt.isFinite())
+    require(file.size in 1L..MAX_UPLOAD_BYTES.toLong())
+    var offset = 0
+    while (offset < file.size) {
+        currentCoroutineContext().ensureActive()
+        val count = minOf(FILE_CHUNK_BYTES, file.size.toInt() - offset)
+        val chunk = read(offset, count) ?: throw RemoteFilesUnsupportedException()
+        require(chunk.offset == offset && chunk.totalSize.toLong() == file.size && chunk.modifiedAt == file.modifiedAt)
+        require(chunk.data.length == ((count + 2) / 3) * 4 && chunk.originalSha256?.length == 64)
+        val bytes = Base64.decode(chunk.data)
+        require(bytes.size == count && sha256MigrationArchive(bytes) == chunk.originalSha256)
+        currentCoroutineContext().ensureActive()
+        write(bytes)
+        offset += count
+    }
+}
 
 /** Never joins bytes from different file versions, and never allocates beyond the negotiated limit. */
 suspend fun readRemoteSessionFile(

@@ -1,6 +1,8 @@
 import { parseModelContext } from "../../shared/model-context.js";
+import { gatewayInferenceApi } from "../../shared/model-inference-api.js";
+import { isRetrievalPurpose } from "../../shared/model-output-kind.js";
 import type { ModelDefinition } from "./model-settings-service.js";
-import { parseProviderReasoning } from "./parse-provider-models.js";
+import { parseOfficeInput, parseProviderOutput, parseProviderReasoning } from "./parse-provider-models.js";
 
 export function parseModelList(value: unknown): ModelDefinition[] {
 	const entries = Array.isArray(value) ? value : [];
@@ -17,21 +19,17 @@ export function parseModelList(value: unknown): ModelDefinition[] {
 					? modalities.input
 					: undefined),
 		);
-		const output =
-			raw.output_modalities ??
-			raw.output ??
-			(typeof modalities === "object" && modalities !== null && "output" in modalities
-				? modalities.output
-				: undefined);
+		const modelId = raw.modelId ?? raw.model_id;
+		const name = raw.display_name ?? raw.displayName ?? raw.name;
 		return [
 			{
 				id,
-				...(typeof raw.modelId === "string" && raw.modelId.length <= 1024 ? { modelId: raw.modelId } : {}),
-				...(typeof raw.display_name === "string" && raw.display_name.length <= 256
-					? { name: raw.display_name }
-					: {}),
+				...(typeof modelId === "string" && modelId.length <= 1024 ? { modelId } : {}),
+				...(typeof name === "string" && name.length <= 256 && name !== id ? { name } : {}),
 				input,
-				output: parseModalities(output),
+				officeInput: parseOfficeInput(raw),
+				gatewayApi: gatewayInferenceApi(raw),
+				output: parseProviderOutput(raw),
 				...parseProviderReasoning(raw),
 				...metadata,
 				contextWindowSource: metadata.contextWindow === undefined ? ("unknown" as const) : ("api" as const),
@@ -54,12 +52,14 @@ export function combineModelMetadata(model: ModelDefinition, fallback?: ModelDef
 	const reasoning = model.reasoning ?? fallback?.reasoning;
 	const levels = reasoning === false ? undefined : (model.reasoningLevels ?? fallback?.reasoningLevels);
 	const defaultLevel = model.defaultReasoningLevel ?? fallback?.defaultReasoningLevel;
+	const fallbackOutput = fallback?.output;
+	const retrievalOnly = fallbackOutput?.length && fallbackOutput.every(isRetrievalPurpose);
 	return {
 		...model,
 		modelId: model.modelId ?? fallback?.modelId,
 		name: model.name ?? fallback?.name,
 		input: model.input ?? fallback?.input,
-		output: model.output ?? fallback?.output,
+		output: retrievalOnly ? fallbackOutput : (model.output ?? fallbackOutput),
 		reasoning,
 		reasoningLevels: levels,
 		defaultReasoningLevel: defaultLevel && levels?.includes(defaultLevel) ? defaultLevel : undefined,
@@ -68,4 +68,21 @@ export function combineModelMetadata(model: ModelDefinition, fallback?: ModelDef
 			model.contextWindow !== undefined ? model.contextWindowSource : (fallback?.contextWindowSource ?? "unknown"),
 		maxTokens: model.maxTokens ?? fallback?.maxTokens,
 	};
+}
+
+/** A compatible endpoint can resolve a generic text default on the same live group listing. */
+export function combineListedModel(model: ModelDefinition, compatible?: ModelDefinition): ModelDefinition {
+	const merged = combineModelMetadata(model, compatible);
+	const remapped = model.modelId && compatible?.modelId && model.modelId !== compatible.modelId;
+	merged.officeInput = model.officeInput ?? (remapped ? undefined : compatible?.officeInput);
+	merged.gatewayApi = model.gatewayApi ?? (remapped ? undefined : compatible?.gatewayApi);
+	if (
+		model.output?.length === 1 &&
+		model.output[0].toLowerCase() === "text" &&
+		compatible?.output?.length === 1 &&
+		compatible.output[0].toLowerCase() === "image"
+	) {
+		merged.output = compatible.output;
+	}
+	return merged;
 }

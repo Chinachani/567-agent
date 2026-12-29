@@ -2,6 +2,7 @@ package org.agent567.android.core.model
 
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import org.agent567.android.core.chat.InferenceApi
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -60,6 +61,63 @@ class ModelContextMetadataTest {
         assertEquals(ModelContextMetadata(8192, 512), models["sized"])
         assertEquals(ModelContextMetadata(42000, 2048, maxInputTokens = 32000), models["nested"])
         assertEquals(ModelContextMetadata(reasoning = true, input = listOf("text", "image"), tools = false), models["flags"])
+    }
+
+    @Test
+    fun officeOriginalsRequireAProviderFlagForTheCurrentRoute() {
+        val entries = parse(
+            """{"data":[
+                {"id":"gateway","magpie_chat_office":true},
+                {"id":"plugin","capabilities":{"input":{"office":true}}},
+                {"id":"blocked","magpie_chat_office":false,"capabilities":{"input":{"office":true}}},
+                {"id":"strings","magpie_chat_office":"true","capabilities":{"input":{"office":1}}},
+                {"id":"hints","input":["office","pdf"],"capabilities":{"multimodal":true,"office":true}}
+            ]}""",
+        )
+        val gateway = entries.getValue("gateway")
+        val plugin = entries.getValue("plugin")
+        assertEquals(true, gateway.officeInput)
+        assertEquals(true, ModelContextMetadata(capacity = 8192).withFallback(plugin).officeInput)
+        assertEquals(false, entries.getValue("blocked").withFallback(gateway).officeInput)
+        assertNull(entries["strings"])
+        val route = groupCatalogModel("gateway", "group")
+        val selected = resolveModelContext(route, gateway, null)
+        assertTrue(selected.supportsOfficeInput)
+        assertFalse(resolveModelContext(selected, null, null, plugin).supportsOfficeInput)
+        assertFalse(resolveModelContext(selected, entries.getValue("hints"), null).supportsOfficeInput)
+    }
+
+    @Test
+    fun managementRefreshCannotRenewGatewayOfficeSupportOrMoveItToANewUpstream() {
+        val primary = ModelContextMetadata(modelId = "first", capacity = 65536L)
+        val gateway = ModelContextMetadata(modelId = "first", officeInput = true)
+        val original = gateway.asGatewaySupplement(primary, now = 10L)
+        val refreshed = CachedModelContext(primary.withGatewayDeclarations(original), fetchedAt = 500L)
+        val restored = Json.decodeFromString<CachedModelContext>(Json.encodeToString(refreshed))
+        assertEquals(true, restored.current(500L)?.officeInput)
+        assertEquals(primary, restored.current(MODEL_CONTEXT_CACHE_TTL_MS + 10L))
+        assertNull(primary.copy(modelId = "other").withGatewayDeclarations(original).officeInput)
+        assertNull(gateway.asGatewaySupplement(primary.copy(modelId = "other"), now = 20L).officeInput)
+        assertEquals(false, gateway.asGatewaySupplement(primary.copy(officeInput = false), now = 20L).officeInput)
+        assertEquals(false, primary.copy(officeInput = false).withGatewayDeclarations(original).officeInput)
+    }
+
+    @Test
+    fun automaticProtocolUsesKnownFamiliesAndOnlyCurrentRouteDeclarations() {
+        for (id in listOf("vendor/DS-v4-pro", "deepseek-chat", "glm-5.1", "Qwen3.5", "Kimi-K2", "MiniMax-M2", "DS4")) {
+            assertEquals(InferenceApi.Completions, InferenceApi.automatic(groupCatalogModel(id, "gpt")), id)
+        }
+        for (id in listOf("gpt-5-codex", "gemini-test", "friends", "dsh", "unknown")) {
+            assertEquals(InferenceApi.Responses, InferenceApi.automatic(groupCatalogModel(id, "DeepSeek")), id)
+        }
+        val primary = ModelContextMetadata(modelId = "deepseek-chat", officeInput = true)
+        val gateway = ModelContextMetadata(modelId = "deepseek-chat", inferenceApi = InferenceApi.Responses.wireValue)
+        val supplemented = gateway.asGatewaySupplement(primary, 10L)
+        val refreshed = CachedModelContext(primary.withGatewayDeclarations(supplemented), fetchedAt = 500L)
+        assertEquals(gateway.inferenceApi, refreshed.current(500L)?.inferenceApi)
+        assertEquals(primary, refreshed.current(MODEL_CONTEXT_CACHE_TTL_MS + 10L))
+        assertNull(gateway.asGatewaySupplement(primary.copy(modelId = "other"), 20L).inferenceApi)
+        assertNull(resolveModelContext(groupCatalogModel("alias", null), primary, null, gateway).api)
     }
 
     @Test

@@ -2,6 +2,46 @@ import { describe, expect, it } from "vitest";
 import { parseProviderModels } from "./parse-provider-models.js";
 
 describe("custom provider metadata", () => {
+	it("accepts only explicit Office flags and honors a gateway denial", () => {
+		const models = parseProviderModels({
+			data: [
+				{ id: "a", magpie_chat_office: true },
+				{ id: "b", capabilities: { input: { office: true } } },
+				{ id: "c", magpie_chat_office: false, capabilities: { input: { office: true } } },
+				{ id: "d", magpie_chat_office: "true", capabilities: { input: { office: 1 } } },
+				{ id: "office", input_modalities: ["file", "office", "image"] },
+			],
+		});
+		expect(models.map((model) => model.officeInput)).toEqual([true, true, false, undefined, undefined]);
+	});
+
+	it("keeps an upstream drawing alias distinguishable when importing a custom provider", () => {
+		const models = parseProviderModels({
+			data: [
+				{ id: "alias", model_id: "z-image-turbo", output: ["text"] },
+				{ id: "display", displayName: "Art Image 2" },
+				{ id: "gateway", model_name: "relay/imageXL-4k", output: ["text"] },
+				{ id: "output", modalities: { output: ["image"] } },
+			],
+		});
+		expect(models.map((model) => model.output)).toEqual([["image"], ["image"], ["image"], ["image"]]);
+	});
+
+	it("uses retrieval metadata for opaque names and preserves unknown chat aliases", () => {
+		const models = parseProviderModels({
+			data: [
+				{ id: "vec-9", serves: "embedding", output: ["text"] },
+				{ id: "sort-9", serves: "RERANK" },
+				{ id: "vendor/alias", model_id: "text-embedding-3-large" },
+				{ id: "fast", modalities: { output: ["embedding"] } },
+				{ id: "embedded-chat", serves: "custom" },
+				{ id: "ocr", output: ["text"], input: ["image"] },
+				"bge-reranker-v2",
+			],
+		});
+		expect(models.map((model) => model.id)).toEqual(["embedded-chat", "ocr"]);
+	});
+
 	it("retains explicit capacities, vision and ordered reasoning levels without guessing missing capabilities", () => {
 		const models = parseProviderModels({
 			data: [

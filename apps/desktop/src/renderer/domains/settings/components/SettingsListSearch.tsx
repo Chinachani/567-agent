@@ -3,13 +3,13 @@ import { Input } from "@shared/components/ui/input";
 import { useRef } from "react";
 import { useTranslation } from "react-i18next";
 
-export function matchesSettingsSearch(query: string, values: readonly string[]): boolean {
-	const text = values.join(" ").toLocaleLowerCase();
-	return query
-		.trim()
-		.toLocaleLowerCase()
-		.split(/\s+/)
-		.every((term) => text.includes(term));
+export function settingsSearchText(value: string): string {
+	return value.normalize("NFKC").toLocaleLowerCase();
+}
+
+export function settingsSearchTerms(query: string): string[] {
+	const text = settingsSearchText(query).trim();
+	return text ? text.split(/\s+/) : [];
 }
 
 export function SettingsListSearch({

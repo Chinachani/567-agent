@@ -1,4 +1,5 @@
 import { DEFAULT_CHAT_INFERENCE_API } from "../../../shared/model-inference-api.js";
+import { supportsConversation } from "../../../shared/model-output-kind.js";
 
 /** 拉取模型列表的适配器种类——各家 /models 接口形状不同,按此分派。 */
 export type PresetFetcher = "anthropic" | "openai-compatible" | "gemini";
@@ -15,14 +16,18 @@ export interface PresetProviderDef {
 	/** 本机代理类服务商的固定密钥:设置页预填,用户一键启用即可。 */
 	readonly defaultApiKey?: string;
 	/** 上游 /models 会混入 embedding / tts / 图像等非对话模型,按此过滤。 */
-	readonly isChatModel: (id: string) => boolean;
+	readonly isChatModel: (id: string, name?: string) => boolean;
 }
 
 // live / realtime 走独立的双向流式接口,veo / lyria / imagen 是视频音乐图像生成模型,
 // deep-research / computer-use / 角色定制版走各自的专用接口或专用参数,当普通对话模型用会报错,
 // 都不能当普通对话模型用,一并滤掉。
 const NON_CHAT =
-	/embedding|embed|whisper|tts|audio|realtime|-live-|moderation|dall-e|image|transcribe|rerank|vision-ocr|veo-|lyria|imagen|deep-research|computer-use|-character|livetranslate/i;
+	/whisper|tts|audio|realtime|-live-|moderation|transcribe|vision-ocr|veo-|lyria|deep-research|computer-use|-character|livetranslate/i;
+
+function isChatModel(id: string, name?: string): boolean {
+	return !NON_CHAT.test(id) && supportsConversation(id, { name });
+}
 
 export const PRESET_PROVIDERS: readonly PresetProviderDef[] = [
 	{
@@ -32,7 +37,7 @@ export const PRESET_PROVIDERS: readonly PresetProviderDef[] = [
 		api: DEFAULT_CHAT_INFERENCE_API,
 		baseUrl: "https://api.567.wiki/v1",
 		fetcher: "openai-compatible",
-		isChatModel: (id) => !NON_CHAT.test(id),
+		isChatModel,
 	},
 	{
 		id: "claude",
@@ -41,7 +46,7 @@ export const PRESET_PROVIDERS: readonly PresetProviderDef[] = [
 		api: "anthropic-messages",
 		baseUrl: "https://api.anthropic.com",
 		fetcher: "anthropic",
-		isChatModel: (id) => id.startsWith("claude-"),
+		isChatModel: (id, name) => id.startsWith("claude-") && isChatModel(id, name),
 	},
 	{
 		id: "openai",
@@ -50,7 +55,7 @@ export const PRESET_PROVIDERS: readonly PresetProviderDef[] = [
 		api: "openai-responses",
 		baseUrl: "https://api.openai.com/v1",
 		fetcher: "openai-compatible",
-		isChatModel: (id) => /^(gpt-|o[1345](-|$)|chatgpt-)/.test(id) && !NON_CHAT.test(id),
+		isChatModel: (id, name) => /^(gpt-|o[1345](-|$)|chatgpt-)/.test(id) && isChatModel(id, name),
 	},
 	{
 		id: "deepseek",
@@ -59,7 +64,7 @@ export const PRESET_PROVIDERS: readonly PresetProviderDef[] = [
 		api: "openai-completions-deepseek",
 		baseUrl: "https://api.deepseek.com",
 		fetcher: "openai-compatible",
-		isChatModel: (id) => !NON_CHAT.test(id),
+		isChatModel,
 	},
 	{
 		id: "zai",
@@ -68,7 +73,7 @@ export const PRESET_PROVIDERS: readonly PresetProviderDef[] = [
 		api: "zai-openai-completions",
 		baseUrl: "https://api.z.ai/api/paas/v4",
 		fetcher: "openai-compatible",
-		isChatModel: (id) => !NON_CHAT.test(id),
+		isChatModel,
 	},
 	{
 		id: "kimi",
@@ -77,7 +82,7 @@ export const PRESET_PROVIDERS: readonly PresetProviderDef[] = [
 		api: "openai-completions",
 		baseUrl: "https://api.moonshot.ai/v1",
 		fetcher: "openai-compatible",
-		isChatModel: (id) => !NON_CHAT.test(id),
+		isChatModel,
 	},
 	{
 		id: "grok",
@@ -87,7 +92,7 @@ export const PRESET_PROVIDERS: readonly PresetProviderDef[] = [
 		baseUrl: "https://api.x.ai/v1",
 		fetcher: "openai-compatible",
 		// 非对话的都叫 grok-imagine-*(图像 / 视频生成),NON_CHAT 只挡得住图像那半边。
-		isChatModel: (id) => id.startsWith("grok-") && !id.includes("imagine") && !NON_CHAT.test(id),
+		isChatModel: (id, name) => id.startsWith("grok-") && !id.includes("imagine") && isChatModel(id, name),
 	},
 	{
 		id: "qwen",
@@ -98,7 +103,7 @@ export const PRESET_PROVIDERS: readonly PresetProviderDef[] = [
 		fetcher: "openai-compatible",
 		// DashScope 一个接口里混着通义万相、语音、第三方模型,只留通义千问自家的对话模型;
 		// ocr / asr / mt 是专用接口的模型,当普通对话用会直接报参数错。
-		isChatModel: (id) => /^(qwen|qwq|qvq)/.test(id) && !/-ocr|-asr|-mt-/.test(id) && !NON_CHAT.test(id),
+		isChatModel: (id, name) => /^(qwen|qwq|qvq)/.test(id) && !/-ocr|-asr|-mt-/.test(id) && isChatModel(id, name),
 	},
 	{
 		id: "gemini",
@@ -108,7 +113,7 @@ export const PRESET_PROVIDERS: readonly PresetProviderDef[] = [
 		// baseUrl 必须带版本段:google provider 见到 baseUrl 就不再追加 apiVersion。
 		baseUrl: "https://generativelanguage.googleapis.com/v1beta",
 		fetcher: "gemini",
-		isChatModel: (id) => !NON_CHAT.test(id),
+		isChatModel,
 	},
 	{
 		// Magpie 是用户本机的代理,模型清单以其 /models 为准,不在 models.dev 目录里。
@@ -119,7 +124,7 @@ export const PRESET_PROVIDERS: readonly PresetProviderDef[] = [
 		baseUrl: "http://127.0.0.1:3425/v1",
 		fetcher: "openai-compatible",
 		defaultApiKey: "magpie",
-		isChatModel: (id) => !NON_CHAT.test(id),
+		isChatModel,
 	},
 ];
 

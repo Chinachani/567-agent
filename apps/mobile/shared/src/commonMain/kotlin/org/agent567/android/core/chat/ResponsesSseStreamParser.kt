@@ -12,6 +12,7 @@ private const val MAX_REASONING_ITEM_CHARS = 1_000_000
 class ResponsesSseStreamParser {
     private val data = StringBuilder()
     private val streamedText = mutableMapOf<Pair<Int, Int>, StringBuilder>()
+    private val streamedMessageIndices = mutableMapOf<String, Int>()
     private var textChars = 0
     private val completedTools = linkedMapOf<Int, JsonObject>()
     private val completedReasoning = linkedMapOf<Int, JsonObject>()
@@ -58,6 +59,15 @@ class ResponsesSseStreamParser {
             "response.output_text.delta", "response.refusal.delta" -> {
                 val key = (event.int("output_index") ?: 0) to (event.int("content_index") ?: 0)
                 if (key.first < 0 || key.second < 0 || (key !in streamedText && streamedText.size >= 256)) return fail("Responses 内容数量超过安全上限")
+                val itemId = event.string("item_id")?.takeIf(String::isNotBlank)
+                if (itemId != null) {
+                    if (itemId.length > 1024 || (itemId !in streamedMessageIndices && streamedMessageIndices.size >= 256)) {
+                        return fail("Responses 消息编号超过安全上限")
+                    }
+                    if (streamedMessageIndices.getOrPut(itemId) { key.first } != key.first) {
+                        return fail("Responses 消息编号冲突")
+                    }
+                }
                 val delta = event.string("delta").orEmpty()
                 if (textChars.toLong() + delta.length > 4_000_000) return fail("Responses 正文超过安全长度限制")
                 streamedText.getOrPut(key) { StringBuilder() }.append(delta)
@@ -84,7 +94,8 @@ class ResponsesSseStreamParser {
                     when (itemType) {
                         "function_call" -> {
                             val index = event.int("output_index") ?: return fail("工具调用缺少序号")
-                            if (index < 0 || (index !in completedTools && completedTools.size >= 16)) return fail("工具调用数量超过安全上限")
+                            if (index < 0 || index in completedTools) return fail("工具调用序号无效或重复")
+                            if (completedTools.size >= 16) return fail("工具调用数量超过安全上限")
                             completedTools[index] = item
                             if (!validToolBudgets(completedTools.values)) return fail("工具参数超过安全长度限制")
                         }
@@ -125,21 +136,26 @@ class ResponsesSseStreamParser {
     private fun complete(response: JsonObject?, expectedStatus: String?): List<ChatStreamEvent> {
         val status = response?.string("status")
         if (response == null || status !in listOf("completed", "incomplete") || status != expectedStatus) return fail("Responses 未成功完成")
-        val output = response["output"] as? JsonArray ?: JsonArray(emptyList())
+        val output = when (val items = response["output"]) {
+            null -> JsonArray(emptyList())
+            is JsonArray -> items
+            else -> return usageEvent(response) + fail("Responses 内容格式无效")
+        }
         if (output.size > 256) return fail("Responses 内容数量超过安全上限")
         val events = mutableListOf<ChatStreamEvent>()
-        val tools = completedTools.toMutableMap()
+        val tools = mutableListOf<JsonObject>()
         val reasoning = completedReasoning.toMutableMap()
         for ((index, value) in output.withIndex()) {
             val item = value as? JsonObject ?: return fail("Responses 内容格式无效")
             when (item.string("type")) {
                 "message" -> {
+                    val streamedIndex = item.string("id")?.let(streamedMessageIndices::get) ?: index
                     val content = item["content"] as? JsonArray ?: continue
                     if (content.size > 256) return fail("Responses 内容数量超过安全上限")
                     for ((partIndex, partValue) in content.withIndex()) {
                         val part = partValue as? JsonObject ?: continue
                         val text = when (part.string("type")) { "output_text" -> part.string("text"); "refusal" -> part.string("refusal"); else -> null } ?: continue
-                        val consumed = streamedText[index to partIndex]?.toString().orEmpty()
+                        val consumed = streamedText[streamedIndex to partIndex]?.toString().orEmpty()
                         if (!text.startsWith(consumed)) return fail("Responses 正文不完整")
                         val suffix = text.drop(consumed.length)
                         val sources = if (part.string("type") == "output_text") providerSources(part["annotations"], nested = false) else emptyList()
@@ -147,9 +163,7 @@ class ResponsesSseStreamParser {
                         if (suffix.isNotEmpty()) hasText = true
                     }
                 }
-                "function_call" -> {
-                    tools[index] = item
-                }
+                "function_call" -> tools += item
                 "reasoning" -> {
                     hiddenActivityCount += 1
                     if (isSignedReasoningJsonObject(item) &&
@@ -165,16 +179,34 @@ class ResponsesSseStreamParser {
         }
         val replayTools = mutableListOf<ChatToolCall>()
         if (status == "completed") {
-            if (tools.size > 16 || !validToolBudgets(tools.values)) return fail("工具参数超过安全长度限制")
+            // Some gateways omit reasoning from the final output, shifting every following index.
+            // Only a missing/empty output may rely exclusively on the streamed done items.
+            if (output.isEmpty()) tools += completedTools.toSortedMap().values
+            if (tools.size > 16 || !validToolBudgets(tools)) return usageEvent(response) + fail("工具参数超过安全长度限制")
+            val streamed = completedTools.values.associateBy { it.string("call_id") }
+            if (streamed.size != completedTools.size) return usageEvent(response) + fail("工具调用编号重复")
             val ids = mutableSetOf<String>()
-            for (tool in tools.toSortedMap().values) {
-                val id = tool.string("call_id"); val name = tool.string("name"); val args = tool.string("arguments")
-                if (id.isNullOrBlank() || name.isNullOrBlank() || args.isNullOrBlank() || !ids.add(id) ||
-                    runCatching { Agent567Json.parseToJsonElement(args) }.getOrNull() !is JsonObject) return fail("工具调用缺少完整有效参数")
-                val itemId = tool.string("id")?.takeIf { it.isNotBlank() }
+            for (tool in tools) {
+                val toolStatus = tool.string("status")
+                if (toolStatus != null && toolStatus != "completed") {
+                    return usageEvent(response) + fail(INTERRUPTED_TOOL_BATCH)
+                }
+                val id = tool.string("call_id")
+                val name = tool.string("name")
+                val args = tool.string("arguments")
+                if (id.isNullOrBlank() || '|' in id || name.isNullOrBlank() || args.isNullOrBlank() || !ids.add(id) || !validToolArguments(args)) {
+                    return usageEvent(response) + fail("工具调用缺少完整有效参数")
+                }
+                val prior = streamed[id]
+                if (prior != null && !matchesCompletedCall(prior, tool)) {
+                    return usageEvent(response) + fail("工具调用信息冲突")
+                }
+                val itemId = tool.string("id")?.takeIf(String::isNotBlank) ?: prior?.string("id")?.takeIf(String::isNotBlank)
+                if (itemId != null && '|' in itemId) return usageEvent(response) + fail("工具调用编号无效")
                 replayTools += ChatToolCall(if (itemId != null) "$id|$itemId" else id, name, args)
                 events += ChatStreamEvent.Tool("call", id, name, arguments = args)
             }
+            if (streamed.keys.any { it !in ids }) return usageEvent(response) + fail("工具调用信息缺失")
         }
         if (status == "incomplete" && !hasText && events.isEmpty()) {
             return usageEvent(response) + fail("Responses 未完成，未返回可显示的内容")
@@ -198,6 +230,20 @@ class ResponsesSseStreamParser {
 
     private fun usageEvent(response: JsonObject?): List<ChatStreamEvent> =
         parseUsage(response)?.let { listOf(ChatStreamEvent.State("usage", usage = it)) }.orEmpty()
+
+    private fun matchesCompletedCall(prior: JsonObject, final: JsonObject): Boolean {
+        val status = prior.string("status")
+        if (status != null && status != "completed") return false
+        if (prior.string("name") != final.string("name")) return false
+        val priorId = prior.string("id")
+        val finalId = final.string("id")
+        if (priorId != null && finalId != null && priorId != finalId) return false
+        val before = prior.string("arguments") ?: return false
+        val after = final.string("arguments") ?: return false
+        return before == after || runCatching {
+            Json.parseToJsonElement(before) == Json.parseToJsonElement(after)
+        }.getOrDefault(false)
+    }
 
     private fun parseUsage(response: JsonObject?): TokenUsage? = (response?.get("usage") as? JsonObject)?.let {
         TokenUsage(it.int("input_tokens"), it.int("output_tokens"), it.int("total_tokens"))

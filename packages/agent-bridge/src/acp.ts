@@ -7,6 +7,7 @@ import {
 	type RequestAgentApproval,
 } from "./approval.js";
 import type { AgentCatalogPage, AgentHistoryMessage, AgentModelCatalog, AgentSessionHistory } from "./contracts.js";
+import { modelId, optionLabel, reasoningId, reasoningOptions } from "./model-options.js";
 import { AgentRequestRejected, JsonRpcLineClient, type LineProcess, record, text, type WireRecord } from "./process.js";
 import { toolInputText, toolStatus } from "./tool-details.js";
 import { type AgentTurnObserver, appendOutput, type ExternalAgentSession, type ExternalTurnResult } from "./turn.js";
@@ -14,9 +15,6 @@ import { parseAgentTurnUsage } from "./usage.js";
 
 type AcpClient = "opencode" | "antigravity";
 
-// The CLI timeout is an inactivity window for ACP streams. The request itself
-// gets a longer protocol deadline so a live thinking stream is not cut off.
-const ACP_PROTOCOL_REQUEST_TIMEOUT_MS = 60 * 60 * 1_000;
 const ACP_CATALOG_REQUEST_TIMEOUT_MS = 15_000;
 const ACP_BACKGROUND_WAIT_DELAY_MS = 1_500;
 const ACP_HISTORY_REPLAY_TIMEOUT_MS = 120_000;
@@ -131,12 +129,11 @@ function modelSetting(row: WireRecord) {
 	return options.find((option) => option.category === "model" || (!option.category && option.id === "model"));
 }
 
-function modelFrom(value: unknown): { model?: string; modelProvider?: string } {
-	const row = record(value);
+function reportedModelId(row: WireRecord): string | undefined {
 	const modelOption = modelSetting(row);
 	const modelRecord = record(row.model);
 	const models = record(row.models);
-	const model =
+	return (
 		text(modelOption?.currentValue) ??
 		text(record(modelOption?.currentValue).value) ??
 		text(models.currentModelId) ??
@@ -148,12 +145,25 @@ function modelFrom(value: unknown): { model?: string; modelProvider?: string } {
 		text(modelRecord.id) ??
 		text(modelRecord.modelId) ??
 		text(modelRecord.name) ??
-		text(row.model);
+		text(row.model)
+	);
+}
+
+function modelFrom(row: WireRecord): { model?: string; modelProvider?: string } {
+	const modelRecord = record(row.model);
 	return {
-		model,
+		model: modelId(reportedModelId(row)),
 		modelProvider:
 			text(row.provider) ?? text(row.modelProvider) ?? text(modelRecord.provider) ?? text(modelRecord.modelProvider),
 	};
+}
+
+function* acpChoices(options: readonly unknown[]): Iterable<unknown> {
+	for (const item of options) {
+		const group = record(item).options;
+		if (Array.isArray(group)) yield* group;
+		else yield item;
+	}
 }
 
 function acpModels(response: WireRecord, includeLegacy = false) {
@@ -163,16 +173,14 @@ function acpModels(response: WireRecord, includeLegacy = false) {
 	const models = new Map<string, { id: string; label: string; configId?: string }>();
 	function add(value: unknown, label: unknown, configId?: string) {
 		const option = record(value);
-		const id = text(value) ?? text(option.value) ?? text(option.id) ?? text(option.modelId) ?? text(option.model);
-		if (!id || id.length > 512 || models.size >= 2048) return;
-		models.set(id, { id, label: text(label) ?? text(option.label) ?? text(option.name) ?? id, configId });
+		const id = modelId(text(value) ?? text(option.value) ?? text(option.id) ?? text(option.modelId) ?? option.model);
+		if (!id || models.size >= 2048) return;
+		const name = text(label) ?? text(option.label) ?? text(option.name) ?? id;
+		models.set(id, { id, label: optionLabel(name), configId });
 	}
 	if (configId && Array.isArray(setting?.options)) {
-		for (const item of setting.options) {
-			const group = record(item).options;
-			for (const choice of Array.isArray(group) ? group : [item]) {
-				add(choice, record(choice).name ?? record(choice).label, configId);
-			}
+		for (const choice of acpChoices(setting.options)) {
+			add(choice, record(choice).name ?? record(choice).label, configId);
 		}
 	}
 	if (!models.size || includeLegacy) {
@@ -195,18 +203,9 @@ function acpReasoning(response: WireRecord) {
 	);
 	const configId = setting?.type === "select" ? text(setting.id) : undefined;
 	if (!configId || !Array.isArray(setting?.options)) return undefined;
-	const options = setting.options
-		.flatMap((item) => {
-			const group = record(item).options;
-			return (Array.isArray(group) ? group : [item]).flatMap((choice) => {
-				const entry = record(choice);
-				const id = text(entry.value);
-				return id && id.length <= 128 ? [{ id, label: (text(entry.name) ?? id).slice(0, 256) }] : [];
-			});
-		})
-		.slice(0, 32);
+	const options = reasoningOptions(acpChoices(setting.options), "value");
 	if (!options.length) return undefined;
-	return { configId, current: text(setting.currentValue), options };
+	return { configId, current: reasoningId(setting.currentValue), options };
 }
 
 async function selectReasoning(client: JsonRpcLineClient, id: string, response: WireRecord, effort: string) {
@@ -233,17 +232,20 @@ async function selectModel(client: JsonRpcLineClient, id: string, response: Wire
 	if (!choice) throw new Error(`ACP agent did not advertise the requested model: ${model}`);
 	if (!choice.configId) {
 		const changed = record(await client.request("session/set_model", { sessionId: id, modelId: model }));
-		const selected = text(record(changed.models).currentModelId) ?? modelFrom(changed).model;
+		// Legacy clients may omit confirmation. An oversized ID is still an explicit mismatch.
+		const selected = text(record(changed.models).currentModelId) ?? reportedModelId(changed);
 		if (selected && selected !== model) throw new Error(`ACP agent did not select the requested model: ${model}`);
 		return { ...response, configOptions: undefined, ...changed };
 	}
-	const changed = await client.request("session/set_config_option", {
-		sessionId: id,
-		configId: choice.configId,
-		value: model,
-	});
-	if (modelFrom(changed).model !== model) throw new Error(`ACP agent did not select the requested model: ${model}`);
-	return { ...response, ...record(changed) };
+	const changed = record(
+		await client.request("session/set_config_option", {
+			sessionId: id,
+			configId: choice.configId,
+			value: model,
+		}),
+	);
+	if (reportedModelId(changed) !== model) throw new Error(`ACP agent did not select the requested model: ${model}`);
+	return { ...response, ...changed };
 }
 
 export async function readAcpCatalog(
@@ -360,7 +362,7 @@ function trackTools() {
 	let lastCallId: string | undefined;
 	let syntheticId = 0;
 	const terminalStatuses = new Set<AgentHistoryMessage["toolStatus"]>(["completed", "failed"]);
-	return (update: WireRecord) => {
+	const apply = (update: WireRecord) => {
 		const explicitId = text(update.toolCallId) ?? text(update.tool_call_id) ?? text(update.callId) ?? text(update.id);
 		const kind = text(update.sessionUpdate);
 		const nameHint = text(update.title) ?? text(update.name) ?? text(update.kind);
@@ -378,9 +380,12 @@ function trackTools() {
 				callId = lastCallId;
 		}
 		const prior = callId ? calls.get(callId) : undefined;
-		const name = (text(update.title) ?? text(update.name) ?? prior?.name ?? text(update.kind))?.slice(0, 256);
+		const name = (text(update.title) ?? text(update.name) ?? text(prior?.name) ?? text(update.kind))?.slice(0, 256);
 		const input = toolInputText(update.rawInput ?? update.input ?? update.arguments) ?? prior?.input;
-		const content = updateText(update);
+		const content =
+			kind === "tool_call_content_chunk"
+				? [prior?.output, updateText(record(update.content))].filter(Boolean).join("\n")
+				: updateText(update);
 		const outputValue =
 			content ??
 			text(update.rawOutput) ??
@@ -391,20 +396,28 @@ function trackTools() {
 		const output = outputValue?.slice(0, 16 * 1024);
 		const status = toolStatus(update.status ?? record(update.toolCall).status) ?? prior?.status;
 		const details = [input, output].filter(Boolean).join("\n");
-		if (!name && !details) return;
 		if (callId) {
 			calls.set(callId, { name: name ?? "", input, output, status });
 			lastCallId = callId;
-			const first = calls.keys().next().value;
-			if (first && calls.size > 128) calls.delete(first);
+			if (calls.size > 128) {
+				// Keep long-running calls available for sparse updates across later batches.
+				const finished = Array.from(calls).find(([, call]) => terminalStatuses.has(call.status));
+				const oldest = finished?.[0] ?? calls.keys().next().value;
+				if (oldest) calls.delete(oldest);
+			}
 		}
+		if (!name && !details) return;
 		return {
-			first: !prior,
+			first: !prior?.name,
 			callId,
 			toolName: name,
 			toolStatus: status,
 			text: details || name || "",
 		};
+	};
+	return {
+		apply,
+		hasActiveCalls: () => Array.from(calls.values()).some((call) => !terminalStatuses.has(call.status)),
 	};
 }
 
@@ -416,6 +429,7 @@ const HISTORY_ROLES: Readonly<Partial<Record<string, AgentHistoryMessage["role"]
 	agent_thought: "thinking",
 	agent_message_chunk: "assistant",
 	tool_call_update: "tool",
+	tool_call_content_chunk: "tool",
 	tool_call: "tool",
 };
 const HISTORY_MAX_TEXT = 128 * 1024;
@@ -442,7 +456,7 @@ export async function readAcpHistory(
 				if (key !== undefined) messageIndexes.set(key, index);
 			}
 		};
-		const toolUpdate = trackTools();
+		const tools = trackTools();
 		let observedModel: ReturnType<typeof modelFrom> = {};
 		let size = 0;
 		let truncated = false;
@@ -465,7 +479,7 @@ export async function readAcpHistory(
 			if (model.model) observedModel = model;
 			const kind = text(update.sessionUpdate);
 			const role = kind && Object.hasOwn(HISTORY_ROLES, kind) ? HISTORY_ROLES[kind] : undefined;
-			const tool = role === "tool" ? toolUpdate(update) : undefined;
+			const tool = role === "tool" ? tools.apply(update) : undefined;
 			const value = tool?.text ?? updateText(update);
 			if (!role || !value) return;
 			const kept = value.slice(-HISTORY_MAX_TEXT);
@@ -750,101 +764,123 @@ export async function openAcp(
 			let finalText = "";
 			let stopped = false;
 			let interactionDenied = false;
-			let pendingToolCount = 0;
-			let promptAccepted = initialized.protocolVersion !== 2;
-			let promptMessageId: string | undefined;
-			let sawPromptActivity = false;
-			let pendingIdleUpdate: WireRecord | undefined;
-			let finishPrompt: ((update: WireRecord) => void) | undefined;
-			const promptFinished = new Promise<WireRecord>((resolve) => {
-				finishPrompt = resolve;
-			});
-			const observedUserMessages = new Set<string>();
+			const tools = trackTools();
+			const v2 = initialized.protocolVersion === 2;
+			let waitingForApproval = false;
+			let requiresAction = false;
+			let terminal = false;
+			const stopTurn = () => {
+				if (terminal) return;
+				terminal = true;
+				clearBackgroundWait();
+				stopApprovals?.();
+			};
 			let backgroundWaitTimer: ReturnType<typeof setTimeout> | undefined;
 			const clearBackgroundWait = () => {
 				if (backgroundWaitTimer !== undefined) clearTimeout(backgroundWaitTimer);
 				backgroundWaitTimer = undefined;
 			};
-			const markRunning = () => {
+			const reportActivity = () => {
 				clearBackgroundWait();
-				observer.onStatus?.("running");
+				if (!terminal) observer.onStatus?.(waitingForApproval || requiresAction ? "waiting_user" : "running");
 			};
 			const scheduleBackgroundWait = () => {
-				if (!finalText.trim() || pendingToolCount > 0 || backgroundWaitTimer !== undefined) return;
+				if (
+					waitingForApproval ||
+					requiresAction ||
+					tools.hasActiveCalls() ||
+					!finalText.trim() ||
+					backgroundWaitTimer !== undefined
+				)
+					return;
 				backgroundWaitTimer = setTimeout(() => {
 					backgroundWaitTimer = undefined;
 					observer.onStatus?.("waiting_external");
 				}, ACP_BACKGROUND_WAIT_DELAY_MS);
 			};
 			const stopWatchingInteractions = client.onDeniedInteraction((sessionId) => {
-				if (!sessionId || sessionId === externalSessionId) interactionDenied = true;
+				if (!terminal && (!sessionId || sessionId === externalSessionId)) interactionDenied = true;
 			});
+			// One inactivity window spans both prompt insertion and the v2 foreground stream.
+			const deadline = new AbortController();
 			let idleTimer: ReturnType<typeof setTimeout> | undefined;
-			let rejectIdle!: (error: Error) => void;
-			const idleTimeout = new Promise<never>((_, reject) => {
-				rejectIdle = reject;
-			});
 			const touchActivity = () => {
-				if (idleTimer !== undefined) clearTimeout(idleTimer);
-				idleTimer = setTimeout(() => rejectIdle(new Error("ACP session prompt idle timeout")), observer.timeoutMs);
+				if (stopped) return;
+				clearTimeout(idleTimer);
+				idleTimer = setTimeout(() => {
+					deadline.abort(
+						new Error(stopped ? "ACP did not confirm cancellation" : "ACP session prompt idle timeout"),
+					);
+				}, observer.timeoutMs);
 			};
-			const toolUpdate = trackTools();
+			let promptMessageId: string | undefined;
+			let sawPromptActivity = false;
+			let pendingIdleUpdate: WireRecord | undefined;
+			const observedUserMessages = new Set<string>();
+			let finishPrompt!: (update: WireRecord) => void;
+			const promptFinished = new Promise<WireRecord>((resolve) => {
+				finishPrompt = resolve;
+			});
+			const acceptIdle = (update: WireRecord) => {
+				// Freeze foreground output at idle, even if we still have to await insertion.
+				if (sawPromptActivity || (promptMessageId && observedUserMessages.has(promptMessageId))) {
+					stopTurn();
+					finishPrompt(update);
+				} else if (!promptMessageId && observedUserMessages.size) {
+					pendingIdleUpdate ??= update;
+				}
+			};
+			// The transport can deliver the response, terminal event and background updates
+			// in one read. Record insertion before the next frame, not after awaiting the RPC.
+			const onInserted = (result: unknown) => {
+				promptMessageId = text(record(result).messageId);
+				if (pendingIdleUpdate && promptMessageId && observedUserMessages.has(promptMessageId)) {
+					acceptIdle(pendingIdleUpdate);
+				}
+				touchActivity();
+			};
 			const unsubscribe = client.onFrame((frame) => {
-				if (frame.method !== "session/update") return;
+				if (terminal || frame.method !== "session/update") return;
 				const params = record(frame.params);
 				if (text(params.sessionId) !== externalSessionId) return;
 				touchActivity();
 				const update = record(params.update);
 				const kind = text(update.sessionUpdate);
-				const textValue = updateText(update);
-				if (kind === "user_message" || kind === "user_message_chunk") {
+				if (v2 && (kind === "user_message" || kind === "user_message_chunk")) {
 					const messageId = text(update.messageId);
-					if (messageId) observedUserMessages.add(messageId);
-				}
-				if (kind === "state_update" && initialized.protocolVersion === 2) {
-					const state = text(update.state);
-					if (state === "running") {
-						sawPromptActivity = true;
-						markRunning();
-					} else if (state === "requires_action") {
-						sawPromptActivity = true;
-						clearBackgroundWait();
-						observer.onStatus?.("waiting_user");
-					} else if (state === "idle") {
-						if (
-							promptAccepted &&
-							(sawPromptActivity || (promptMessageId && observedUserMessages.has(promptMessageId)))
-						) {
-							finishPrompt?.(update);
-						} else {
-							pendingIdleUpdate = update;
-						}
+					if (messageId && !observedUserMessages.has(messageId)) {
+						pendingIdleUpdate = undefined;
+						observedUserMessages.add(messageId);
 					}
 				}
-				if ((kind === "agent_message_chunk" || kind === "agent_message") && textValue) {
-					markRunning();
-					sawPromptActivity = true;
-					finalText = appendOutput(finalText, textValue);
-					observer.emit({ type: "text_delta", text: textValue });
+				if (v2 && kind === "state_update") {
+					if (update.state === "idle") acceptIdle(update);
+					if (update.state === "running" || update.state === "requires_action") {
+						pendingIdleUpdate = undefined;
+						sawPromptActivity = true;
+						requiresAction = update.state === "requires_action";
+						reportActivity();
+					}
 				}
-				if (kind === "agent_thought_chunk" && textValue) {
-					markRunning();
+				if (kind === "agent_message_chunk" || kind === "agent_message" || kind === "agent_thought_chunk") {
+					const textValue = updateText(update);
+					if (!textValue) return;
+					reportActivity();
 					sawPromptActivity = true;
-					observer.emit({ type: "thinking_delta", text: textValue });
+					if (kind === "agent_thought_chunk") {
+						observer.emit({ type: "thinking_delta", text: textValue });
+					} else {
+						if (textValue.trim()) interactionDenied = false;
+						finalText = appendOutput(finalText, textValue);
+						observer.emit({ type: "text_delta", text: textValue });
+					}
 				}
-				if (kind === "tool_call" || kind === "tool_call_update") {
-					const tool = toolUpdate(update);
+				if (kind === "tool_call" || kind === "tool_call_update" || kind === "tool_call_content_chunk") {
+					// A queued tool is ordinary work. Only an explicit interaction requires the user.
+					reportActivity();
+					const tool = tools.apply(update);
 					if (!tool) return;
 					const { first, toolName, toolStatus, callId } = tool;
-					if (kind === "tool_call" && toolStatus === "pending") {
-						pendingToolCount++;
-						clearBackgroundWait();
-						observer.onStatus?.("waiting_user");
-						sawPromptActivity = true;
-					} else if (toolStatus === "completed" || toolStatus === "failed") {
-						pendingToolCount = Math.max(0, pendingToolCount - 1);
-						markRunning();
-					} else if (toolStatus === "in_progress") markRunning();
 					if (first && toolName) observer.emit({ type: "tool_started", toolName, callId });
 					observer.emit({
 						type: "tool_output",
@@ -857,6 +893,8 @@ export async function openAcp(
 				if (kind === "usage_update") scheduleBackgroundWait();
 			});
 			const abort = () => {
+				if (terminal) return;
+				touchActivity();
 				stopped = true;
 				stopApprovals?.();
 				void client.notify("session/cancel", { sessionId: externalSessionId }).catch(() => undefined);
@@ -868,85 +906,61 @@ export async function openAcp(
 					stopApprovals = client.watchApprovals(
 						(_method, params) => acpApproval(params, externalSessionId, approvalCwd),
 						async (request, signal) => {
-							clearBackgroundWait();
-							observer.onStatus?.("waiting_user");
+							waitingForApproval = true;
+							reportActivity();
 							try {
 								return await approvalHandler(request, signal);
 							} finally {
-								markRunning();
+								waitingForApproval = false;
+								reportActivity();
 							}
 						},
 						observer.timeoutMs,
 					);
 				}
-				const result = record(
-					await (async () => {
-						touchActivity();
-						try {
-							return await Promise.race([
-								client.request(
-									"session/prompt",
-									{
-										sessionId: externalSessionId,
-										prompt: [{ type: "text", text: prompt }],
-										...(initialized.protocolVersion === 2 && options.idempotencyKey
-											? { idempotencyKey: options.idempotencyKey }
-											: {}),
-									},
-									{
-										timeoutMs: ACP_PROTOCOL_REQUEST_TIMEOUT_MS,
-										onSettled: initialized.protocolVersion === 1 ? stopApprovals : undefined,
-									},
-								),
-								idleTimeout,
-							]);
-						} finally {
-							if (idleTimer !== undefined) clearTimeout(idleTimer);
-						}
-					})(),
+				touchActivity();
+				let result = record(
+					await client.request(
+						"session/prompt",
+						{
+							sessionId: externalSessionId,
+							prompt: [{ type: "text", text: prompt }],
+							...(v2 && options.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : {}),
+						},
+						{
+							timeoutSignal: deadline.signal,
+							onResult: v2 ? onInserted : undefined,
+							onSettled: v2 ? undefined : stopTurn,
+						},
+					),
 				);
-				const stopReason = text(result.stopReason);
-				if (initialized.protocolVersion === 2) {
-					promptMessageId = text(result.messageId);
+				if (v2) {
 					if (!promptMessageId) {
+						usableForApproval = false;
 						return { status: "failed", text: finalText, errorMessage: "ACP v2 did not confirm prompt insertion" };
 					}
-					promptAccepted = true;
-					if (pendingIdleUpdate && (sawPromptActivity || observedUserMessages.has(promptMessageId))) {
-						finishPrompt?.(pendingIdleUpdate);
-					}
-					const idleUpdate = record(await Promise.race([promptFinished, idleTimeout]));
-					const stateStopReason = text(idleUpdate.stopReason);
-					usableForApproval = true;
-					if (stateStopReason === "cancelled") return { status: "cancelled", text: finalText };
-					if (stateStopReason === "error") {
-						return {
-							status: "failed",
-							text: finalText,
-							errorMessage: text(record(idleUpdate.error).message) ?? "ACP v2 turn failed",
-						};
-					}
-					if (!finalText.trim()) {
-						return {
-							status: "failed",
-							errorMessage: "The external agent ended its turn without a final answer.",
-						};
-					}
-					return { status: "completed", text: finalText, usage: parseAgentTurnUsage(idleUpdate.usage) };
+					result = await client.untilExit(promptFinished, deadline.signal, "ACP session prompt");
 				}
-				usableForApproval = ["end_turn", "cancelled", "max_tokens", "max_turn_requests", "refusal"].includes(
-					stopReason ?? "",
-				);
-				// usage_update is session context occupancy. The prompt response describes this turn.
+				// usage_update describes context occupancy. Only the terminal frame carries turn usage.
+				const stopReason = text(result.stopReason);
 				const usage = parseAgentTurnUsage(result.usage);
+				if (v2 && stopReason === "error") {
+					return {
+						status: "failed",
+						text: finalText,
+						usage,
+						errorMessage: text(record(result.error).message) ?? "ACP v2 turn failed",
+					};
+				}
 				if (stopReason === "cancelled") return { status: "cancelled", text: finalText, usage };
 				if (["max_tokens", "max_turn_requests", "refusal"].includes(stopReason ?? ""))
 					return { status: "failed", text: finalText, usage, errorMessage: `ACP turn ended: ${stopReason}` };
 				if (stopReason === "end_turn") {
 					const notice = finalText.trim();
-					if (!notice) {
+					if (!notice || interactionDenied) {
 						return {
 							status: "failed",
+							text: finalText || undefined,
 							usage,
 							errorMessage: interactionDenied
 								? "The external agent did not reply after an interactive request was declined. Open the session in its own app to continue."
@@ -962,6 +976,7 @@ export async function openAcp(
 						return { status: "failed", usage, errorMessage: notice, resumable: false };
 					return { status: "completed", text: finalText, usage };
 				}
+				usableForApproval = false;
 				return {
 					status: "unconfirmed",
 					text: finalText,
@@ -978,8 +993,8 @@ export async function openAcp(
 					errorMessage: error instanceof Error ? error.message : String(error),
 				};
 			} finally {
-				clearBackgroundWait();
-				stopApprovals?.();
+				clearTimeout(idleTimer);
+				stopTurn();
 				prompting = false;
 				unsubscribe();
 				stopWatchingInteractions();

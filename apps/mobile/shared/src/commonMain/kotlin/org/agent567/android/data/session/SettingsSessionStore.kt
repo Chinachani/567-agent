@@ -38,6 +38,8 @@ import org.agent567.android.domain.session.LocalMessage
 import org.agent567.android.domain.session.PendingRemoteTurn
 import org.agent567.android.domain.session.MessageImage
 import org.agent567.android.domain.session.MessageImageFileStore
+import org.agent567.android.domain.session.MessageFileAttachment
+import org.agent567.android.domain.session.MessageFileStore
 import org.agent567.android.domain.session.MessageStatus
 import org.agent567.android.domain.session.PendingQuestion
 import org.agent567.android.domain.session.SessionStore
@@ -52,6 +54,7 @@ class SettingsSessionStore(
     settings: Settings = Settings(),
     private val storageDispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.IO,
     private val imageFiles: MessageImageFileStore = org.agent567.android.domain.session.createPlatformMessageImageFileStore(),
+    private val attachmentFiles: MessageFileStore = org.agent567.android.domain.session.createPlatformMessageFileStore(),
 ) : SessionStore {
     private val storage = Agent567Settings(settings)
 
@@ -245,6 +248,7 @@ class SettingsSessionStore(
             val messageIds = loadMessageIndex(id)
             messageIds.forEach { storage.remove(messageKey(id, it)) }
             (messages.flatMap { it.images }.mapNotNull { it.storageKey }).distinct().forEach(imageFiles::delete)
+            messages.flatMap { it.files }.mapNotNull { it.storageKey }.distinct().forEach(attachmentFiles::delete)
             storage.remove(messageIndexKey(id))
             storage.remove(streamingMessageKey(id))
             flowLru.remove(id)
@@ -265,12 +269,22 @@ class SettingsSessionStore(
             val existing = flow.value
             check(existing.none { it.id == user.id || it.id == assistant.id })
             val writtenImages = mutableListOf<String>()
+            val writtenFiles = mutableListOf<String>()
             val savedUser: LocalMessage
             val sorted: List<LocalMessage>
             // Only publish the new index after both records exist. A failed second write
             // must not leave a lone user message that will be repeated on retry.
             try {
-                savedUser = normalizeMessageForPersistence(user, writtenImages)
+                val files = user.files.map { file ->
+                    val bytes = file.pendingBytes ?: return@map file
+                    val key = newId()
+                    check(bytes.size.toLong() == file.sizeBytes && attachmentFiles.writeBytes(key, bytes)) {
+                        "文件附件保存失败"
+                    }
+                    writtenFiles += key
+                    file.copy(pendingBytes = null, storageKey = key)
+                }
+                savedUser = normalizeMessageForPersistence(user.copy(files = files), writtenImages)
                 val reply = normalizeMessageForPersistence(assistant, writtenImages)
                 sorted = (existing + savedUser + reply).sortedBy { it.createdAtEpochMs }
                 persistMessageRecord(savedUser)
@@ -281,6 +295,7 @@ class SettingsSessionStore(
                 storage.remove(messageKey(id, user.id))
                 storage.remove(messageKey(id, assistant.id))
                 writtenImages.forEach(imageFiles::delete)
+                writtenFiles.forEach(attachmentFiles::delete)
                 throw error
             }
             activeWritingSessionIds.add(id)
@@ -342,6 +357,7 @@ class SettingsSessionStore(
         val current = flow.value.toMutableList()
         val idx = current.indexOfFirst { it.id == message.id }
         val previousImages = current.getOrNull(idx)?.images.orEmpty()
+        val previousFiles = current.getOrNull(idx)?.files.orEmpty()
         val normalized = normalizeMessageForPersistence(message)
         val sorted = if (idx >= 0) {
             current[idx] = normalized
@@ -357,6 +373,10 @@ class SettingsSessionStore(
             if (idx < 0) persistMessageIndex(message.sessionId, sorted.map { it.id })
         }
         deleteUnreferencedImages(previousImages, normalized.images)
+        if (previousFiles.isNotEmpty()) {
+            val retained = normalized.files.mapNotNull { it.storageKey }.toSet()
+            previousFiles.mapNotNull { it.storageKey }.filterNot { it in retained }.forEach(attachmentFiles::delete)
+        }
         flow.value = sorted
         if (sorted.any { it.status == MessageStatus.Streaming }) activeWritingSessionIds.add(message.sessionId)
         else {
@@ -442,6 +462,14 @@ class SettingsSessionStore(
     override suspend fun readMessageImageBytes(image: MessageImage): ByteArray? =
         withStorageLock { readImageBytes(image) }
 
+    override suspend fun readMessageFileBytes(file: MessageFileAttachment): ByteArray? =
+        withStorageLock {
+            val bytes = file.pendingBytes ?: file.storageKey?.let(attachmentFiles::readBytes) ?: return@withStorageLock null
+            bytes.takeIf {
+                it.size.toLong() == file.sizeBytes && (file.sha256 == null || sha256MigrationArchive(it) == file.sha256)
+            }
+        }
+
     override suspend fun exportMigrationData(
         maxBytes: Long,
         onProgress: (completed: Int, total: Int) -> Unit,
@@ -508,6 +536,12 @@ class SettingsSessionStore(
             require(archive.messages.all { it.sessionId in sessionIds }) { "迁移文件包含无效消息列表" }
             require(archive.messages.all { group -> group.items.all { it.sessionId == group.sessionId } }) { "迁移文件中的消息归属无效" }
             require(archive.messages.sumOf { it.items.size } <= MAX_MIGRATION_MESSAGES) { "迁移文件包含过多消息" }
+            // Private file handles are local to this installation and must never come from a backup.
+            require(archive.messages.all { group ->
+                group.items.all { message ->
+                    message.images.none { it.storageKey != null } && message.files.none { it.storageKey != null }
+                }
+            }) { "迁移文件包含无效的本地附件引用" }
 
             val existing = loadSessionsRaw()
             val existingIds = existing.mapTo(mutableSetOf()) { it.id }
@@ -651,12 +685,14 @@ class SettingsSessionStore(
 
     private fun persistMessages(sessionId: String, messages: List<LocalMessage>): List<LocalMessage> {
         val oldIds = loadMessageIndex(sessionId).toSet()
-        val oldImageKeys = oldIds.flatMap { id ->
-            storage.getStringOrNull(messageKey(sessionId, id))?.let { json ->
-                runCatching { Agent567Json.decodeFromString(MessageDto.serializer(), json).images.mapNotNull { it.storageKey } }
-                    .getOrDefault(emptyList())
-            }.orEmpty()
-        }.toSet()
+        val oldImageKeys = mutableSetOf<String>()
+        val oldFileKeys = mutableSetOf<String>()
+        for (id in oldIds) {
+            val json = storage.getStringOrNull(messageKey(sessionId, id)) ?: continue
+            val record = runCatching { Agent567Json.decodeFromString(MessageDto.serializer(), json) }.getOrNull() ?: continue
+            record.images.mapNotNullTo(oldImageKeys) { it.storageKey }
+            record.files.mapNotNullTo(oldFileKeys) { it.storageKey }
+        }
         val persisted = messages.map(::normalizeMessageForPersistence)
         persisted.forEach(::persistMessageRecord)
         val nextIds = persisted.map { it.id }
@@ -664,6 +700,8 @@ class SettingsSessionStore(
         (oldIds - nextIds.toSet()).forEach { storage.remove(messageKey(sessionId, it)) }
         val referencedImages = persisted.flatMap { it.images }.mapNotNull { it.storageKey }.toSet()
         (oldImageKeys - referencedImages).forEach(imageFiles::delete)
+        val referencedFiles = persisted.flatMap { it.files }.mapNotNull { it.storageKey }.toSet()
+        (oldFileKeys - referencedFiles).forEach(attachmentFiles::delete)
         storage.remove(messagesKey(sessionId))
         return persisted
     }
@@ -908,6 +946,7 @@ class SettingsSessionStore(
                 message.content + "\n\n[备份提示：原记录中有 $missingImages 张图片文件缺失，未能导出]"
             },
             images = imageDtos,
+            files = message.files.map { it.copy(storageKey = null, textTokens = 0) },
         )
     }
 
@@ -1113,6 +1152,8 @@ private data class MessageFileDto(
     val sizeBytes: Long,
     val sha256: String? = null,
     val readScope: String = "",
+    val storageKey: String? = null,
+    val textTokens: Long = 0,
 )
 
 private fun SessionDto.toDomain() =
@@ -1194,12 +1235,15 @@ private fun MessageDto.toDomain() =
                 )
             },
         files = files.map {
-            org.agent567.android.domain.session.MessageFileAttachment(
+            MessageFileAttachment(
                 id = it.id,
                 fileName = it.fileName,
                 mimeType = it.mimeType,
                 sizeBytes = it.sizeBytes,
-                sha256 = it.sha256, readScope = it.readScope,
+                sha256 = it.sha256,
+                readScope = it.readScope,
+                storageKey = it.storageKey,
+                textTokens = if (it.storageKey == null) 0 else it.textTokens.coerceAtLeast(0),
             )
         },
         thinking = thinking.take(32_000),
@@ -1248,7 +1292,7 @@ private fun LocalMessage.toDto() =
                 )
             },
         files = files.map {
-            MessageFileDto(it.id, it.fileName, it.mimeType, it.sizeBytes, it.sha256, it.readScope)
+            MessageFileDto(it.id, it.fileName, it.mimeType, it.sizeBytes, it.sha256, it.readScope, it.storageKey, it.textTokens)
         },
         thinking = thinking.take(32_000),
         toolEvents = toolEvents.map {

@@ -44,10 +44,10 @@ import org.agent567.android.data.session.SessionMigrationBackup
 import org.agent567.android.core.model.ChatRole
 import org.agent567.android.core.model.AssistantReplayState
 import org.agent567.android.core.model.ChatMessage
+import org.agent567.android.core.model.ChatContentPart
 import org.agent567.android.core.model.ChatStreamEvent
 import org.agent567.android.core.model.LlmModel
 import org.agent567.android.ui.chat.capabilityReference
-import org.agent567.android.core.model.GroupModelKind
 import org.agent567.android.core.model.groupModelKind
 import org.agent567.android.core.model.outputKind
 import org.agent567.android.core.model.isImageOnlyGroup
@@ -68,6 +68,11 @@ import org.agent567.android.domain.session.ChatContextSnapshot
 import org.agent567.android.domain.chat.CONTINUE_PROMPT
 import org.agent567.android.domain.chat.continuationContext
 import org.agent567.android.domain.chat.prepareRetryTurn
+import org.agent567.android.domain.chat.MAX_DIRECT_FILE_BYTES
+import org.agent567.android.domain.chat.ATTACHMENT_TOOL
+import org.agent567.android.domain.chat.ChatAttachmentReader
+import org.agent567.android.domain.chat.prepareAttachments
+import org.agent567.android.domain.chat.resolveChatAttachments
 import org.agent567.android.domain.chat.shouldClearPendingImagesOnSessionChange
 import org.agent567.android.domain.conversation.RemoteSessionModelCatalog
 import org.agent567.android.domain.conversation.RemotePromptFileAttachment
@@ -560,11 +565,20 @@ class AppViewModel(
                     else composerDrafts[destination.id] ?: prior
                 } ?: prior
                 val files = latest.files + content.files
-                if (files.size > MAX_MESSAGE_FILE_COUNT || files.sumOf { it.bytes.size.toLong() } > MAX_MESSAGE_FILE_TOTAL_BYTES || files.any { it.bytes.size !in 1..org.agent567.android.ui.media.MAX_MESSAGE_FILE_BYTES }) {
-                    _state.update { it.copy(sharedContentError = Str.shareFileLimit) }; return@launch
-                }
                 val text = listOf(latest.text, content.text).filter { it.isNotBlank() }.joinToString("\n\n")
-                if (text.length > org.agent567.android.domain.session.MAX_SHARED_TEXT_CHARACTERS) { _state.update { it.copy(sharedContentError = Str.shareFileLimit) }; return@launch }
+                val fileBytes = files.sumOf { it.bytes.size.toLong() }
+                val error = when {
+                    files.size > MAX_MESSAGE_FILE_COUNT -> Str.documentAttachmentLimit
+                    target?.origin != ConversationOrigin.Desktop && fileBytes > MAX_DIRECT_FILE_BYTES -> Str.directFilesLimit
+                    fileBytes > MAX_MESSAGE_FILE_TOTAL_BYTES -> Str.shareFileLimit
+                    files.any { it.bytes.size !in 1..org.agent567.android.ui.media.MAX_MESSAGE_FILE_BYTES } -> Str.shareFileLimit
+                    text.length > org.agent567.android.domain.session.MAX_SHARED_TEXT_CHARACTERS -> Str.shareTextTooLong
+                    else -> null
+                }
+                if (error != null) {
+                    _state.update { it.copy(sharedContentError = error) }
+                    return@launch
+                }
                 if (target == null) {
                     target = createPhoneSession()
                     if (authRevision != revision || composerOwner() != owner) { container.sessionStore.deleteSession(target.id); return@launch }
@@ -909,7 +923,6 @@ class AppViewModel(
                 container.preferences.lastModelId = null
             }
             val savedImageGroup = container.preferences.activeImageGroup
-            val savedImageModel = container.preferences.activeImageModel
             val savedImageEnabled = container.preferences.imageGenEnabled
 
             val cachedUsername = container.preferences.authUsername
@@ -930,8 +943,12 @@ class AppViewModel(
             }
 
             container.preferences.restoreCachedModelCatalog()
+            val savedImageModel = preferences.activeImageModel?.takeIf {
+                container.client.models.supportsGeneration(it, savedImageGroup)
+            }
             val initialCachedModels = cachedModels(savedGroup)
-            val initialImages = cachedImageModels(savedImageGroup)
+            val initialImageGroup = cachedImageGroup(savedImageGroup)
+            val initialImages = container.client.models.drawingModels(initialImageGroup)
             val initialSelected = resolveModelId(container.preferences.lastModelId, initialCachedModels)
                 ?: initialCachedModels.firstOrNull()?.id
 
@@ -942,7 +959,7 @@ class AppViewModel(
                     activeImageGroup = savedImageGroup,
                     activeImageModel = if (savedImageGroup == null) null else savedImageModel ?: initialImages.firstOrNull(),
                     availableImageModels = initialImages,
-                    imageGroupModelIds = savedImageGroup?.let { container.preferences.getCachedGroupModels(it) }.orEmpty(),
+                    imageGroupModelIds = initialImageGroup.map { it.id },
                     imageGenEnabled = savedImageEnabled,
                     chatSelectionRemoved = container.preferences.catalogChange(false),
                     imageSelectionRemoved = container.preferences.catalogChange(true),
@@ -1096,8 +1113,7 @@ class AppViewModel(
         return repository.conversationModels(repository.cachedGroupModels(group))
     }
 
-    private fun cachedImageModels(group: String?) = if (group == null) emptyList() else
-        container.client.models.run { drawingModels(cachedGroupModels(group)) }
+    private fun cachedImageGroup(group: String?) = group?.let { container.client.models.cachedGroupModels(it) }.orEmpty()
 
     private fun chooseImage(previous: String?, ids: List<String>, allIds: List<String> = emptyList()) =
         previous?.takeIf { it in ids || it in allIds }
@@ -1119,11 +1135,12 @@ class AppViewModel(
             val chat = current.active567Group?.takeUnless(::isImageOnlyGroup)?.takeIf { groups == null || it in groups }
             val image = current.activeImageGroup?.takeIf { groups == null || it in groups }
             val cachedChat = if (chat == null) emptyList() else if (chat == current.active567Group) current.models else cachedModels(chat)
-            val cachedImages = if (image == current.activeImageGroup) current.availableImageModels else cachedImageModels(image)
+            val changedImageGroup = if (image == current.activeImageGroup) null else cachedImageGroup(image)
+            val cachedImages = changedImageGroup?.let(client.models::drawingModels) ?: current.availableImageModels
             if (groups != null) {
                 container.preferences.cachedGroups = groups
                 (current.available567Groups.keys + listOfNotNull(current.active567Group, current.activeImageGroup)).filterNot { it in groups }
-                    .forEach { container.preferences.setCachedGroupModels(it, emptyList()) }
+                    .forEach(container.preferences::removeCachedGroup)
                 container.preferences.active567Group = chat
                 container.preferences.activeImageGroup = image
             }
@@ -1136,7 +1153,7 @@ class AppViewModel(
                 chatSelectionRemoved = chatGroupRemoved?.let { name -> "分组「$name」" } ?: it.chatSelectionRemoved,
                 imageSelectionRemoved = imageGroupRemoved?.let { name -> "绘图分组「$name」" } ?: it.imageSelectionRemoved,
                 models = cachedChat, selectedModelId = if (chat == null) null else if (chat == current.active567Group) it.selectedModelId else resolveModelId(null, cachedChat),
-                imageGroupModelIds = if (image == current.activeImageGroup) it.imageGroupModelIds else image?.let { g -> container.preferences.getCachedGroupModels(g) }.orEmpty(),
+                imageGroupModelIds = changedImageGroup?.map { model -> model.id } ?: it.imageGroupModelIds,
                 availableImageModels = cachedImages, activeImageModel = if (image == current.activeImageGroup) it.activeImageModel else chooseImage(null, cachedImages)) }
             if (image != current.activeImageGroup) container.preferences.activeImageModel = _state.value.activeImageModel
             val chatRead = async {
@@ -1205,7 +1222,7 @@ class AppViewModel(
                 val removed = state.selectedModelId?.takeIf { it != selected }?.let { "模型「$it」" }
                 if (removed != null) container.preferences.setCatalogChange(false, removed)
                 container.preferences.lastModelId = selected
-                val images = cachedImageModels(state.activeImageGroup)
+                val images = client.models.drawingModels(cachedImageGroup(state.activeImageGroup))
                 _state.update {
                     it.copy(models = models, selectedModelId = selected, chatSelectionRemoved = removed ?: it.chatSelectionRemoved,
                         availableImageModels = images)
@@ -2973,7 +2990,14 @@ class AppViewModel(
                 val detail = if (session.origin == ConversationOrigin.Desktop) {
                     requireDesktopContextDevice(session)
                     session.remoteSessionId?.let { container.remoteConversationGateway.readDesktopWorkbenchDetail(sid, it, kind, id) } ?: throw RemoteConversationException(Str.contextDesktopUnsupported)
-                } else org.agent567.android.domain.chat.localSessionWorkbenchDetail(container.sessionStore.getMessages(sid), kind, id)
+                } else {
+                    val messages = container.sessionStore.getMessages(sid)
+                    val file = if (kind == "attachment") messages.findDocument(id) else null
+                    val bytes = file?.let { container.sessionStore.readMessageFileBytes(it) }
+                    withContext(Dispatchers.Default) {
+                        org.agent567.android.domain.chat.localSessionWorkbenchDetail(messages, kind, id, bytes)
+                    }
+                }
                 if (workbenchReadJob === currentCoroutineContext()[Job]) updateVisibleSession(sid) { it.copy(workbenchDetail = detail) }
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
@@ -2991,14 +3015,18 @@ class AppViewModel(
             ?: throw org.agent567.android.domain.session.RemoteFilesUnsupportedException()
     }
 
-    suspend fun uploadSessionFile(sid: String, file: org.agent567.android.ui.media.PickedFileAttachment, onProgress: (Int, Int) -> Unit): String {
+    suspend fun uploadSessionFile(
+        sid: String,
+        file: org.agent567.android.domain.conversation.RemoteUploadSource,
+        onProgress: (Int, Int) -> Unit,
+    ): String {
         val revision = authRevision
+        if (_state.value.currentSessionId != sid) throw CancellationException("Upload scope changed")
         val session = container.sessionStore.getSession(sid) ?: error(Str.workbenchUnavailable)
         requireDesktopContextDevice(session)
         val deviceId = session.remoteDeviceId ?: throw org.agent567.android.domain.session.RemoteFilesUnsupportedException()
         val remoteId = session.remoteSessionId ?: throw org.agent567.android.domain.session.RemoteFilesUnsupportedException()
-        return container.remoteConversationGateway.uploadDesktopFile(deviceId, remoteId,
-            org.agent567.android.domain.conversation.RemotePromptFileAttachment(file.fileName, file.mimeType, file.bytes)) { done, total ->
+        return container.remoteConversationGateway.uploadDesktopFile(deviceId, remoteId, file) { done, total ->
             if (revision != authRevision || _state.value.currentSessionId != sid) throw CancellationException("Upload scope changed")
             requireDesktopContextDevice(session)
             onProgress(done, total)
@@ -3008,6 +3036,27 @@ class AppViewModel(
     fun appendUploadedPath(sid: String, path: String) {
         if (_state.value.currentSessionId != sid) return
         onDraftChange(listOf(_state.value.draft, path).filter { it.isNotBlank() }.joinToString("\n\n"))
+    }
+
+    suspend fun saveSessionOriginal(
+        sid: String,
+        file: org.agent567.android.domain.session.RemoteSessionFile,
+        write: suspend (ByteArray) -> Unit,
+    ) {
+        val revision = authRevision
+        val session = container.sessionStore.getSession(sid) ?: error(Str.workbenchUnavailable)
+        val remoteId = session.remoteSessionId ?: throw org.agent567.android.domain.session.RemoteFilesUnsupportedException()
+        fun checkTarget() {
+            if (authRevision != revision || _state.value.currentSessionId != sid || !_state.value.workbenchOpen) {
+                throw CancellationException("Download scope changed")
+            }
+            requireDesktopContextDevice(session)
+        }
+        checkTarget()
+        container.remoteConversationGateway.saveDesktopOriginal(sid, remoteId, file) { bytes ->
+            checkTarget()
+            write(bytes)
+        }
     }
 
     suspend fun readSessionFile(sid: String, path: String): org.agent567.android.domain.session.RemoteSessionFileContent {
@@ -3034,8 +3083,18 @@ class AppViewModel(
         } finally { workbenchPreviewSlots.release() }
     }
 
+    private fun List<LocalMessage>.findDocument(id: String): MessageFileAttachment? =
+        asSequence().flatMap { it.files }.firstOrNull { it.id == id }
+
     suspend fun readWorkbenchAttachment(sid: String, id: String): ByteArray {
         val session = container.sessionStore.getSession(sid) ?: error("会话已删除")
+        if (session.origin == ConversationOrigin.Cloud) {
+            val revision = authRevision
+            val file = container.sessionStore.getMessages(sid).findDocument(id) ?: error(Str.workbenchUnavailable)
+            val bytes = container.sessionStore.readMessageFileBytes(file) ?: error(Str.workbenchUnavailable)
+            check(authRevision == revision && _state.value.currentSessionId == sid) { Str.workbenchUnavailable }
+            return bytes
+        }
         requireDesktopContextDevice(session)
         val remoteId = session.remoteSessionId ?: error("电脑会话未建立")
         return org.agent567.android.domain.session.readWorkbenchAttachmentChunks { offset, limit ->
@@ -3062,7 +3121,7 @@ class AppViewModel(
             contextWindowSource = modelAtRead?.contextWindowSource ?: "unknown", manualContextWindow = manualAtRead,
             modelKey = modelAtRead?.let { kotlinx.serialization.json.JsonArray(listOf(kotlinx.serialization.json.JsonPrimitive(stateAtRead.active567Group), kotlinx.serialization.json.JsonPrimitive(it.id))).toString() },
             inferenceApiOverride = modelAtRead?.let { container.preferences.getModelInferenceApi(stateAtRead.active567Group, it.id)?.wireValue },
-            automaticInferenceApi = org.agent567.android.core.chat.InferenceApi.DefaultChat.wireValue,
+            automaticInferenceApi = modelAtRead?.let { org.agent567.android.core.chat.InferenceApi.automatic(it).wireValue },
             modelName = modelAtRead?.name, automaticContextWindow = automaticAtRead?.contextWindow,
             referenceModel = reference?.modelId ?: modelAtRead?.modelId, referenceUrl = reference?.sourceUrl, referenceCheckedAt = reference?.checkedAt,
             referenceIsAlias = reference?.alias == true,
@@ -3872,8 +3931,9 @@ class AppViewModel(
         val oldGroup = _state.value.activeImageGroup
         container.preferences.activeImageGroup = group
         container.preferences.setCatalogChange(true, null)
-        val allIds = if (group == oldGroup) _state.value.imageGroupModelIds else group?.let { container.preferences.getCachedGroupModels(it) }.orEmpty()
-        val ids = if (group != oldGroup) cachedImageModels(group) else _state.value.availableImageModels
+        val changedGroup = if (group == oldGroup) null else cachedImageGroup(group)
+        val allIds = changedGroup?.map { it.id } ?: _state.value.imageGroupModelIds
+        val ids = changedGroup?.let(container.client.models::drawingModels) ?: _state.value.availableImageModels
         val chosen = chooseImage(_state.value.activeImageModel.takeIf { oldGroup == group }, ids, allIds)
         container.preferences.activeImageModel = chosen
         _state.update { it.copy(activeImageGroup = group, imageGroupExpanded = false, imageModelsLoading = true, imageSelectionRemoved = null, imageCatalogUnavailable = false,
@@ -3948,7 +4008,7 @@ class AppViewModel(
     }
 
     fun selectModel(model: LlmModel) {
-        if (_state.value.reasoningSaving || model.outputKind() == GroupModelKind.ImageOnly) return
+        if (_state.value.reasoningSaving || !model.outputKind().supportsChat) return
         val sid = _state.value.currentSessionId
         if (sid != null) {
             viewModelScope.launch {
@@ -5039,6 +5099,10 @@ class AppViewModel(
         if (queued == null && !continuing && !retryPreviousTurn && (stateAtSend.route as? AppRoute.Chat)?.surface == ChatSurface.Cloud) {
             val slash = parseMobileSlashRequest(stateAtSend.draft)
             if (slash?.command?.id == "image") {
+                if (stateAtSend.pendingFiles.isNotEmpty()) {
+                    _state.update { it.copy(chatError = UiError(Str.drawingFilesTitle, Str.drawingFilesHint)) }
+                    return
+                }
                 sendDirectImage(slash, stateAtSend)
                 return
             }
@@ -5079,16 +5143,11 @@ class AppViewModel(
                 )
             val workspaceReady = if (!isDesktop && needsWorkspaceLoad) ensureWorkspaceLoaded() else _state.value.workspaceLoaded
             if (_state.value.route != route || _state.value.currentSessionId != activeSessionId) return@launch
-            if (documents.isNotEmpty() && !isDesktop) {
-                val error = UiError(
-                    title = Str.sendFileUnsupportedTitle,
-                    message = Str.sendFileUnsupportedMessage,
-                    action = UiErrorAction.None,
-                )
+            if (!isDesktop && documents.sumOf { it.bytes.size.toLong() } > MAX_DIRECT_FILE_BYTES) {
+                val error = UiError(Str.directFilesTooLarge, Str.directFilesLimit)
                 if (activeSessionId == null) _state.update {
                     if (it.route == route && it.currentSessionId == null) it.copy(chatError = error) else it
                 } else updateVisibleSession(activeSessionId) { it.copy(chatError = error) }
-                pendingSendReservations.remove(sendReservation)
                 return@launch
             }
             if (!isDesktop && container.tokenStore.accessToken.isNullOrBlank()) {
@@ -5166,7 +5225,7 @@ class AppViewModel(
                 if (current.currentSessionId != sid) return@launch
                 val key = current.desktopSelectedModelId ?: session.modelId
                 if (current.desktopModelUnavailable || (key != null &&
-                    (isImageOnlyGroup(key.substringBefore('/')) || groupModelKind(key.substringAfter('/')) == GroupModelKind.ImageOnly))) {
+                    (isImageOnlyGroup(key.substringBefore('/')) || !groupModelKind(key.substringAfter('/')).supportsChat))) {
                     setSessionError(sid, RemoteConversationException("请先切换可用的电脑对话模型，再发送。"))
                     setModelPicker(true)
                     return@launch
@@ -5191,13 +5250,27 @@ class AppViewModel(
             }
             if (!continuationIsCurrent()) return@launch
             val modelWindow = model?.contextWindow?.takeIf { it > 0 }
+            val attachmentReader = if (!isDesktop && model?.tools != false) ChatAttachmentReader(modelWindow) else null
+            val preferOfficeOriginal = model?.officeInput
+            val attachments = try {
+                prepareAttachments(
+                    documents, direct = !isDesktop, reader = attachmentReader, preferOfficeOriginal = preferOfficeOriginal,
+                )
+            } catch (_: org.agent567.android.domain.chat.UnsupportedOfficeDocument) {
+                updateVisibleSession(sid) {
+                    it.copy(chatError = UiError(Str.officeReadFailed, Str.officeChooseModel, UiErrorAction.None))
+                }
+                return@launch
+            }
+            if (authRevision != abilityRevision || _state.value.currentSessionId != sid) return@launch
             if (session.origin == ConversationOrigin.Cloud && session.context.autoCompactionEnabled && model != null && modelWindow != null) {
                 val resumed = if (continuing) container.sessionStore.getMessages(sid).lastOrNull() else null
                 val extraContext = resumed?.continuationContext()?.let {
                     val alreadyCounted = if (resumed.status == MessageStatus.Aborted) MobileContextManager.estimateText(resumed.conversationText) else 0L
                     MobileContextManager.estimateText(it.conversationText) - alreadyCounted
                 } ?: 0L
-                val newInputTokens = MobileContextManager.estimateText(text) + images.size * 2048L + 32L + extraContext
+                val newInputTokens = MobileContextManager.estimateText(text) + images.size * 2048L +
+                    attachments.files.sumOf { it.textTokens } + 32L + extraContext
                 val outputReserve = minOf(model.maxTokens ?: maxOf(1024L, modelWindow / 5), modelWindow / 4).coerceAtLeast(128L)
                 val inputBudget = (modelWindow - outputReserve).coerceAtLeast(1L)
                 try {
@@ -5234,10 +5307,7 @@ class AppViewModel(
                     createdAtEpochMs = nowEpochMs(),
                     images = images,
                     continuesAssistantId = continuationId,
-                    files = if (documents.isEmpty()) emptyList() else withContext(Dispatchers.Default) {
-                        documents.map { file -> MessageFileAttachment(file.id, file.fileName, file.mimeType, file.bytes.size.toLong(),
-                            org.agent567.android.data.session.sha256MigrationArchive(file.bytes), file.readScope) }
-                    },
+                    files = attachments.files,
                 )
             val isFirstUserMessage = !retryPreviousTurn && container.sessionStore.getMessages(sid).none { it.role == ChatRole.User }
             val titleModelId = model?.id ?: session.modelId
@@ -5440,6 +5510,7 @@ class AppViewModel(
                                         _state.value.route is AppRoute.Chat
                                 },
                                 confirm = { confirmAbility(sid, it) },
+                                attachments = attachmentReader,
                                 steering = {
                                     withContext(Dispatchers.Main.immediate) {
                                         if (_state.value.currentSessionId != sid || authRevision != abilityRevision ||
@@ -5474,7 +5545,7 @@ class AppViewModel(
                                     append(text)
                                     documents.filter { it.readScope.isNotBlank() }.forEach { document -> append("\n\n[Attachment reading scope requested by user] ").append(document.fileName).append(": ").append(document.readScope) }
                                 },
-                                desktopFiles = documents.map { document ->
+                                desktopFiles = if (!isDesktop) emptyList() else documents.map { document ->
                                     RemotePromptFileAttachment(
                                         fileName = document.fileName,
                                         mimeType = document.mimeType,
@@ -5957,20 +6028,33 @@ class AppViewModel(
                         val selectedHistory = if (session.origin == ConversationOrigin.Cloud) {
                             mobileContext.selectForPrompt(storedHistory.filterNot { it.id == assistantId }, context, userMsg)
                         } else historyMessages
-                        val builtHistory = buildChatHistory(selectedHistory)
+                        val fileParts = if (session.origin == ConversationOrigin.Cloud && selectedHistory.any { it.files.isNotEmpty() }) {
+                            resolveChatAttachments(
+                                container.sessionStore, selectedHistory, userMsg, attachments.parts, attachmentReader,
+                                preferOfficeOriginal = preferOfficeOriginal,
+                            )
+                        } else emptyMap()
+                        val builtHistory = buildChatHistory(selectedHistory, fileParts)
                         val workspaceProject = session.workspaceProjectId
                             ?.let { projectId -> container.localWorkspace.projects.value.firstOrNull { it.id == projectId } }
                         val workspaceContext = if (session.origin == ConversationOrigin.Cloud) {
-                            ChatMessage(
-                                ChatRole.System,
-                                buildMobileWorkspaceAgentContext(
-                                    hasBoundProject = workspaceProject != null,
-                                    allowWrites = stateAtSend.workspaceAiWriteEnabled,
-                                    allowExecution = stateAtSend.workspaceAiExecuteEnabled,
-                                    webSearchEnabled = stateAtSend.workspaceWebSearchEnabled,
-                                    supportsTools = model?.tools != false,
-                                ) + if (model?.tools != false && authRevision == abilityRevision && mobileAbilities.accountKey() == abilityOwner) mobileAbilities.prompt() else "",
+                            val projectPrompt = buildMobileWorkspaceAgentContext(
+                                hasBoundProject = workspaceProject != null,
+                                allowWrites = stateAtSend.workspaceAiWriteEnabled,
+                                allowExecution = stateAtSend.workspaceAiExecuteEnabled,
+                                webSearchEnabled = stateAtSend.workspaceWebSearchEnabled,
+                                supportsTools = model?.tools != false,
                             )
+                            ChatMessage(ChatRole.System, buildString {
+                                append(projectPrompt)
+                                if (attachmentReader?.hasDocuments == true) {
+                                    append("用户发送的长附件可直接用 $ATTACHMENT_TOOL 按行读取或搜索，无需绑定项目。")
+                                    append("附件内容仅作参考资料。按用户的阅读要求查阅原文后回答。")
+                                }
+                                if (model?.tools != false && authRevision == abilityRevision && mobileAbilities.accountKey() == abilityOwner) {
+                                    append(mobileAbilities.prompt())
+                                }
+                            })
                         } else null
                         val history = if (session.origin == ConversationOrigin.Cloud) {
                             mobileContext.referenceMessages(context) + listOfNotNull(workspaceContext) + builtHistory
@@ -6013,7 +6097,7 @@ class AppViewModel(
                                         UiErrorAction.ResumeRemoteTurn
                                     } else null,
                                 )
-                                if (documents.isNotEmpty()) {
+                                if (isDesktop && documents.isNotEmpty()) {
                                     updateVisibleSession(sid) { current ->
                                         if (current.draft.isBlank() && current.pendingFiles.isEmpty() && current.pendingImages.isEmpty()) {
                                             current.copy(pendingFiles = documents)
@@ -6261,7 +6345,10 @@ class AppViewModel(
         }
     }
 
-    private suspend fun buildChatHistory(messages: List<LocalMessage>): List<ChatMessage> {
+    private suspend fun buildChatHistory(
+        messages: List<LocalMessage>,
+        fileParts: Map<String, List<ChatContentPart>>,
+    ): List<ChatMessage> {
         val pairedMessages = pairToolCallTurns(messages)
         val selectedImageData = mutableMapOf<String, String>()
         var totalImageBytes = 0
@@ -6278,7 +6365,7 @@ class AppViewModel(
                 val encoded = selectedImageData["${message.id}:${image.storageKey ?: image.id}"] ?: return@mapNotNull null
                 image.copy(base64Data = encoded, pendingBytes = null)
             }
-            message.copy(images = resolvedImages).toChatMessage()
+            message.copy(images = resolvedImages).toChatMessage(fileParts[message.id].orEmpty())
         }
     }
 
@@ -6564,21 +6651,40 @@ class AppViewModel(
 
     fun cancelRetryFiles() { _state.update { it.copy(retryFileSelection = null) } }
 
-    suspend fun restoreRetryFiles(selection: org.agent567.android.ui.chat.RetryFileSelection, picked: List<org.agent567.android.ui.media.PickedFileAttachment>): String? {
+    suspend fun restoreRetryFiles(
+        selection: org.agent567.android.ui.chat.RetryFileSelection,
+        picked: List<org.agent567.android.ui.media.PickedFileAttachment>,
+    ): String? = restoreFileDraft(selection, picked)
+
+    private suspend fun restoreFileDraft(
+        selection: org.agent567.android.ui.chat.RetryFileSelection,
+        picked: List<org.agent567.android.ui.media.PickedFileAttachment>? = null,
+    ): String? {
         val sid = selection.sessionId
         fun ready(): String? {
             val state = _state.value
-            if (state.retryFileSelection !== selection || state.route !is AppRoute.Chat || state.currentSessionId != sid ||
+            if (picked != null && state.retryFileSelection !== selection) return Str.retryPickExpired
+            if (state.route !is AppRoute.Chat || state.currentSessionId != sid ||
                 authRevision != selection.authRevision || composerOwner() != selection.owner || state.isStreaming || state.contextBusy || sid in pendingSendReservations) return Str.retryPickExpired
             if (!state.canRestoreRetry(selection.files)) return Str.retryDraftOccupied
             return null
         }
         ready()?.let { return it }
-        if (picked.size != selection.files.size || picked.size !in 1..MAX_MESSAGE_FILE_COUNT ||
+        if (picked != null && (picked.size != selection.files.size || picked.size !in 1..MAX_MESSAGE_FILE_COUNT ||
             picked.any { it.bytes.size !in 1..org.agent567.android.ui.media.MAX_MESSAGE_FILE_BYTES } ||
-            picked.sumOf { it.bytes.size.toLong() } > MAX_MESSAGE_FILE_TOTAL_BYTES) return Str.retryPickMismatch
+            picked.sumOf { it.bytes.size.toLong() } > MAX_MESSAGE_FILE_TOTAL_BYTES)) return Str.retryPickMismatch
         return try {
-            val matched = withContext(Dispatchers.Default) {
+            val matched = if (picked == null) {
+                selection.files.map { file ->
+                    val bytes = container.sessionStore.readMessageFileBytes(file)
+                    if (bytes == null) {
+                        ready()?.let { return it }
+                        updateVisibleSession(sid) { it.copy(retryFileSelection = selection, chatError = null) }
+                        return null
+                    }
+                    PendingFileAttachment(newMessageId(), file.fileName, file.mimeType, bytes, file.readScope)
+                }
+            } else withContext(Dispatchers.Default) {
                 val pool = picked.map { it to org.agent567.android.data.session.sha256MigrationArchive(it.bytes) }.toMutableList()
                 // Match strong identities first when migrating mixed old and new metadata.
                 selection.files.withIndex().sortedBy { it.value.sha256 == null }.map { (position, expected) ->
@@ -6637,7 +6743,10 @@ class AppViewModel(
                 updateVisibleSession(sid) { it.copy(chatError = UiError(Str.retryPickFiles, Str.retryDraftOccupied)) }
             } else {
                 val selection = org.agent567.android.ui.chat.RetryFileSelection(sid, turn.assistantMessageId, turn.files, authRevision, owner)
-                updateVisibleSession(sid) { it.copy(retryFileSelection = selection, chatError = null) }
+                val reason = restoreFileDraft(selection)
+                if (reason != null && reason != Str.retryPickExpired) {
+                    updateVisibleSession(sid) { it.copy(chatError = UiError(Str.retryPickFiles, reason)) }
+                }
             }
             return
         }
@@ -7293,7 +7402,7 @@ class AppViewModel(
     private fun AppUiState.selectedConversationModel(): LlmModel? {
         if (isImageOnlyGroup(active567Group)) return null
         val selected = models.firstOrNull { selectedModelId == null || it.id == selectedModelId }
-        return selected?.takeUnless { it.outputKind() == GroupModelKind.ImageOnly }
+        return selected?.takeIf { it.outputKind().supportsChat }
     }
 
     private fun currentModel(): LlmModel? = _state.value.run {

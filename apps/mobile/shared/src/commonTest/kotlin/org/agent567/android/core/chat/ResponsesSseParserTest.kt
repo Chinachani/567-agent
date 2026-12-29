@@ -17,6 +17,85 @@ class ResponsesSseParserTest {
         assertEquals(ChatStreamEvent.Done, events.last())
         assertTrue(parser.event("""{"type":"response.completed","response":{"status":"completed","output":[$tool]}}""").isEmpty())
     }
+    @Test
+    fun completedToolsMatchCallIdsWhenTheGatewayOmitsReasoning() {
+        val parser = ResponsesSseStreamParser()
+        val second = tool.replace("call-1", "call-2")
+        parser.event("""{"type":"response.output_item.done","output_index":2,"item":$second}""")
+        parser.event("""{"type":"response.output_item.done","output_index":1,"item":$tool}""")
+        val reformatted = tool.replace("arguments\":\"{", "arguments\":\"{ ")
+        val events = parser.event("""{"type":"response.completed","response":{"status":"completed","output":[$reformatted,$second]}}""")
+        assertEquals(listOf("call-1", "call-2"), events.filterIsInstance<ChatStreamEvent.Tool>().map { it.toolCallId })
+        assertEquals(listOf("call-1", "call-2"), parser.completedToolCalls().map { it.id })
+    }
+
+    @Test
+    fun messageTextIsNotRepeatedWhenFinalOutputOmitsAnEarlierReasoningItem() {
+        val parser = ResponsesSseStreamParser()
+        val text = parser.event("""{"type":"response.output_text.delta","item_id":"msg-a","output_index":1,"delta":"hello"}""")
+        val message = """{"type":"message","id":"msg-a","content":[{"type":"output_text","text":"hello world"}]}"""
+        val final = parser.event("""{"type":"response.completed","response":{"status":"completed","output":[$message,$tool]}}""")
+        assertEquals("hello world", (text + final).filterIsInstance<ChatStreamEvent.Delta>().joinToString("") { it.text })
+        assertEquals(1, final.filterIsInstance<ChatStreamEvent.Tool>().size)
+    }
+
+    @Test
+    fun changedOrDroppedCompletedCallsCancelTheWholeBatch() {
+        for (output in listOf(
+            tool.replace("a cat", "a dog"),
+            tool.replace("generate_image", "run"),
+            tool.replace("call-1", "call-2"),
+            "$tool,$tool",
+            """{"type":"message","content":[]}""",
+        )) {
+            val parser = ResponsesSseStreamParser()
+            parser.event("""{"type":"response.output_item.done","output_index":0,"item":$tool}""")
+            val events = parser.event("""{"type":"response.completed","response":{"status":"completed","output":[$output]}}""")
+            assertIs<ChatStreamEvent.Error>(events.single())
+            assertTrue(parser.completedToolCalls().isEmpty())
+        }
+    }
+
+    @Test
+    fun duplicatedDoneItemsAndReservedIdsAreRejectedBeforeReplay() {
+        val parser = ResponsesSseStreamParser()
+        val done = """{"type":"response.output_item.done","output_index":0,"item":$tool}"""
+        assertTrue(parser.event(done).isEmpty())
+        assertIs<ChatStreamEvent.Error>(parser.event(done).single())
+        assertTrue(parser.completedToolCalls().isEmpty())
+
+        val reserved = tool.replace("call-1", "call-1|other")
+        val events = ResponsesSseStreamParser().parseNonStreamJson("""{"status":"completed","output":[$reserved]}""")
+        assertIs<ChatStreamEvent.Error>(events.single())
+    }
+
+    @Test
+    fun finalCallCanReuseAnItemIdButCannotReplaceIt() {
+        val prior = tool.replace("{\"type\"", "{\"id\":\"fc_a\",\"type\"")
+        val done = """{"type":"response.output_item.done","output_index":1,"item":$prior}"""
+        val parser = ResponsesSseStreamParser()
+        parser.event(done)
+        parser.event("""{"type":"response.completed","response":{"status":"completed","output":[$tool]}}""")
+        assertEquals("call-1|fc_a", parser.completedToolCalls().single().id)
+
+        val conflict = ResponsesSseStreamParser()
+        conflict.event(done)
+        val changed = prior.replace("fc_a", "fc_b")
+        val result = conflict.event("""{"type":"response.completed","response":{"status":"completed","output":[$changed]}}""")
+        assertIs<ChatStreamEvent.Error>(result.single())
+        assertTrue(conflict.completedToolCalls().isEmpty())
+    }
+
+    @Test
+    fun emptyFinalOutputFallsBackToCompletedCallsInIndexOrder() {
+        val parser = ResponsesSseStreamParser()
+        val second = tool.replace("call-1", "call-2")
+        parser.event("""{"type":"response.output_item.done","output_index":2,"item":$second}""")
+        parser.event("""{"type":"response.output_item.done","output_index":1,"item":$tool}""")
+        val events = parser.event("""{"type":"response.completed","response":{"status":"completed","output":[]}}""")
+        assertEquals(listOf("call-1", "call-2"), events.filterIsInstance<ChatStreamEvent.Tool>().map { it.toolCallId })
+    }
+
     @Test fun toolFactsNeverInventAnImageProgressLabelForAnyFunction() {
         for (name in listOf("generate_image", "search", "custom_function")) {
             val response = """{"status":"completed","output":[{"type":"function_call","call_id":"c","name":"$name","arguments":"{}"}]}"""
@@ -25,6 +104,28 @@ class ResponsesSseParserTest {
             assertNull(call.phaseLabel)
         }
     }
+    @Test
+    fun rejectsUnquotedToolArgumentsEvenWhenTheGatewayUsesLenientJson() {
+        val call = """{"type":"function_call","call_id":"a","name":"run","arguments":"{unquoted:value}"}"""
+        val parser = ResponsesSseStreamParser()
+        val events = parser.parseNonStreamJson("""{"status":"completed","output":[$call]}""")
+        assertIs<ChatStreamEvent.Error>(events.single())
+        assertTrue(parser.completedToolCalls().isEmpty())
+    }
+
+    @Test
+    fun completedEnvelopeCannotReleaseAnUnfinishedTool() {
+        for (state in listOf("incomplete", "in_progress")) {
+            val pending = tool.replace("completed", state)
+            val response = """{"status":"completed","output":[$pending]}"""
+            val parser = ResponsesSseStreamParser()
+            val events = parser.event("""{"type":"response.completed","response":$response}""")
+            assertIs<ChatStreamEvent.Error>(events.single())
+            assertTrue(parser.completedToolCalls().isEmpty())
+            assertIs<ChatStreamEvent.Error>(ResponsesSseStreamParser().parseNonStreamJson(response).single())
+        }
+    }
+
     @Test fun failuresIncompleteAndTruncatedResponsesNeverReleaseTools() {
         for (end in listOf(
             """{"type":"response.failed","response":{"error":{"message":"unsupported"}}}""",

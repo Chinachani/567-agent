@@ -15,6 +15,7 @@ import type {
 } from "../../types.js";
 import { parseStreamingJson } from "../../utils/json-parse.js";
 import { emptySseError } from "../sse.js";
+import { parseFinalToolArguments, validateToolCallBatch } from "../tool-call-validation.js";
 import { type ItemState, protocolError, ResponsesItemTracker } from "./item-tracker.js";
 import { validateResponsesStreamEvent } from "./response-schema.js";
 
@@ -135,6 +136,8 @@ export async function processResponsesStream<TApi extends Api>(
 				});
 			}
 			applyCompletedResponse(event.response, output, model, options);
+			if (event.type === "response.incomplete") output.stopReason = "length";
+			validateToolCallBatch(model, output);
 			receivedTerminalEvent = true;
 		} else if (event.type === "error") {
 			throw Object.assign(new Error(event.message), {
@@ -193,11 +196,12 @@ function finalizeOutputItem<TApi extends Api>(
 		return;
 	}
 	if (item.type === "function_call" && state.kind === "function_call") {
+		if (item.status && item.status !== "completed") throw protocolError(model, "Unfinished function call");
 		const toolCall: ToolCall = {
 			type: "toolCall",
 			id: `${item.call_id}|${item.id}`,
 			name: item.name,
-			arguments: parseStreamingJson(state.partialJson || item.arguments || "{}"),
+			arguments: parseFinalToolArguments(model, item.arguments || state.partialJson || "{}"),
 		};
 		output.content[state.blockIndex] = toolCall;
 		stream.push({ type: "toolcall_end", contentIndex: state.blockIndex, toolCall, partial: output });

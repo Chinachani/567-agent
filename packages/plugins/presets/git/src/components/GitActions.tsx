@@ -1,6 +1,6 @@
 import { useTranslation } from "@vetta-org/plugin-sdk";
 import { Button } from "@vetta-org/ui";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
 	aheadBehind,
 	currentBranch,
@@ -13,7 +13,8 @@ import {
 	gitSync,
 	hasUpstream,
 } from "../git/run";
-import { emitRefreshSignal, notifyError, onRefreshSignal } from "../git/runtime";
+import { emitRefreshSignal, notifyError } from "../git/runtime";
+import type { StatusGroups } from "../git/types";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { FetchIcon, PullIcon, PushIcon, SyncIcon } from "./icons";
 
@@ -27,39 +28,33 @@ interface PendingPublish {
 
 /**
  * Left-side action row in the changes toolbar: fetch / pull / push (with
- * ahead-behind counts) plus the working-tree added/deleted line totals. Reloads
- * on the shared refresh signal and after each action.
+ * ahead-behind counts) plus the working-tree added/deleted line totals.
  */
-export function GitActions({ root, labelled = false }: { root: string; labelled?: boolean }): JSX.Element {
+export function GitActions({ root, groups, labelled = false }: { root: string; groups: StatusGroups; labelled?: boolean }): JSX.Element {
 	const { t } = useTranslation();
 	const [ab, setAb] = useState<{ ahead: number; behind: number } | null>(null);
 	const [stat, setStat] = useState({ additions: 0, deletions: 0, untrackedTruncated: false });
 	const [busy, setBusy] = useState<ActionKind | null>(null);
 	const [pendingPublish, setPendingPublish] = useState<PendingPublish | null>(null);
-	// Reloads overlap (refresh signal + post-action), and they finish out of order;
-	// only the newest one may write state.
-	const reloadIdRef = useRef(0);
-
-	const reload = useCallback(() => {
-		const id = ++reloadIdRef.current;
-		aheadBehind(root)
-			.then((value) => {
-				if (id === reloadIdRef.current) setAb(value);
-			})
-			.catch(() => {
-				if (id === reloadIdRef.current) setAb(null);
-			});
-		diffStat(root)
-			.then((value) => {
-				if (id === reloadIdRef.current) setStat(value);
-			})
-			.catch(() => {});
-	}, [root]);
 
 	useEffect(() => {
-		reload();
-		return onRefreshSignal(reload);
-	}, [reload]);
+		let alive = true;
+		aheadBehind(root)
+			.then((value) => {
+				if (alive) setAb(value);
+			})
+			.catch(() => {
+				if (alive) setAb(null);
+			});
+		diffStat(root, groups)
+			.then((value) => {
+				if (alive) setStat(value);
+			})
+			.catch(() => {});
+		return () => {
+			alive = false;
+		};
+	}, [root, groups]);
 
 	/**
 	 * Run one toolbar action with the shared busy/error handling. `fn` may return
@@ -73,12 +68,11 @@ export function GitActions({ root, labelled = false }: { root: string; labelled?
 				.then((outcome) => {
 					if (outcome !== "done") return;
 					emitRefreshSignal();
-					reload();
 				})
 				.catch((err: unknown) => notifyError(String(err instanceof Error ? err.message : err), err))
 				.finally(() => setBusy(null));
 		},
-		[busy, reload],
+		[busy],
 	);
 
 	/**

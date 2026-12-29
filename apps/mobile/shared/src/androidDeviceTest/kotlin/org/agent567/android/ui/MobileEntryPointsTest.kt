@@ -49,26 +49,31 @@ class MobileEntryPointsTest {
         rule.onNodeWithText(Str.updateNewVersion).performScrollTo().performClick()
         rule.runOnIdle { assertTrue(route); assertTrue(about) }
     }
-    @Test fun updateOnATestInstallOpensReleaseNotesInsteadOfAnIncompatibleProductionApk() {
+    @Test fun missingApkMetadataCanBeRetriedInsideTheApp() {
         var opened = ""
+        var checks = 0
+        val incomplete = org.agent567.android.core.api.AppUpdateCheckResult(true, "v9.0.0", "v1.3.3", "", null)
         rule.setContent {
             androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalUriHandler provides object : androidx.compose.ui.platform.UriHandler {
                 override fun openUri(uri: String) { opened = uri }
             }) {
                 Agent567Theme(ThemeMode.Light) {
-                    org.agent567.android.ui.me.AboutScreen(onBack = {}, knownUpdate = org.agent567.android.core.api.AppUpdateCheckResult(
-                        true,
-                        "v9.0",
-                        "v1.3.3",
-                        "",
-                        "https://github.com/Chinachani/567-agent/releases/download/v9/production.apk",
-                        releaseUrl = "https://github.com/Chinachani/567-agent/releases/tag/v9.0",
-                    ))
+                    org.agent567.android.ui.me.AboutScreen(
+                        onBack = {},
+                        knownUpdate = incomplete,
+                        onCheckUpdate = { callback ->
+                            checks++
+                            callback(incomplete)
+                        },
+                    )
                 }
             }
         }
-        rule.onNodeWithText(Str.updateOpenRelease).performClick()
-        rule.runOnIdle { assertEquals("https://github.com/Chinachani/567-agent/releases/tag/v9.0", opened) }
+        rule.onNodeWithText(Str.updateRecheck).performClick()
+        rule.runOnIdle {
+            assertEquals("", opened)
+            assertEquals(2, checks)
+        }
     }
 
 }

@@ -127,6 +127,7 @@ function parseModels(
 					? {}
 					: { defaultReasoningLevel: definition.defaultReasoningLevel }),
 				input: definition.input ?? ["text"],
+				...(definition.officeInput === true ? { officeInput: true } : {}),
 				cost: definition.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 				contextWindow: definition.contextWindow ?? 128_000,
 				...(definition.maxTokens === undefined ? {} : { maxTokens: definition.maxTokens }),

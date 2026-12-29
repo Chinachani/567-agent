@@ -5,15 +5,18 @@ import type { Processor } from "unified";
 declare module "micromark-util-types" {
 	interface TokenTypeMap {
 		agent567Math: "agent567Math";
+		agent567MathData: "agent567MathData";
 	}
 }
 
 const tokenize: Tokenizer = (effects, ok, nok) => {
 	let closing = 41;
 	let count = 0;
+	let lineOpen = true;
 	return start;
 	function start(code: number | null) {
 		effects.enter("agent567Math");
+		effects.enter("agent567MathData");
 		effects.consume(code);
 		return delimiter;
 	}
@@ -25,12 +28,26 @@ const tokenize: Tokenizer = (effects, ok, nok) => {
 	}
 	function body(code: number | null): ReturnType<Tokenizer> | undefined {
 		if (code === null || ++count > 16_000) return nok(code);
+		// Micromark aligns each content chunk to a lineEnding event (CRLF, LF, CR).
+		if (code === -3 || code === -4 || code === -5) {
+			if (lineOpen) effects.exit("agent567MathData");
+			lineOpen = false;
+			effects.enter("lineEnding");
+			effects.consume(code);
+			effects.exit("lineEnding");
+			return body;
+		}
+		if (!lineOpen) {
+			effects.enter("agent567MathData");
+			lineOpen = true;
+		}
 		effects.consume(code);
 		return code === 92 ? end : body;
 	}
 	function end(code: number | null): ReturnType<Tokenizer> | undefined {
 		if (code === closing) {
 			effects.consume(code);
+			effects.exit("agent567MathData");
 			effects.exit("agent567Math");
 			return ok;
 		}

@@ -36,6 +36,7 @@ export function createDesktopModelRuntime(
 							parseModelsConfigDocument(nodeSyncTextFileSource.read(path)),
 							api567RouteOrigin(route),
 							routes.trustedOrigins,
+							"runtime",
 						),
 					);
 				} catch (error) {

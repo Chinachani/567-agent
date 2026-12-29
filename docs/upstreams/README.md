@@ -8,7 +8,9 @@
 bun run check:upstreams
 ```
 
-检查程序读取固定基线，通过 GitHub commits API 核对目标提交的完整 SHA。目标与基线相同时跳过比较。其余情况使用已经核实的 SHA 调用 compare，避免检查期间分支移动。重命名前后的路径均参与目录匹配，同一项变更只计一次。
+检查程序默认从每个仓库上次人工复核的 `reviewed` 提交开始。缺少该字段时使用固定基线 `pinned`。运行 `bun run check:upstreams -- --from-pin` 可从固定基线重新比较。报告中的 `comparedFrom` 标明实际比较起点。复核结论写入下方记录后，手动推进 `reviewed`，保留原始基线。
+
+程序通过 GitHub commits API 核对目标提交的完整 SHA。目标与比较起点相同时跳过比较。其余情况使用已经核实的 SHA 调用 compare，避免检查期间分支移动。重命名前后的路径均参与目录匹配，同一项变更只计一次。
 
 对于 `ahead` 的前向更新，如果 compare 返回的文件达到 300 项或缺少 `files`，检查程序会核对两端提交的目录树，递归读取完整条目，再按路径、对象 SHA、类型和文件模式比较。目录树被截断、缺失父目录或对象身份不符时，报告保留 `partial-update`。比较失败、分支落后或发生分叉时，也会给出不完整标记和可复核的链接。离线时报告跳过原因。
 
@@ -50,6 +52,43 @@ Codex、Gemini 4 Hydrogen 和 GLM 5.3 Flash 分别核对了上游候选及 567 �
 
 后续审查继续优先验证 567 的已保存会话模型、用户授予的权限、投递回执与工作区归属。Git 比较范围只表示已检查的增量，接入状态以本表与回归测试为准。
 
+## 2026-12-29 增量复核
+
+下表以 12 月 20 日的记录为比较起点，按 567 实际使用的功能筛选。提交范围表示检查过的增量，具体采用情况见最后一列。
+
+| 上游 | 对比范围 | 采用情况 |
+| --- | --- | --- |
+| OpenVetta | `4cf1dd18 → 6e890853` | 参考 `db75fa54`，四类适配器区分参数预览和最终解析，OpenAI Chat 并行调用按序号累积。567 遇到无效参数结束本次请求，由用户重试；不自动重放工具。参考 `738f867e`，主窗口崩溃后限次重载，托盘窗口下次显示再恢复。能力市场沿用独立 v2 分页目录和后台更新，已验证超过 10 万条的浏览路径。未引入蜂群会话模型；上游 `8f3d43d4` 的 stdio 空闲回收后被 `78dba456` 撤回，未采用。 |
+| Kettu | `32997332 → 3dcbb083` | 复核 v0.2.0 时钟偏移和旧端恢复策略。567 不按对端墙钟判定握手有效性。桌面按每次建连隔离旧帧、关闭和握手回调，Android 主动断开或更换设备后忽略旧尝试。沿用现有事件游标和协商机制。 |
+| RustDesk | `085b7a10 → 3d0d3fe0` | 对照 `1037c225` 复核浮动鼠标。现有布局按挖孔区、系统栏和实际可用尺寸约束位置，无定时折叠；新增 Android 设备回归验证长按中隐藏控件仅释放一次且不会误点击。 |
+| Magpie | `58c86a4d → 93caa870` | 对照 `5ac6a95b`、`48fc0de9`。现有本地会话用量按文件身份、长度、纳秒级修改与状态变更时间复查，限制单会话、快照字节数和结果行数。沿用本地索引；时间戳粒度完全相同的文件系统仍有局限。 |
+| FreeFall | `67d37571 → 97f98bf4` | 对照 `6a7010af` 复核过期画面和焦点变化。现有屏幕控制用单调时钟限制 30 秒有效期，执行前复核显示器和焦点；继续沿用本地授权与输入路径。 |
+| ZCode | `82a618d4` | 与上次复核相同。 |
+
+同日再次核对 6 个上游，Magpie 从 `93caa870` 更新到 `033d72c3`。参考 `371df6c9` 的模型用途声明，桌面端和 Android 会识别接口返回的 `serves`、输出类型和上游模型 ID，将向量化、重排专用模型排除出对话和绘图列表。名称和元数据都无法确认用途时保留原有选择。其余四项涉及 macOS 空间、测试等待及 Skydive 服务内部的 WebRTC 队列与异常处理，567 继续使用现有原生传输。[增量](https://github.com/yetone/magpie/compare/93caa870...033d72c3) · [模型用途声明](https://github.com/yetone/magpie/commit/371df6c9)
+
+### Magpie 的 12 个后续提交
+
+| 提交 | 567 Agent 的处理 |
+| --- | --- |
+| `1f474cb6`、`5dd854b5` | 反重力使用 ACP。按调用 ID 合并交错的开始、增量、结束事件，连续搜索期间保留活动状态。回归覆盖 v1 回复、v2 插入回执及空闲事件、取消和断开。 |
+| `e4fb8d5c` | 桌面和手机解析 `magpie_chat_office` 与 `capabilities.input.office`。桌面 Chat Completions 按本次文件选择授权发送原件，手机直连按模型能力选择原件或提取文字。上游模型 ID 变化后重新判定。 |
+| `912fd2dd` | 将大文件分片用于已配对电脑的工作目录传输。用户手动选择文件和目标位置，单个最大 1 GiB。Magpie 的自动 WebDAV 同步属于其独立资料库。 |
+| `1806ceb5`、`a8bd2889` | 外部客户端的模型和思考强度按原始 ID 去重并限制长度。双端同名模型显示分组或路由，桌面同名会话的显示标签与真实标题分开。 |
+| `fa6e10f5`、`d3cacf08` | 设置搜索复用索引，桌面文字留足字形高度，手机模型列表支持大字和短屏滚动。 |
+| `331a80c6`、`d2b95302`、`8619ce9e`、`e7b6abce` | 分别涉及 Magpie 的 Windows 测试夹具、自建网关版本归属、短期密钥管理和指令库导入。567 使用独立的客户端版本、账户和记忆配置，缺少对应的运行路径。 |
+
+之后的 `d736b89c` 与 `a708800e` 涉及 Windows Git 元数据解析和 WorkBuddy 免费额度路由。567 的受管工作区通过 Git 命令查询公共目录，客户端没有对应的额度调度器。 [12 项比较](https://github.com/yetone/magpie/compare/033d72c3...d3cacf08) · [后续比较](https://github.com/yetone/magpie/compare/d3cacf08...a708800e) · [工作目录传输约定](../adr/0165-task-results-drafts-and-explicit-file-handoff.md)
+
+最后复核至 `04e9d538`。567 的 Codex Responses WebSocket 客户端按收到的顺序解码，限制等待处理的帧数和字节数，复用的空闲连接最多 32 条。覆盖混合二进制和文本消息、提前断开、超限停止、并发和空闲回收。其余四项涉及 Magpie 网关按小时保留拒绝记录、向多个外部客户端分发技能、WebKit 测试路由、记忆式脱敏器。567 的能力来源按本机安装范围处理同名技能，诊断沿用本地脱敏规则。 [5 项比较](https://github.com/yetone/magpie/compare/a708800e...04e9d538)
+
+### OpenVetta 0.6.78
+
+- Git 面板在未跟踪项超过 1,000 个时按目录折叠，命令输出超限会降级。部分列表仅允许操作明确列出的文件。
+- 命令菜单复用侧栏的会话目录，只保留最近六项。能力页继续使用独立的目录加载和批量更新流程，侧栏复用已计算的更新数量，归零隐藏。新会话的「不指定项目」已有首项入口。
+- 明暗切换完成页面过渡后同步原生窗口，连续选择以最后一项为准。常驻运行提示按 100 毫秒步进，对齐同屏动画，响应系统减少动态效果偏好。
+- 567 采用现有主题与应用图标设置。上游随插件分发应用图标、指定气泡配色和图标选择舞台依赖其新版插件合同。保留 567 现有 SDK 与发布版本。 [0.6.78 比较](https://github.com/openvetta/open-vetta/compare/6e890853...1c5552d7)
+
 ## 2026-12-20 自动扫描
 
 本次扫描使用固定基线和 GitHub 提交 API。扫描只更新审查结论，不自动移动基线，也没有直接合并上游代码。
@@ -88,7 +127,7 @@ Magpie 按客户端口径、模型及日期合计用量，并区分部分合计�
 1. **MCP 结构化结果已接入。** [`mcp-tool-result-policy.ts`](../../packages/runtime-mcp/src/tools/mcp-tool-result-policy.ts) 对缺少非空文本块的结果投影 `structuredContent`。超限时复用附件和 UTF-8 安全截断。模型可读附件会移除协议层 `_meta`，MCP App 桥接仍收到原生结果。 [Kettu 提交](https://github.com/KettuAI/Kettu/commit/78b5c6549d551db7e488c35a1cc7e9fc1947a117)
 2. **停用或移除客户端后可查看历史。** 「历史客户端（只读）」使用既有项目索引和本机历史读取器校验已保存会话，按原登记主机、项目和原生会话身份读取最近投递。实时目录和发送仍要求已启用接入。Windows `Path`、Claw 短暂重连时的渠道显示和折叠已结束子代理可另行评估。 [Kettu 历史提交](https://github.com/KettuAI/Kettu/commit/2b83d3e6ac2720b15acf8caec2149c6ebb821aa6)
 3. **Codex 回合用量与子代理归组已接入。** `thread/tokenUsage/updated` 通过线程和回合匹配单次请求增量，避免把线程累计重复计入。历史优先使用原生 `token_usage_record` 的线程、回合及响应 ID，旧格式只接受可归属的计数。父子关系在当前账号与项目内从索引分页读取，扫描设有上限。详情可切换主会话和含子代理的用量。截断、无记录和无法归属的数据影响覆盖标记。Codex 没有提供可核实的金额或计价档位时显示 Token 和费用不可核实。 [Magpie 归组提交](https://github.com/yetone/magpie/commit/7d90a1493e26a50e2b20323a5f6267ca2cb3efc6) · [Codex 通知合同](https://github.com/openai/codex/blob/33aab1f2c6d14a2caf30450a73e5f4cbbf2117ba/codex-rs/app-server-protocol/src/protocol/v2/thread.rs) · [Codex 记录合同](https://github.com/openai/codex/blob/33aab1f2c6d14a2caf30450a73e5f4cbbf2117ba/codex-rs/protocol/src/protocol.rs)
-4. **协议层已做离线验证。** Kettu `547db5c2` 的 3 份 ACP v2、OpenCode 连接和服务器夹具共 86 项通过。ACP 覆盖单次双栈 `initialize`、严格 v1 降级、提示词早期回执和 `replay_complete`。567 的生产适配仍为 ACP v1。后续试点需要可确认的客户端版本或能力、按原请求持久化回执及只读恢复。OpenCode 原生 HTTP/SSE 可提供早期消息 ID、实时流及历史重同步。Kettu 当前适配要求 `>=2.3.2 <3.0.0`，主要使用回环监听、临时凭证、版本校验和可关闭的服务进程。567 可复用现有 JSON-RPC 处理 ACP，OpenCode 原生入口将优先评估回执及重同步，权限、终端、守护进程和额外会话操作按产品需要决定是否加入。 [Kettu ACP 夹具](https://github.com/KettuAI/Kettu/blob/547db5c28e709df7f9c6756c637ba2968821f593/src/agent-host/acp/v2/v2.test.ts) · [Kettu OpenCode 适配](https://github.com/KettuAI/Kettu/tree/547db5c28e709df7f9c6756c637ba2968821f593/src/agent-host/opencode)
+4. **协议层已做离线验证。** Kettu `547db5c2` 的 3 份 ACP v2、OpenCode 连接和服务器夹具共 86 项通过。ACP 覆盖单次双栈 `initialize`、严格 v1 降级、提示词早期回执和 `replay_complete`。当时 567 的生产适配使用 ACP v1，后续已支持双栈协商和本机投递核对。OpenCode 原生 HTTP/SSE 可提供早期消息 ID、实时流及历史重同步。Kettu 当前适配要求 `>=2.3.2 <3.0.0`，主要使用回环监听、临时凭证、版本校验和可关闭的服务进程。567 可复用现有 JSON-RPC 处理 ACP，OpenCode 原生入口将优先评估回执及重同步，权限、终端、守护进程和额外会话操作按产品需要决定是否加入。 [Kettu ACP 夹具](https://github.com/KettuAI/Kettu/blob/547db5c28e709df7f9c6756c637ba2968821f593/src/agent-host/acp/v2/v2.test.ts) · [Kettu OpenCode 适配](https://github.com/KettuAI/Kettu/tree/547db5c28e709df7f9c6756c637ba2968821f593/src/agent-host/opencode) · [567 的协议协商与回合判定](../adr/0169-desktop-external-agent-sessions.md#取舍)
 5. **外部逐次审批与 ACP 断线核对已接入桌面。** 桌面只对可核对的活跃投递显示审批，默认关闭。Codex 绑定原线程、回合和操作，OpenCode ACP 绑定原会话和唯一活跃请求。断线后使用可验证的本机历史做只读核对。只有提交文本相同的历史仍保留未确认，避免重复发送。[外部审批与恢复边界](../adr/0169-desktop-external-agent-sessions.md)
 6. **搜索索引、用量与费用估算已接入。** 搜索可定位到命中的消息。搜索和用量索引都复用未变化的会话，校验原生日志前缀后只解析追加段。分支操作、文件替换或不兼容的记录格式会交由完整历史读取器处理。搜索的正文缓存可从原文件重建，用量索引在应用重启后从历史重建。Codex 在模型和分档用量明确时使用公开基础费率离线估算，估算与客户端已记录的金额分别标明。
 7. **历史范围与宿主恢复已接入。** Android 按有字节上限的分页读取远程历史，桌面切换分支时整体替换运行时投影。桌面进程退出后，下次启动可从日志重开会话，以及按请求编号核对先前的远程发送。搜索和用量的后台工作线程异常退出时，符合条件的读请求退避后只恢复一次。搜索已交付的结果和远程写请求均有各自的防重放检查。

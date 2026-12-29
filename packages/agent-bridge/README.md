@@ -29,8 +29,21 @@ using the updated configuration after any model switch. Unsupported choices fail
 before sending a prompt. Omitting the field follows the client's configuration.
 Existing persisted delivery records do not require this optional field.
 
-ACP v1 settles a delivery through the original `session/prompt` response. After a
-disconnect, Desktop can explicitly inspect the selected local client's saved
+ACP and Codex catalogs keep distinct IDs even when their labels match. The bridge
+accepts model IDs up to 512 UTF-16 units and effort IDs up to 128, keeps up to 32
+unique effort choices, and shortens display labels to 256 units at a character boundary.
+
+Live ACP tools are tracked by call ID across sequential searches and interleaved
+updates. A pending tool keeps the turn active. Explicit interactions enter the
+waiting-for-user state. Terminal replies, cancellation and disconnect settle each
+delivery once, with partial output retained for inspection.
+
+ACP v1 settles a delivery through the original `session/prompt` response. ACP v2
+requires a `messageId` insertion receipt and an `idle` event following turn activity
+or a matching user message echo. The bridge stops collecting foreground output
+at that boundary, even if the receipt arrives later.
+
+After a disconnect, Desktop can explicitly inspect the selected local client's saved
 history and record the check on the original delivery. The check preserves the
 original outcome and partial reply. It opens no ACP process and sends no prompt.
 

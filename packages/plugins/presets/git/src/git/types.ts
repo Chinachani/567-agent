@@ -27,6 +27,8 @@ export interface StatusGroups {
 	conflict: ChangeEntry[];
 	staged: ChangeEntry[];
 	unstaged: ChangeEntry[];
+	/** Read-only summaries must never enter a file selection, a diff or a turn's staged paths. */
+	untrackedSummary?: { directories: string[]; truncated: boolean };
 }
 
 /** A file identified by both its section and path — sections may repeat a path. */
@@ -40,6 +42,7 @@ export interface TurnChangeDelta {
 	entries: ChangeEntry[];
 	additions: number;
 	deletions: number;
+	untrackedTruncated: boolean;
 }
 
 /** Which ref namespace the graph draws: local branches or remote-tracking branches. */

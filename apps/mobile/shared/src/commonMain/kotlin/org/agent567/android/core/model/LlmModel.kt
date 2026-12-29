@@ -27,7 +27,10 @@ data class LlmModel(
     val tools: Boolean? = null,
     val selectedReasoningLevel: String? = null,
     val maxInputTokens: Long? = null,
-)
+    val officeInput: Boolean? = null,
+) {
+    val supportsOfficeInput: Boolean get() = officeInput == true
+}
 
 internal fun groupCatalogModel(id: String, group: String?, kind: GroupModelKind? = null) = LlmModel(
     id = id, modelId = id, name = id, groupName = group, providerName = group ?: "567 API",

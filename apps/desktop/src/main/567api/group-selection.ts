@@ -1,5 +1,10 @@
 import { createHash } from "node:crypto";
-import { isImageOnlyGroup, modelOutputKind } from "../../shared/model-output-kind.js";
+import {
+	isImageOnlyGroup,
+	isRetrievalModel,
+	modelOutputKind,
+	supportsConversation,
+} from "../../shared/model-output-kind.js";
 import { getBuiltinApi567Route } from "../../shared/service-routes.js";
 import { combineModelMetadata } from "../models/model-context-metadata.js";
 import type { ModelDefinition, ModelsConfig } from "../models/model-settings-service.js";
@@ -43,13 +48,17 @@ export function providerIdForGroupName(groupName: string): string {
 }
 
 const NON_CHAT =
-	/embedding|embed|whisper|tts|audio|realtime|-live-|moderation|transcribe|rerank|veo-|lyria|deep-research|computer-use|-character|livetranslate/i;
+	/whisper|tts|audio|realtime|-live-|moderation|transcribe|veo-|lyria|deep-research|computer-use|-character|livetranslate/i;
 
 export function partitionGroupModels(groupName: string, models: ModelDefinition[], images: string[] = []) {
 	const dedicated = isImageOnlyGroup(groupName);
-	const imageIds = new Set(images);
+	const imageIds = new Set(images.filter((id) => !isRetrievalModel(id)));
 	const modelDefs = models.filter((model) => {
 		const kind = modelOutputKind(model.id, model);
+		if (kind === "retrieval") {
+			imageIds.delete(model.id);
+			return false;
+		}
 		const drawing = dedicated || kind === "image-only";
 		if (drawing || kind === "text-and-image") imageIds.add(model.id);
 		return !drawing && (kind === "text-and-image" || !NON_CHAT.test(model.id));
@@ -97,6 +106,9 @@ export function mergeGroupModelsPreservingManualEdits(
 		return {
 			...existing,
 			...model,
+			// Never inherit permission to send originals from an older listing.
+			officeInput: remote.officeInput,
+			gatewayApi: remote.gatewayApi,
 			name: existing?.name && existing.name !== remote.id ? existing.name : model.name,
 			api: existing?.api ?? remote.api,
 			modelId: remote.modelId ?? existing?.modelId,
@@ -117,7 +129,7 @@ export function isValidModelKeyInConfig(config: ModelsConfig, modelKey: string |
 	const provider = config.providers[providerId];
 	if (!provider || provider.disabled || isImageOnlyGroup(providerId)) return false;
 	const model = provider.models?.find((item) => item.id === modelKey.slice(slash + 1));
-	return !!model && modelOutputKind(model.id, model) !== "image-only";
+	return !!model && supportsConversation(model.id, model);
 }
 
 export function getAccountIdentityKey(session: {

@@ -39,4 +39,8 @@
 
 共享结构化协议可以沿用客户端自身的回执及历史。目录仍以已登记项目为入口。DSH 支持常规项目目录的 JSONL 和 Zstd JSONL，会话模型使用 SDK 的默认 DeepSeek 路线。Pi 支持默认目录和配置的公共会话目录。SSH 端沿用现有 POSIX 登录 shell 支持范围。
 
-ACP v1 的 `session/load` 可回放会话，`session/prompt` 的终止响应只在原连接中返回。Kettu 的 v2 夹具展示了提示词的消息 ID 与回放结束标记，v2 的空闲状态报告会话的整体活动，缺少可关联到该消息 ID 的终态。桥接继续沿用 v1 协商。OpenCode 的 `session/request_permission` 只有在可以确认它来自当前连接的唯一活跃提示、归属目标会话并带有完整操作参数时，才允许用户选择 `allow_once`。报告标题或范围通配符不足以确认具体操作。反重力的 ACP 交互审批仍由原客户端处理。 [ACP v1 协议](https://agentclientprotocol.com/protocol/v1/tool-calls#requesting-permission) · [ACP v2 草案](https://agentclientprotocol.com/protocol/v2/draft/prompt-lifecycle) · [Kettu 夹具](https://github.com/KettuAI/Kettu/blob/547db5c28e709df7f9c6756c637ba2968821f593/src/agent-host/acp/v2/v2.test.ts)
+桥接首次调用 `initialize` 时同时提供 ACP v2 和 v1 字段，按服务端返回的协议版本通信。仅在服务端明确返回 `-32022`、`-32600` 或 `-32602` 时重试纯 v1 初始化。
+
+ACP v1 使用 `session/load` 回放会话，通过原连接上 `session/prompt` 的响应判断回合结果。v2 使用 `session/resume` 回放，等待 `replay_complete`。发送时先核对 `messageId` 插入回执，再结合本轮活动或与回执匹配的用户消息回显判断 `idle` 是否属于当前回合。终态确定后停止接收本轮输出，避免混入后续后台消息。连接中断时保留已收到的内容，等待核对。
+
+OpenCode 的 `session/request_permission` 只有在可以确认它来自当前连接的唯一活跃提示、归属目标会话并带有完整操作参数时，才允许用户选择 `allow_once`。报告标题或范围通配符不足以确认具体操作。反重力的 ACP 交互审批仍由原客户端处理。 [ACP v1 协议](https://agentclientprotocol.com/protocol/v1/tool-calls#requesting-permission) · [ACP v2 草案](https://agentclientprotocol.com/protocol/v2/draft/prompt-lifecycle) · [Kettu 夹具](https://github.com/KettuAI/Kettu/blob/547db5c28e709df7f9c6756c637ba2968821f593/src/agent-host/acp/v2/v2.test.ts)

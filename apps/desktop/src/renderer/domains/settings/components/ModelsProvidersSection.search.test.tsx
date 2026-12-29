@@ -42,7 +42,7 @@ it("filters providers by their models, clears no results and retains an in-progr
 	render(<Page />);
 	await screen.findByText("Alpha");
 	const search = screen.getByRole("searchbox", { name: "搜索服务商或模型" });
-	await user.type(search, "VISION");
+	await user.type(search, "ＡＬＰＨＡ VISION");
 	expect(screen.queryByText("Beta")).toBeNull();
 	await user.click(screen.getByRole("button", { name: /^Alpha/ }));
 	expect(screen.getByText("vision-pro")).toBeTruthy();

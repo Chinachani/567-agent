@@ -61,8 +61,18 @@ class MobileContextManager(
 
     fun select(messages: List<LocalMessage>, context: MobileSessionContext): List<LocalMessage> {
         val included = includedHistory(messages, context)
+        var skippedReply: String? = null
         return included.mapIndexedNotNull { index, message ->
+            if (message.id == skippedReply) return@mapIndexedNotNull null
             val next = included.getOrNull(index + 1)
+            // Restoring a draft leaves the interrupted turn visible. Only an explicit continuation reuses its files.
+            if (message.role == ChatRole.User && message.files.any { it.storageKey != null } &&
+                next?.role == ChatRole.Assistant && (next.status == MessageStatus.Error || next.status == MessageStatus.Aborted) &&
+                included.getOrNull(index + 2)?.continuesAssistantId != next.id
+            ) {
+                skippedReply = next.id
+                return@mapIndexedNotNull null
+            }
             if (next?.continuesAssistantId == message.id && next.role == ChatRole.User && next.sessionId == message.sessionId) {
                 message.continuationContext()?.let { return@mapIndexedNotNull it }
             }
@@ -137,7 +147,7 @@ class MobileContextManager(
         val active = select(messages, session.context)
         return ChatContextSnapshot(
             workspace = workspace(session, messages),
-            tokens = active.sumOf { estimateText(it.conversationText) + 8L + it.images.size * 2048L } + estimateText(session.context.summary) + estimateText(session.context.pinnedText),
+            tokens = active.sumOf(::estimateMessage) + estimateText(session.context.summary) + estimateText(session.context.pinnedText),
             contextWindow = window?.takeIf { it > 0 },
             messageCount = active.size,
             autoCompactionEnabled = session.context.autoCompactionEnabled,
@@ -159,7 +169,7 @@ class MobileContextManager(
         if (incomingTokens > 0 && window != null) {
             while (keep > 1) {
                 val retained = messages.drop(userTurns[userTurns.size - keep])
-                val tokens = retained.sumOf { estimateText(it.conversationText) + 8L + it.images.size * 2048L }
+                val tokens = retained.sumOf(::estimateMessage)
                 if (tokens + incomingTokens < window * 6 / 10) break
                 keep--
             }
@@ -186,8 +196,11 @@ class MobileContextManager(
         val records = sequence {
             if (session.context.summary.isNotBlank()) yield("Previous summary: ${session.context.summary}")
             for (message in older) {
-                yield("${message.role.toApiValue()}: ${message.conversationText}" +
-                    if (message.images.isNotEmpty()) "\n[${message.images.size} image attachments; pixels are not included in this summary]" else "")
+                yield(buildString {
+                    append(message.role.toApiValue()).append(": ").append(message.conversationText)
+                    if (message.images.isNotEmpty()) append("\n[${message.images.size} image attachments; pixels are not included in this summary]")
+                    for (file in message.files) append("\n[File reference] ").append(file.fileName.take(255))
+                })
             }
         }
         // Consume one bounded batch at a time; do not duplicate the entire history in memory.
@@ -200,7 +213,7 @@ class MobileContextManager(
         summarizeBuffer()
         // A successful summary must actually reduce the selected history. Never
         // replace it with a longer response just because the model returned text.
-        if (estimateText(summary) >= older.sumOf { estimateText(it.conversationText) + 8L + it.images.size * 2048L } + estimateText(session.context.summary))
+        if (estimateText(summary) >= older.sumOf(::estimateMessage) + estimateText(session.context.summary))
             throw MobileContextException("历史内容较短，摘要未减少占用；原上下文已保留。")
         val latest = store.getSession(sessionId) ?: return@withContext false
         if (latest.context != session.context) throw MobileContextException("上下文已变化，请重新操作")
@@ -237,6 +250,9 @@ class MobileContextManager(
     }
 
     companion object {
+        private fun estimateMessage(message: LocalMessage): Long =
+            estimateText(message.conversationText) + 8L + message.images.size * 2048L + message.files.sumOf { it.textTokens }
+
         fun estimateText(text: String): Long =
             text.count { it.code >= 128 }.toLong() + (text.count { it.code < 128 } + 2L) / 3L
     }

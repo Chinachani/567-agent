@@ -58,6 +58,13 @@ describe("appendToGitignore", () => {
 		expect(fs.read()).toBe("/a.txt\n");
 	});
 
+	it("never turns a selected file into a directory wildcard or additional patterns", async () => {
+		await expect(appendToGitignore("/repo", ["deps/"])).rejects.toThrow();
+		await expect(appendToGitignore("/repo", ["file\n*"])).rejects.toThrow();
+		await appendToGitignore("/repo", ["deps*", "name[1]?.txt"]);
+		expect(fs.read()).toBe("/deps\\*\n/name\\[1]\\?.txt\n");
+	});
+
 	it("deduplicates repeated paths within one call", async () => {
 		await appendToGitignore("/repo", ["a.txt", "a.txt", "b.txt"]);
 

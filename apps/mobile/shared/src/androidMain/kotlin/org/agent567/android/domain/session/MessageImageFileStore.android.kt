@@ -4,11 +4,11 @@ import android.util.Base64
 import org.agent567.android.data.session.AndroidMessageImageFileStore
 import org.agent567.android.data.session.MessageImageFileSystem
 
-private class PreviewMessageImageFileStore : MessageImageFileStore {
+private class PreviewMessageImageFileStore(private val maxBytes: Int = MAX_MESSAGE_IMAGE_BYTES) : MessageImageFileStore {
     private val files = mutableMapOf<String, ByteArray>()
 
     override fun writeBytes(key: String, bytes: ByteArray): Boolean {
-        if (bytes.isEmpty() || bytes.size > MAX_MESSAGE_IMAGE_BYTES) return false
+        if (bytes.isEmpty() || bytes.size > maxBytes) return false
         files[key] = bytes.copyOf()
         return true
     }
@@ -33,3 +33,8 @@ private class PreviewMessageImageFileStore : MessageImageFileStore {
 
 actual fun createPlatformMessageImageFileStore(): MessageImageFileStore =
     MessageImageFileSystem.directory()?.let(::AndroidMessageImageFileStore) ?: PreviewMessageImageFileStore()
+
+actual fun createPlatformMessageFileStore(): MessageFileStore =
+    MessageImageFileSystem.attachmentsDirectory()?.let {
+        AndroidMessageImageFileStore(it, maxBytes = MAX_DOCUMENT_BYTES, extension = "bin")
+    } ?: PreviewMessageImageFileStore(MAX_DOCUMENT_BYTES)

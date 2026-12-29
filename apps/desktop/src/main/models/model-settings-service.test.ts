@@ -453,6 +453,47 @@ describe("ModelSettingsService", () => {
 	});
 });
 
+it("does not restore withdrawn Office support on a stale settings save", async () => {
+	let config: ModelsConfig = {
+		providers: { local: { source: "template", models: [{ id: "chat", officeInput: true }] } },
+	};
+	const service = new ModelSettingsService({
+		readConfig: async () => config,
+		writeConfig: async (next) => {
+			config = next;
+		},
+		refreshRegistry: async () => {},
+		credentials: createCredentialStore(),
+	});
+	const stale = await service.getRendererConfig();
+	await service.applyPresetModelLists(stale, [{ id: "local", models: [{ id: "chat" }] }]);
+	await service.replaceConfig(stale);
+	expect(config.providers.local.models?.[0].officeInput).toBeUndefined();
+});
+
+it("drops Office declarations when a provider changes its endpoint or model mapping", async () => {
+	let config: ModelsConfig = {
+		providers: {
+			local: { baseUrl: "https://a.test/v1", models: [{ id: "chat", officeInput: true }] },
+			group: { models: [{ id: "chat", modelId: "old", officeInput: true }] },
+		},
+	};
+	const service = new ModelSettingsService({
+		readConfig: async () => config,
+		writeConfig: async (next) => {
+			config = next;
+		},
+		refreshRegistry: async () => {},
+		credentials: createCredentialStore(),
+	});
+	const next = await service.getRendererConfig();
+	next.providers.local.baseUrl = "https://b.test/v1";
+	next.providers.group.models![0].modelId = "new";
+	await service.replaceConfig(next);
+	expect(config.providers.local.models?.[0].officeInput).toBeUndefined();
+	expect(config.providers.group.models?.[0].officeInput).toBeUndefined();
+});
+
 it("retains disabled provider credentials and rejects a Magpie remote address before persistence", async () => {
 	let config: ModelsConfig = { providers: {} };
 	const credentials = createCredentialStore();

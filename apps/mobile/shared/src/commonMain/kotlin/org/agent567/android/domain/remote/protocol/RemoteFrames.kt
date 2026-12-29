@@ -138,6 +138,9 @@ enum class RemoteRequestMethod {
     @SerialName("session.attachment.transfer.chunk")
     SessionAttachmentTransferChunk,
 
+    @SerialName("session.file.transfer.start")
+    SessionFileTransferStart,
+
     @SerialName("session.file.transfer.finish")
     SessionFileTransferFinish,
 

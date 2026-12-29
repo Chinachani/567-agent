@@ -6,6 +6,7 @@ import {
 	type PersistImageFileInput,
 	type PersistImageInput,
 } from "../../shared/image-cache.js";
+import { rememberOfficeSelection } from "../conversations/office-attachments.js";
 import { cleanupOldImageCaches, persistImageCache, persistImageFileCache } from "../image-cache/image-cache-service.js";
 import { getAppLogger } from "../logger.js";
 import { allowProjectRoot, assertPathReadableForPreview } from "./fs.js";
@@ -66,13 +67,14 @@ export function registerDialogIpc(): () => void {
 		return selectedPath;
 	});
 
-	ipcMain.handle("vetta:dialog:select-files", async (_event, defaultPath?: string) => {
+	ipcMain.handle("vetta:dialog:select-files", async (event, defaultPath?: string) => {
 		const result = await dialog.showOpenDialog({
 			properties: ["openFile", "multiSelections"],
 			title: "选择文件",
 			defaultPath: defaultPath || undefined,
 		});
 		if (result.canceled || result.filePaths.length === 0) return [];
+		await rememberOfficeSelection(event.sender, result.filePaths);
 		return result.filePaths;
 	});
 

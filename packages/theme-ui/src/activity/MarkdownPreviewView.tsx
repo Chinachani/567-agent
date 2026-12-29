@@ -3,7 +3,7 @@ import { MarkdownHostProvider } from "../markdown/host";
 import type { MarkdownHost } from "../markdown/host";
 import { MarkdownImage } from "../markdown/MarkdownImage";
 import { memo, useMemo, type JSX, type MouseEvent } from "react";
-import ReactMarkdown from "react-markdown";
+import { SafeMarkdown } from "../markdown/SafeMarkdown";
 import type { Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
@@ -198,14 +198,14 @@ export const MarkdownPreviewView = memo(function MarkdownPreviewView({
 	return (
 		<MarkdownHostProvider host={host}><div className="markdown-body break-words p-4">
 			{parsed && parsed.entries.length > 0 && <Frontmatter entries={parsed.entries} />}
-			<ReactMarkdown
+			<SafeMarkdown
 				urlTransform={chatUrlTransform}
 				remarkPlugins={[...MARKDOWN_REMARK_PLUGINS, ...(definition.remarkPlugins ?? [])]}
 				rehypePlugins={definition.rehypePlugins}
 				components={components}
 			>
 				{body}
-			</ReactMarkdown>
+			</SafeMarkdown>
 		</div></MarkdownHostProvider>
 	);
 });

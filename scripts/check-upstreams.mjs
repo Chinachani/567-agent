@@ -297,11 +297,19 @@ async function resolveComparison({ source, refCommit, comparison, fetchImpl, tim
 	}
 }
 
-export async function checkUpstreams({ fetchImpl = globalThis.fetch, manifest, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+export async function checkUpstreams({
+	fetchImpl = globalThis.fetch,
+	manifest,
+	timeoutMs = DEFAULT_TIMEOUT_MS,
+	fromPin = false,
+} = {}) {
 	const resolvedManifest = manifest ?? (await readManifest());
 	const results = [];
-	for (const source of resolvedManifest.sources) {
+	for (const entry of resolvedManifest.sources) {
+		const source = !fromPin && entry.reviewed !== undefined ? { ...entry, pinned: entry.reviewed } : entry;
 		try {
+			if (!isFullSha(entry.pinned)) throw new Error("Manifest pin must be a full 40-character SHA");
+			if (!isFullSha(source.pinned)) throw new Error("Review checkpoint must be a full 40-character SHA");
 			const refCommit = await fetchJson(
 				buildCommitApiUrl(source.repository, source.ref),
 				fetchImpl,
@@ -310,7 +318,6 @@ export async function checkUpstreams({ fetchImpl = globalThis.fetch, manifest, t
 			);
 			const headSha = refCommit?.sha;
 			if (!isFullSha(headSha)) throw new Error("GitHub commits request did not return a full 40-character SHA");
-			if (!isFullSha(source.pinned)) throw new Error("Manifest pin must be a full 40-character SHA");
 			if (headSha === source.pinned) {
 				results.push(
 					resolveResult({
@@ -337,7 +344,11 @@ export async function checkUpstreams({ fetchImpl = globalThis.fetch, manifest, t
 			results.push(unavailableResult(source, error));
 		}
 	}
-	return results;
+	return results.map((result, index) => {
+		const entry = resolvedManifest.sources[index];
+		if (entry.reviewed === undefined) return result;
+		return { ...result, pinned: entry.pinned, reviewed: entry.reviewed, comparedFrom: result.pinned };
+	});
 }
 
 function printResults(results, filePreviewLimit) {
@@ -346,7 +357,8 @@ function printResults(results, filePreviewLimit) {
 			result.status === "unavailable"
 				? ` · ${result.error}`
 				: ` · latest ${result.latest}${result.changedCount == null ? ` · compare failed: ${result.error}` : ` · ${result.changedCount} changed entries`}`;
-		console.log(`[upstream:${result.id}] ${result.status}${detail}`);
+		const baseline = result.comparedFrom ? ` · comparing from ${result.comparedFrom}` : "";
+		console.log(`[upstream:${result.id}] ${result.status}${detail}${baseline}`);
 		console.log(`  compare ${result.compareUrl}`);
 		if (result.nonForward)
 			console.log(
@@ -367,7 +379,7 @@ function printResults(results, filePreviewLimit) {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
 	const strict = process.argv.includes("--strict");
 	const filePreviewLimit = Number(process.env.UPSTREAM_FILE_PREVIEW_LIMIT ?? DEFAULT_FILE_PREVIEW_LIMIT);
-	const results = await checkUpstreams();
+	const results = await checkUpstreams({ fromPin: process.argv.includes("--from-pin") });
 	printResults(results, Number.isFinite(filePreviewLimit) ? filePreviewLimit : DEFAULT_FILE_PREVIEW_LIMIT);
 	if (strict && results.some((result) => result.status !== "up-to-date")) process.exitCode = 1;
 }

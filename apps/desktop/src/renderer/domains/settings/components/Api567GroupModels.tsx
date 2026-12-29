@@ -1,4 +1,5 @@
 import { Button } from "@shared/components/ui/button";
+import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
 export function Api567GroupModels({
@@ -19,63 +20,113 @@ export function Api567GroupModels({
 	busy: boolean;
 }): JSX.Element {
 	const { t } = useTranslation("settings");
-	const images = [...new Set(imageModels)];
-	const imageSet = new Set(images);
+	const imageSet = new Set(imageModels);
+	const images = [...imageSet];
 	const chat = [...new Set(models)].filter((id) => !imageSet.has(id));
 	return (
-		<div className="mt-4 space-y-4 border-t border-border/50 pt-4">
+		<div className="mt-4 grid min-w-0 grid-cols-[repeat(auto-fit,minmax(min(100%,280px),1fr))] gap-5 border-t border-border pt-4">
 			{chat.length > 0 && (
-				<section aria-label={t("api567Models.chat")}>
-					<p className="mb-2 text-[11px] text-muted-foreground">
-						{t("api567Models.chat")} · {chat.length}
-					</p>
-					<div className="flex max-h-40 flex-wrap gap-1.5 overflow-y-auto">
-						{chat.map((id) => (
-							<Button
-								key={id}
-								size="sm"
-								variant="ghost"
-								disabled={busy}
-								aria-pressed={selectedChatModel === id}
-								onClick={() => onSelectChat(id)}
-								className="h-auto max-w-full gap-1.5 whitespace-normal break-all rounded-lg border border-border/60 bg-background/40 px-2.5 py-1.5 text-left font-mono text-[11px] aria-pressed:bg-chat-accent/15 aria-pressed:text-chat-accent aria-pressed:ring-1 aria-pressed:ring-inset aria-pressed:ring-chat-accent/40 aria-pressed:hover:bg-chat-accent/20 aria-pressed:hover:text-chat-accent"
-							>
-								{selectedChatModel === id && (
-									<span className="icon-[solar--check-circle-linear] h-3 w-3 shrink-0" />
-								)}
-								{id}
-							</Button>
-						))}
-					</div>
-					<p className="mt-2 text-[11px] text-muted-foreground">{t("api567Models.chatHint")}</p>
-				</section>
+				<ModelChoices
+					label={t("api567Models.chat")}
+					hint={t("api567Models.chatHint")}
+					items={chat}
+					value={selectedChatModel}
+				>
+					{(id) => (
+						<ModelChoice
+							key={id}
+							id={id}
+							disabled={busy}
+							kind="chat"
+							selected={selectedChatModel === id}
+							onClick={() => onSelectChat(id)}
+						/>
+					)}
+				</ModelChoices>
 			)}
 			{images.length > 0 && (
-				<section aria-label={t("api567Models.images")}>
-					<p className="mb-2 text-[11px] text-muted-foreground">
-						{t("api567Models.images")} · {images.length}
-					</p>
-					<div className="flex max-h-40 flex-wrap gap-1.5 overflow-y-auto">
-						{images.map((id) => (
-							<Button
-								key={id}
-								size="sm"
-								variant="ghost"
-								disabled={busy}
-								aria-pressed={selectedImageModel === id}
-								onClick={() => onSelectImage(id)}
-								className="h-auto max-w-full gap-1.5 whitespace-normal break-all rounded-lg border border-border/60 bg-background/40 px-2.5 py-1.5 text-left font-mono text-[11px] aria-pressed:bg-image-accent/15 aria-pressed:text-image-accent aria-pressed:ring-1 aria-pressed:ring-inset aria-pressed:ring-image-accent/40 aria-pressed:hover:bg-image-accent/20 aria-pressed:hover:text-image-accent"
-							>
-								{selectedImageModel === id && (
-									<span className="icon-[solar--check-circle-linear] h-3 w-3 shrink-0" />
-								)}
-								{id}
-							</Button>
-						))}
-					</div>
-					<p className="mt-2 text-[11px] text-muted-foreground">{t("api567Models.imageHint")}</p>
-				</section>
+				<ModelChoices
+					label={t("api567Models.images")}
+					hint={t("api567Models.imageHint")}
+					items={images}
+					value={selectedImageModel}
+				>
+					{(id) => (
+						<ModelChoice
+							key={id}
+							id={id}
+							disabled={busy}
+							kind="image"
+							selected={selectedImageModel === id}
+							onClick={() => onSelectImage(id)}
+						/>
+					)}
+				</ModelChoices>
 			)}
 		</div>
+	);
+}
+
+function ModelChoices({
+	label,
+	hint,
+	items,
+	value,
+	children,
+}: {
+	label: string;
+	hint: string;
+	items: string[];
+	value?: string;
+	children: (model: string) => ReactNode;
+}): JSX.Element {
+	const ordered = value && items.includes(value) ? [value, ...items.filter((id) => id !== value)] : items;
+	return (
+		<section aria-label={label} className="min-w-0 space-y-2">
+			<div className="flex items-baseline justify-between gap-3 px-2">
+				<h4 className="min-w-0 text-[13px] font-semibold text-foreground">{label}</h4>
+				<span className="text-[12px] tabular-nums text-muted-foreground">{items.length}</span>
+			</div>
+			<p className="px-2 text-[12px] leading-relaxed text-muted-foreground">{hint}</p>
+			<div className="theme-scroll-area grid max-h-80 grid-cols-1 overflow-y-auto overscroll-contain">
+				{ordered.map(children)}
+			</div>
+		</section>
+	);
+}
+
+function ModelChoice({
+	id,
+	kind,
+	selected,
+	disabled,
+	onClick,
+}: {
+	id: string;
+	kind: "chat" | "image";
+	selected: boolean;
+	disabled: boolean;
+	onClick: () => void;
+}): JSX.Element {
+	return (
+		<Button
+			title={id}
+			variant="ghost"
+			disabled={disabled}
+			aria-pressed={selected}
+			onClick={onClick}
+			className={[
+				"h-10 w-full min-w-0 justify-between gap-2 rounded-lg px-2.5 text-[13px] font-normal text-foreground",
+				"transition-colors hover:bg-accent active:bg-muted disabled:opacity-50 motion-reduce:transition-none",
+				"focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
+				"aria-pressed:bg-foreground/10 aria-pressed:font-medium aria-pressed:hover:bg-foreground/15",
+				kind === "chat" ? "aria-pressed:text-chat-accent" : "aria-pressed:text-image-accent",
+			].join(" ")}
+		>
+			<span dir="auto" className="min-w-0 truncate text-left">
+				{id}
+			</span>
+			{selected && <span aria-hidden="true" className="icon-[solar--check-circle-linear] size-4 shrink-0" />}
+		</Button>
 	);
 }

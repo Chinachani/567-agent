@@ -19,6 +19,7 @@ import {
 	isModelInferenceApi,
 	legacyManagedInferenceApi,
 	type ModelInferenceApi,
+	managedInferenceApi,
 } from "../../shared/model-inference-api.js";
 import { parseModelReasoningOverride } from "../../shared/model-reasoning.js";
 import { isMagpieBaseUrl } from "../../shared/preset-provider-url.js";
@@ -57,10 +58,15 @@ export interface ModelDefinition {
 	modelId?: string;
 	name?: string;
 	api?: string;
+	/** Single supported protocol reported by the group's current model listing. */
+	gatewayApi?: ModelInferenceApi;
+	/** Read-only projection for the settings UI. Never persisted as a user choice. */
+	automaticApi?: ModelInferenceApi;
 	reasoning?: boolean;
 	reasoningLevels?: string[];
 	defaultReasoningLevel?: string;
 	input?: string[];
+	officeInput?: boolean;
 	output?: string[];
 	contextWindow?: number;
 	contextWindowSource?: ModelContextSource;
@@ -87,6 +93,7 @@ export function normalizeModelsConfig(
 	config: ModelsConfig,
 	selectedOrigin?: string,
 	trustedOrigins?: readonly string[],
+	view: "storage" | "runtime" | "renderer" = "storage",
 ): ModelsConfig {
 	const next = { ...config } as ModelsConfig & {
 		peripheralModel?: unknown;
@@ -118,6 +125,9 @@ export function normalizeModelsConfig(
 			const preset567 =
 				id === "567api" && provider.source === "template" && (provider.templateId ?? id) === "567api";
 			const managedChat = routed && (preset567 || (managed && provider.source !== "template"));
+			// The settings service can also receive an already-resolved plugin catalog.
+			// Its custom fields and missing capacities must round-trip exactly.
+			if (view === "renderer" && !managedChat) return [id, provider];
 			const migrateProtocol = managedChat && provider.managedChatProtocolVersion !== 1;
 
 			return [
@@ -142,7 +152,8 @@ export function normalizeModelsConfig(
 									...model,
 									contextWindowSource: model.contextWindowSource ?? ("unknown" as const),
 								}
-							: model;
+							: { ...model };
+						delete normalized.automaticApi;
 						// User choices live in modelOverrides. Drop only the old computed model API;
 						// leaving it here would mask subsequent changes to the provider's default.
 						if (
@@ -152,6 +163,13 @@ export function normalizeModelsConfig(
 								legacyManagedInferenceApi(model.id, provider.headers?.["X-567-Group"] ?? "", provider.api)
 						)
 							delete normalized.api;
+						if (managedChat && !normalized.api && view !== "storage") {
+							const automatic = managedInferenceApi(normalized);
+							if (automatic) {
+								if (view === "runtime") normalized.api = automatic;
+								else normalized.automaticApi = automatic;
+							}
+						}
 						const context = resolveModelContext(normalized);
 						return context.capacity && context.source === "catalog"
 							? { ...normalized, contextWindow: context.capacity, contextWindowSource: context.source }
@@ -331,13 +349,35 @@ function normalizeExternalApiKeySource(value: string): string | undefined {
 }
 
 function rendererConfig(config: ModelsConfig): ModelsConfig {
-	const next = cloneModelsConfig(config);
+	const next = normalizeModelsConfig(cloneModelsConfig(config), undefined, undefined, "renderer");
 	for (const provider of Object.values(next.providers)) {
 		if (provider.credentialRef || (provider.apiKey && !normalizeExternalApiKeySource(provider.apiKey))) {
 			provider.apiKey = MASKED_MODEL_API_KEY;
 		}
 	}
 	return next;
+}
+
+function retainGatewayDeclarations(provider: ProviderConfig, current: ProviderConfig): void {
+	if (!provider.models?.length) return;
+	if (
+		provider.source === "template" &&
+		provider.modelsSyncedAt &&
+		(!current.modelsSyncedAt || provider.modelsSyncedAt > current.modelsSyncedAt)
+	)
+		return;
+	// Settings snapshots can predate a change in the route's accepted inputs or protocol.
+	const latest = new Map(current.models?.map((model) => [model.id, model]));
+	for (const model of provider.models) {
+		const saved = latest.get(model.id);
+		if (provider.baseUrl !== current.baseUrl || (saved && saved.modelId !== model.modelId)) {
+			delete model.officeInput;
+			delete model.gatewayApi;
+		} else if (saved) {
+			model.officeInput = saved.officeInput;
+			model.gatewayApi = saved.gatewayApi;
+		}
+	}
 }
 
 type PersistInputMode = "renderer" | "resolved";
@@ -481,7 +521,7 @@ export class ModelSettingsService {
 	}
 
 	async list(): Promise<ModelListResult> {
-		const config = await this.getConfig();
+		const config = normalizeModelsConfig(await this.getConfig(), undefined, undefined, "runtime");
 		return {
 			defaultModel:
 				config.defaultModel && !config.providers[config.defaultModel.split("/")[0]]?.disabled
@@ -497,12 +537,16 @@ export class ModelSettingsService {
 					hasApiKey: Boolean(provider.apiKey),
 					...(provider.icon === undefined ? {} : { icon: provider.icon }),
 					modelCount: provider.models?.length ?? 0,
-					models: (provider.models ?? []).map((model) => ({
-						id: model.id,
-						...(model.name === undefined ? {} : { name: model.name }),
-						...(model.api === undefined ? {} : { api: model.api }),
-						...(model.reasoning === undefined ? {} : { reasoning: model.reasoning }),
-					})),
+					models: (provider.models ?? []).map((model) => {
+						const override = provider.modelOverrides?.[model.id]?.api;
+						const api = typeof override === "string" ? override : model.api;
+						return {
+							id: model.id,
+							...(model.name === undefined ? {} : { name: model.name }),
+							...(api === undefined ? {} : { api }),
+							...(model.reasoning === undefined ? {} : { reasoning: model.reasoning }),
+						};
+					}),
 				})),
 		};
 	}
@@ -641,7 +685,9 @@ export class ModelSettingsService {
 
 		for (const [providerId, provider] of Object.entries(persisted.providers)) {
 			const currentProvider = current.providers[providerId];
+			for (const model of provider.models ?? []) delete model.automaticApi;
 			if (mode === "renderer" && currentProvider) {
+				retainGatewayDeclarations(provider, currentProvider);
 				// Parameter overrides have narrow serialized mutations of their own.
 				// A slower catalog refresh must not overwrite a newer save or revive a
 				// manual value after the user has restored automatic detection.

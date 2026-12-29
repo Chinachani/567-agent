@@ -1,5 +1,35 @@
 import type { ChangeCode, ChangeEntry, StatusGroups } from "./types";
 
+const UNTRACKED_LIMIT = 1000;
+
+/** Avoid allocating an array of every pathname just to decide whether to retry. */
+function* statusRecords(raw: string): Generator<string, void> {
+	let start = 0;
+	while (start < raw.length) {
+		const end = raw.indexOf("\0", start);
+		if (end < 0) {
+			yield raw.slice(start);
+			return;
+		}
+		yield raw.slice(start, end);
+		start = end + 1;
+	}
+}
+
+export function exceedsUntrackedLimit(raw: string): boolean {
+	let count = 0;
+	const records = statusRecords(raw);
+	for (const record of records) {
+		// A rename's original filename can itself start with "? ".
+		if (record.startsWith("2 ")) records.next();
+		else if (record.startsWith("? ")) {
+			count++;
+			if (count > UNTRACKED_LIMIT) return true;
+		}
+	}
+	return false;
+}
+
 /**
  * Map one porcelain XY letter to a display code. Copies (`C`) fold into `A` so
  * the letter `C` stays reserved for conflicts, and type changes (`T`) read as
@@ -36,11 +66,11 @@ function pushSides(groups: StatusGroups, xy: string, entry: Omit<ChangeEntry, "c
  * collapsed, because staging, unstaging and diffing all act on one side only.
  */
 export function parseStatus(raw: string): StatusGroups {
-	const tokens = raw.split("\0");
+	const records = statusRecords(raw);
 	const groups: StatusGroups = { conflict: [], staged: [], unstaged: [] };
-	for (let i = 0; i < tokens.length; i++) {
-		const token = tokens[i];
-		if (!token || token.length === 0) continue;
+	const directories: string[] = [];
+	let untracked = 0;
+	for (const token of records) {
 		const kind = token[0];
 		if (kind === "1") {
 			const parts = token.split(" ");
@@ -51,8 +81,7 @@ export function parseStatus(raw: string): StatusGroups {
 			const parts = token.split(" ");
 			const path = parts.slice(9).join(" ");
 			// The original path is the next NUL-separated token.
-			const origPath = tokens[i + 1] ?? "";
-			i += 1;
+			const origPath = records.next().value;
 			if (!path) continue;
 			pushSides(groups, parts[1] ?? "..", { path, origPath: origPath || undefined });
 		} else if (kind === "u") {
@@ -60,19 +89,36 @@ export function parseStatus(raw: string): StatusGroups {
 			const path = parts.slice(10).join(" ");
 			if (!path) continue;
 			groups.conflict.push({ path, code: "C" });
-		} else if (kind === "?") {
+		} else if (token.startsWith("? ")) {
+			// Even normal mode can return thousands of files directly under a tracked directory.
+			untracked++;
+			if (untracked > UNTRACKED_LIMIT) continue;
 			const path = token.slice(2);
 			if (!path) continue;
-			groups.unstaged.push({ path, code: "U" });
+			if (path.endsWith("/")) directories.push(path);
+			else groups.unstaged.push({ path, code: "U" });
 		}
 		// kind === "!" (ignored) is not requested; skip anything else.
+	}
+	if (directories.length || untracked > UNTRACKED_LIMIT) {
+		groups.untrackedSummary = { directories, truncated: untracked > UNTRACKED_LIMIT };
 	}
 	return groups;
 }
 
 /** Total number of rows across the three lists (a path may count twice). */
 export function countChanges(groups: StatusGroups): number {
-	return groups.conflict.length + groups.staged.length + groups.unstaged.length;
+	const folders = groups.untrackedSummary?.directories.length ?? 0;
+	return groups.conflict.length + groups.staged.length + groups.unstaged.length + folders;
+}
+
+/** Recheck the restore/delete split both at confirmation and when the queued write starts. */
+export function matchesDiscard(groups: StatusGroups, tracked: readonly string[], untracked: readonly string[]): boolean {
+	const worktree = new Map(groups.unstaged.map((entry) => [entry.path, entry.code]));
+	return (
+		tracked.every((path) => worktree.has(path) && worktree.get(path) !== "U") &&
+		untracked.every((path) => worktree.get(path) === "U")
+	);
 }
 
 /**
@@ -92,4 +138,15 @@ export function collapseByPath(groups: StatusGroups): ChangeEntry[] {
 	// Conflicts overwrite: an unmerged path must never read as a plain change.
 	for (const entry of groups.conflict) byPath.set(entry.path, entry);
 	return [...byPath.values()];
+}
+
+/** Files revealed by an expanded listing may have existed before the turn. */
+export function changesSince(baseline: StatusGroups, current: StatusGroups): ChangeEntry[] {
+	const prior = new Map(collapseByPath(baseline).map((entry) => [entry.path, entry.code]));
+	const summary = baseline.untrackedSummary;
+	return collapseByPath(current).filter(({ path, code }) => {
+		if (prior.get(path) === code) return false;
+		if (!summary || code !== "U") return true;
+		return !summary.truncated && !summary.directories.some((directory) => path.startsWith(directory));
+	});
 }

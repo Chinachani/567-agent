@@ -5,7 +5,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.agent567.android.app.ThemeMode
+import org.agent567.android.core.api.AppUpdateCheckResult
 import org.agent567.android.ui.i18n.Str
 import org.agent567.android.ui.theme.Agent567Theme
 import org.agent567.android.ui.me.AboutScreen
@@ -16,6 +18,51 @@ import kotlin.test.*
 @RunWith(AndroidJUnit4::class)
 class UpdateDownloadPanelTest {
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
+
+    private val update = AppUpdateCheckResult(
+        true, "v9.0.0", "v1.0.0", "新版说明",
+        "https://github.com/Chinachani/567-agent/releases/download/v9.0.0/567-agent-9.0.0.apk",
+        apkName = "567-agent-9.0.0.apk", apkSize = 4096, apkSha256 = "a".repeat(64),
+    )
+
+    @Test fun productionPromptStartsTheInAppDownloadInOneClick() {
+        var requested: AppUpdateCheckResult? = null
+        rule.setContent { Agent567Theme(ThemeMode.Light) {
+            AppUpdateDialog(update, onDownload = { requested = it }, onRecheck = { error("Already verified") }, onDismiss = {}, canInstall = true)
+        } }
+        rule.onNodeWithText(Str.updateRecheck).assertDoesNotExist()
+        rule.onNodeWithText(Str.githubDownloadPackage).performClick()
+        rule.runOnIdle { assertEquals(update, requested) }
+    }
+
+    @Test fun reopeningAboutWithOnlyAVersionRefreshesTheAssetAndOffersSaveOnlyOnTestBuilds() {
+        val cached = update.copy(apkUrl = null, apkName = null, apkSize = null, apkSha256 = null, releaseNotes = "")
+        var checks = 0
+        var saved = false
+        val downloads = object : UpdateDownloadActions {
+            override val state = MutableStateFlow(UpdateDownloadState())
+            override fun start(update: AppUpdateCheckResult) {
+                assertEquals(this@UpdateDownloadPanelTest.update, update)
+                state.value = UpdateDownloadState(UpdateDownloadPhase.Ready, update.latestVersion, 4096, 4096, saveOnly = true)
+            }
+            override fun pause() = error("Unexpected pause")
+            override fun resume() = error("Unexpected resume")
+            override fun install() = error("Unexpected installation")
+            override fun save() { saved = true }
+        }
+        rule.setContent { Agent567Theme(ThemeMode.Light) {
+            AboutScreen(onBack = {}, knownUpdate = cached, updateDownloads = downloads, onCheckUpdate = { callback ->
+                checks++
+                callback(update)
+            })
+        } }
+        rule.onNodeWithText(Str.updateRecheck).assertDoesNotExist()
+        rule.onNodeWithText(Str.updateReleaseSaveHint).assertIsDisplayed()
+        rule.onNodeWithText(Str.updateDownloadRelease).performClick()
+        rule.onNodeWithText(Str.updateDownloadInstall).assertDoesNotExist()
+        rule.onNodeWithText(Str.updateSaveApk).performScrollTo().performClick()
+        rule.runOnIdle { assertEquals(1, checks); assertTrue(saved) }
+    }
 
     @Test fun userPausesResumesThenChoosesInstallationFromTheProgressPanel() {
         val state = mutableStateOf(UpdateDownloadState(UpdateDownloadPhase.Downloading, "v9.0.0", 1024, 4096))

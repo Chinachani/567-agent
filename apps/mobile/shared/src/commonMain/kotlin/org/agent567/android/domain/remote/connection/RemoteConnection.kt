@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -144,6 +145,8 @@ class RemoteConnection(
                 }
             }
             transport.connect()
+            // The socket may finish opening after the caller has disconnected or switched devices.
+            check(_state.value != RemoteConnectionState.Closed) { "Remote connection closed while opening" }
             transport.send(
                 RemoteHello(
                     protocolVersion = REMOTE_PROTOCOL_VERSION,
@@ -159,7 +162,7 @@ class RemoteConnection(
                 mapOf("deviceId" to options.deviceId, "connectionId" to options.connectionId),
             )
         } catch (error: Throwable) {
-            _state.value = RemoteConnectionState.Failed
+            _state.update { if (it == RemoteConnectionState.Closed) it else RemoteConnectionState.Failed }
             withContext(NonCancellable) {
                 runCatching { incomingJob?.cancelAndJoin() }
                 incomingJob = null
@@ -283,11 +286,14 @@ class RemoteConnection(
         }
 
     private suspend fun handleFrame(frame: RemoteFrame) {
+        if (_state.value == RemoteConnectionState.Closed || _state.value == RemoteConnectionState.Failed) return
         when (frame) {
             is RemoteHelloAck -> {
                 if (frame.connectionId != options.connectionId) return
                 peerDeviceId = frame.peerDeviceId
-                _state.value = RemoteConnectionState.Online
+                _state.update {
+                    if (it == RemoteConnectionState.Connecting || it == RemoteConnectionState.Reconnecting) RemoteConnectionState.Online else it
+                }
                 logger.info(
                     "remote connection online",
                     mapOf("peerDeviceId" to frame.peerDeviceId, "connectionId" to options.connectionId),
@@ -366,7 +372,9 @@ class RemoteConnection(
                 "reconnectCount" to reconnectCount,
             ),
         )
-        _state.value = RemoteConnectionState.Reconnecting
+        _state.update {
+            if (it == RemoteConnectionState.Closed || it == RemoteConnectionState.Failed) it else RemoteConnectionState.Reconnecting
+        }
     }
 
     private suspend fun rejectPending(code: RemoteErrorCode, message: String) {

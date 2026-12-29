@@ -37,6 +37,33 @@ describe("InputBarAttachmentPreview", () => {
 		expect(onRemoveImage).toHaveBeenCalledWith("C:/diagram.png");
 	});
 
+	it("keeps the filename and reference visible and releases focus while the preview collapses", () => {
+		const preview = (open: boolean) => (
+			<InputBarAttachmentPreview
+				open={open}
+				renderContent
+				pendingMessageEdit={false}
+				pendingEditHint=""
+				cancelPendingEditLabel="Cancel edit"
+				appshotAttachment={null}
+				images={[{ path: "diagram", name: "diagram.png", url: "image-url", label: "Image 1" }]}
+				removeImageLabel="Remove image"
+				onCancelPendingEdit={vi.fn()}
+				onRemoveAppshot={vi.fn()}
+				onOpenImagePreview={vi.fn()}
+				onRemoveImage={vi.fn()}
+			/>
+		);
+		const view = render(preview(true));
+		expect(screen.getByText("Image 1")).toBeTruthy();
+		expect(screen.getByText("diagram.png")).toBeTruthy();
+		const remove = screen.getByRole("button", { name: "Remove image", description: "diagram.png" });
+		expect(remove.closest("[inert]")).toBeNull();
+		view.rerender(preview(false));
+		expect(remove.closest("[inert]")).toBe(view.container.firstElementChild);
+		expect(screen.queryByRole("button")).toBeNull();
+	});
+
 	it("retains the collapsing shell while its content is unmounted", () => {
 		const view = render(
 			<InputBarAttachmentPreview

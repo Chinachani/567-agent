@@ -8,7 +8,7 @@ export interface ManageSessionsMatch<T> {
  * 按标题做不区分大小写的子串过滤，保持原有顺序（侧栏的置顶 / 时间序）。
  * 管理会话要的是「快速找到并删掉」，子串比模糊匹配更可预期。
  */
-export function filterManageSessions<T extends { readonly label: string }>(
+export function filterManageSessions<T extends { readonly searchText: string }>(
 	items: readonly T[],
 	query: string,
 ): ManageSessionsMatch<T>[] {
@@ -16,7 +16,7 @@ export function filterManageSessions<T extends { readonly label: string }>(
 	if (!needle) return items.map((item) => ({ item, ranges: [] }));
 	const matches: ManageSessionsMatch<T>[] = [];
 	for (const item of items) {
-		const start = item.label.toLowerCase().indexOf(needle);
+		const start = item.searchText.indexOf(needle);
 		if (start >= 0) matches.push({ item, ranges: [{ start, end: start + needle.length }] });
 	}
 	return matches;

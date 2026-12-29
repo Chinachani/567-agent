@@ -6,6 +6,22 @@ import i18n from "i18next";
 import { getDefaultStore } from "jotai";
 import { confirmDialogAtom } from "@shared/store/atoms";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+const catalog = vi.hoisted(() => ({
+	groups: [
+		{ name: "art", models: ["image-a", "image-b"], imageModels: ["image-a", "image-b"] },
+		{ name: "chat", models: ["talk", "talk-fast", "old"], imageModels: ["old"] },
+		{ name: "otherChat", models: ["other-talk", "proxy/banana-pro/hd"], imageModels: [] },
+		{ name: "绘图专用", models: ["opaque"], imageModels: [] },
+	],
+	availableGroups: {
+		art: { ratio: 1 },
+		chat: { ratio: 1 },
+		otherChat: { ratio: 1 },
+		绘图专用: { ratio: 1 },
+		newChat: { ratio: 1 },
+		newArt: { ratio: 1 },
+	},
+}));
 const api = vi.hoisted(() => ({
 	setImageGroup: vi.fn(),
 	removeGroup: vi.fn(),
@@ -25,21 +41,9 @@ vi.mock("../../api567/hooks/useApi567", () => ({
 			activeModel: api.modelName,
 			imageGroup: "chat",
 			imageModel: "old",
-			groups: [
-				{ name: "art", models: ["image-a", "image-b"], imageModels: ["image-a", "image-b"] },
-				{ name: "chat", models: ["talk", "talk-fast", "old"], imageModels: ["old"] },
-				{ name: "otherChat", models: ["other-talk", "proxy/banana-pro/hd"], imageModels: [] },
-				{ name: "绘图专用", models: ["opaque"], imageModels: [] },
-			],
+			groups: catalog.groups,
 		},
-		availableGroups: {
-			art: { ratio: 1 },
-			chat: { ratio: 1 },
-			otherChat: { ratio: 1 },
-			绘图专用: { ratio: 1 },
-			newChat: { ratio: 1 },
-			newArt: { ratio: 1 },
-		},
+		availableGroups: catalog.availableGroups,
 		groupsLoadState: {},
 		...api,
 	}),
@@ -217,6 +221,40 @@ it("requires confirmation before removing a group", async () => {
 	expect(api.removeGroup).toHaveBeenCalledWith("art");
 });
 
+it("refreshes the visible matches and selection when the catalog changes during search", async () => {
+	const user = userEvent.setup();
+	const { rerender } = render(<Api567GroupsSection config={{ providers: {} }} />);
+	const search = screen.getByRole("searchbox", { name: "搜索分组或模型" });
+	await user.type(search, "talk-fast");
+	await user.click(screen.getByRole("button", { name: "查看 chat 的模型" }));
+	const original = catalog.groups;
+	try {
+		catalog.groups = original.map((group) => (group.name === "chat" ? { ...group, models: ["talk"] } : group));
+		rerender(<Api567GroupsSection config={{ providers: {} }} />);
+		expect(screen.getByText("没有匹配的分组或模型")).toBeTruthy();
+		catalog.groups = original.map((group) => (group.name === "chat" ? { ...group, models: ["talk-fast-v2"] } : group));
+		rerender(<Api567GroupsSection config={{ providers: {} }} />);
+		expect(screen.getByRole("button", { name: "talk-fast-v2" })).toBeTruthy();
+		expect(screen.queryByRole("button", { name: "talk-fast" })).toBeNull();
+	} finally {
+		catalog.groups = original;
+	}
+});
+
+it("combines group words with one model at a time and picks the original ID after full-width input", async () => {
+	const user = userEvent.setup();
+	render(<Api567GroupsSection config={{ providers: {} }} />);
+	const search = screen.getByRole("searchbox", { name: "搜索分组或模型" });
+	await user.type(search, "ＣＨＡＴ　ＦＡＳＴ");
+	await user.click(screen.getByRole("button", { name: "查看 chat 的模型" }));
+	expect(screen.queryByRole("button", { name: "talk" })).toBeNull();
+	await user.type(search, " old");
+	expect(screen.getByText("没有匹配的分组或模型")).toBeTruthy();
+	await user.keyboard("{Backspace}{Backspace}{Backspace}");
+	await user.click(screen.getByRole("button", { name: "talk-fast" }));
+	expect(api.setActiveGroup).toHaveBeenCalledWith("chat", "talk-fast");
+});
+
 it("finds a group by model ID, keeps selection actions and restores all groups after clearing", async () => {
 	api.setImageGroup.mockResolvedValue({ success: true });
 	api.setImageModel.mockResolvedValue({ success: true });
@@ -226,6 +264,11 @@ it("finds a group by model ID, keeps selection actions and restores all groups a
 	await user.type(search, "IMAGE-A");
 	expect(screen.queryByRole("button", { name: "查看 chat 的模型" })).toBeNull();
 	await user.click(screen.getByRole("button", { name: "查看 art 的模型" }));
+	expect(screen.queryByRole("button", { name: "image-b" })).toBeNull();
+	await user.clear(search);
+	expect(screen.getByRole("button", { name: "image-b" })).toBeTruthy();
+	await user.type(search, "art image-a");
+	expect(screen.queryByRole("button", { name: "image-b" })).toBeNull();
 	await user.click(screen.getByRole("button", { name: "image-a" }));
 	expect(api.setImageGroup).toHaveBeenCalledWith("art");
 	await user.clear(search);

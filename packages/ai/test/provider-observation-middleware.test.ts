@@ -155,14 +155,18 @@ describe("provider observation middleware", () => {
 			await request.options?.fetch?.("https://provider.test/chat?api_key=secret", {
 				method: "POST",
 				headers: { authorization: "Bearer secret", "x-trace": "visible" },
-				body: JSON.stringify({ password: "secret", prompt: "hello" }),
+				body: JSON.stringify({ password: "secret", prompt: "hello", file: { file_data: "private" } }),
 			});
 		});
 
 		const wire = observations[0]?.request.wire?.[0];
 		expect(wire?.request.url).toContain("api_key=%5BREDACTED%5D");
 		expect(wire?.request.headers).toMatchObject({ authorization: "[REDACTED]", "x-trace": "visible" });
-		expect(wire?.request.body).toEqual({ password: "[REDACTED]", prompt: "hello" });
+		expect(wire?.request.body).toEqual({
+			password: "[REDACTED]",
+			prompt: "hello",
+			file: { file_data: "[REDACTED]" },
+		});
 		expect(wire?.response?.body).toEqual({ access_token: "[REDACTED]", result: "ok" });
 	});
 

@@ -82,7 +82,11 @@ function sessionListsEqual(a: readonly SessionInfo[], b: readonly SessionInfo[])
 			left.name !== right.name ||
 			left.firstMessage !== right.firstMessage ||
 			left.modifiedAt !== right.modifiedAt ||
-			left.cwd !== right.cwd
+			left.cwd !== right.cwd ||
+			left.access?.readHistory !== right.access?.readHistory ||
+			left.access?.resume !== right.access?.resume ||
+			left.access?.rename !== right.access?.rename ||
+			left.access?.delete !== right.access?.delete
 		) {
 			return false;
 		}

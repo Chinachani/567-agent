@@ -1,6 +1,6 @@
 import { i18n } from "@shared/i18n";
 import { readPreference, writePreference } from "@shared/lib/local-preferences";
-import { useAtomValue, useSetAtom } from "jotai";
+import { useAtomValue, useSetAtom, useStore } from "jotai";
 import { useCallback, useEffect, useMemo } from "react";
 import type { DesktopThemeSnapshot } from "../../../preload/api-types/theme";
 import { cursorStyleAtom, resolvedThemeAtom, type ThemeMode, themeModeAtom, themeNameAtom } from "../store/atoms";
@@ -12,6 +12,7 @@ import {
 	resolveThemeMode,
 	THEME_STORAGE_KEY,
 	type ThemeTransitionOptions,
+	whenThemeRevealed,
 	withThemeTransition,
 } from "../theme/apply";
 import { getStoredCursorStyle, setStoredCursorStyle } from "../theme/cursor";
@@ -50,42 +51,43 @@ export interface ThemeActions {
  * 根布局、桥接器等只需要发起切换的调用方不会再因主题变化整棵重渲染。
  */
 export function useThemeActions(): ThemeActions {
-	const setModeAtom = useSetAtom(themeModeAtom);
-	const setResolved = useSetAtom(resolvedThemeAtom);
-	const setThemeNameAtom = useSetAtom(themeNameAtom);
+	const store = useStore();
+
+	// 快速切换时浏览器可能跳过上一次快照。最后一次更新需同时提交模式与配色。
+	const applySelection = useCallback(
+		(mode: ThemeMode, name: string, options?: ThemeTransitionOptions) => {
+			withThemeTransition(() => {
+				// 已在自动模式时沿用原生校正结果，切配色不能退回 matchMedia 的预估值。
+				const resolved =
+					mode === "auto" && store.get(themeModeAtom) === "auto"
+						? store.get(resolvedThemeAtom)
+						: resolveThemeMode(mode);
+				store.set(themeModeAtom, mode);
+				store.set(themeNameAtom, name);
+				store.set(resolvedThemeAtom, resolved);
+				applyTheme(resolved, name);
+			}, options);
+		},
+		[store],
+	);
 
 	const setMode = useCallback(
-		(newMode: ThemeMode, transitionOptions?: ThemeTransitionOptions, themeNameOverride?: string): Promise<void> => {
+		(newMode: ThemeMode, options?: ThemeTransitionOptions, themeNameOverride?: string): Promise<void> => {
 			writePreference(MODE_STORAGE_KEY, newMode);
-			const resolved = resolveThemeMode(newMode);
-			const nextThemeName = resolveThemeId(
-				themeNameOverride ?? readPreference(THEME_STORAGE_KEY) ?? DEFAULT_THEME_ID,
-			);
-
-			// 页面颜色必须立即响应点击；nativeTheme / vibrancy 通过唯一的控制器异步跟进。
-			withThemeTransition(() => {
-				setModeAtom(newMode);
-				setResolved(resolved);
-				applyTheme(resolved, nextThemeName);
-			}, transitionOptions);
+			const name = resolveThemeId(themeNameOverride ?? readPreference(THEME_STORAGE_KEY) ?? DEFAULT_THEME_ID);
+			applySelection(newMode, name, options);
 			return Promise.resolve();
 		},
-		[setModeAtom, setResolved],
+		[applySelection],
 	);
 
 	const setThemeName = useCallback(
-		(name: string, transitionOptions?: ThemeTransitionOptions) => {
+		(name: string, options?: ThemeTransitionOptions) => {
 			const nextName = resolveThemeId(name);
-			const appliedMode = document.documentElement.getAttribute("data-mode");
-			const resolved =
-				appliedMode === "light" || appliedMode === "dark" ? appliedMode : resolveThemeMode(getStoredThemeMode());
 			writePreference(THEME_STORAGE_KEY, nextName);
-			withThemeTransition(() => {
-				setThemeNameAtom(nextName);
-				applyTheme(resolved, nextName);
-			}, transitionOptions);
+			applySelection(getStoredThemeMode(), nextName, options);
 		},
-		[setThemeNameAtom],
+		[applySelection],
 	);
 
 	return useMemo(() => ({ setMode, setThemeName }), [setMode, setThemeName]);
@@ -112,44 +114,44 @@ export function useThemeController(): void {
 	// auto 模式再用原生结果校正 matchMedia 的同步预估。
 	useEffect(() => {
 		let cancelled = false;
-		async function syncWithNative() {
-			if (mode !== "auto") {
-				setResolved(mode);
-				await window.agent567.theme.set(mode).catch(() => {});
-				return;
-			}
+		if (mode !== "auto") {
+			setResolved(mode);
+			// 原生外观翻转会触发整窗样式重算，避开揭示动画。
+			void whenThemeRevealed().then(() => {
+				if (!cancelled) void window.agent567.theme.set(mode).catch(() => {});
+			});
+			return () => {
+				cancelled = true;
+			};
+		}
 
-			await window.agent567.theme.set("system").catch(() => {});
-			let resolved: ResolvedMode;
-			try {
-				const native = await window.agent567.theme.getNative();
-				resolved = native.shouldUseDarkColors ? "dark" : "light";
-			} catch {
-				resolved = resolveThemeMode("auto");
-			}
+		function applyNative(resolved: ResolvedMode) {
 			if (cancelled || getStoredThemeMode() !== "auto") return;
 			const currentTheme = resolveThemeId(readPreference(THEME_STORAGE_KEY) ?? DEFAULT_THEME_ID);
 			setResolved(resolved);
 			applyTheme(resolved, currentTheme);
 		}
-		void syncWithNative();
+
+		let nativeChanged = false;
+		const unsubscribe = window.agent567.theme.onNativeChanged((info) => {
+			nativeChanged = true;
+			applyNative(info.shouldUseDarkColors ? "dark" : "light");
+		});
+		async function followSystem() {
+			await window.agent567.theme.set("system").catch(() => {});
+			if (cancelled) return;
+			// 查询发出后收到的系统通知比查询结果更新。
+			nativeChanged = false;
+			const native = await window.agent567.theme.getNative().catch(() => null);
+			if (nativeChanged) return;
+			applyNative(native ? (native.shouldUseDarkColors ? "dark" : "light") : resolveThemeMode("auto"));
+		}
+		void followSystem();
 		return () => {
 			cancelled = true;
+			unsubscribe();
 		};
 	}, [mode, setResolved]);
-
-	// 监听原生主题变化（auto 模式下才响应）。
-	useEffect(() => {
-		const unsubscribe = window.agent567.theme.onNativeChanged((info) => {
-			const current = getStoredThemeMode();
-			if (current !== "auto") return;
-			const r: ResolvedMode = info.shouldUseDarkColors ? "dark" : "light";
-			const currentTheme = resolveThemeId(readPreference(THEME_STORAGE_KEY) ?? DEFAULT_THEME_ID);
-			setResolved(r);
-			applyTheme(r, currentTheme);
-		});
-		return unsubscribe;
-	}, [setResolved]);
 
 	useEffect(() => {
 		return window.agent567.theme.onModeRequested(({ mode: requestedMode }) => {

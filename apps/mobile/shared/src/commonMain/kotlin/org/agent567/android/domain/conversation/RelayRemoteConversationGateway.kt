@@ -54,7 +54,6 @@ import org.agent567.android.core.model.ChatStreamEvent
 import org.agent567.android.core.model.ChatRole
 import org.agent567.android.core.model.RemoteGeneratedImageRef
 import org.agent567.android.core.model.LlmModel
-import org.agent567.android.core.model.GroupModelKind
 import org.agent567.android.core.model.catalogOutputKind
 import org.agent567.android.core.model.isImageOnlyGroup
 import org.agent567.android.core.model.TokenUsage
@@ -80,6 +79,10 @@ import org.agent567.android.domain.remote.protocol.RemoteErrorCode
 import org.agent567.android.domain.remote.protocol.RemoteRequestMethod
 import org.agent567.android.domain.conversation.RemoteSessionModelCatalog
 import org.agent567.android.domain.session.MessageStatus
+import org.agent567.android.domain.session.RemoteFilesUnsupportedException
+import org.agent567.android.domain.session.RemoteSessionFile
+import org.agent567.android.domain.session.RemoteSessionFileChunk
+import org.agent567.android.domain.session.copyRemoteOriginal
 
 private val RECONNECT_DELAYS_MS = listOf(1_000L, 2_000L, 5_000L, 10_000L, 30_000L)
 private const val EVENT_REPLAY_WAIT_MS = 5_000L
@@ -167,6 +170,7 @@ class RelayRemoteConversationGateway(
         val oldReconnectJob = reconnectJob
         reconnectJob = null
         oldReconnectJob?.cancelAndJoin()
+        if (generation != connectionGeneration) return false
         while (reconnectWake.tryReceive().isSuccess) { /* discard wakes for the previous connection */ }
         activeTargets = targets.distinct()
         pairingTargets = pairedTargets
@@ -180,6 +184,7 @@ class RelayRemoteConversationGateway(
         metricsJob?.cancel()
         metricsJob = null
         old?.close()
+        if (generation != connectionGeneration) return false
         rememberEventCursor(old, connectionTarget)
         var selectedTarget: String? = null
         var selectedConnection: RemoteConnection? = null
@@ -190,6 +195,7 @@ class RelayRemoteConversationGateway(
             val targetKind = remoteTargetKind(candidate)
             val maxAttempts = if (targetKind == "lan") 2 else 1
             for (retry in 0 until maxAttempts) {
+                if (generation != connectionGeneration) return false
                 attemptNumber += 1
                 var phase = "websocket_connect"
                 val next = createConnection(normalizeRelayUrl(candidate), candidate)
@@ -204,6 +210,7 @@ class RelayRemoteConversationGateway(
                         ?: throw RemoteConversationException("连接桌面设备超时")
                     phase = "hello_ack"
                     waitUntilOnline(next)
+                    if (generation != connectionGeneration || connection !== next) return false
                     PlatformRemoteLogger.info(
                         "remote connection attempt succeeded",
                         mapOf("attempt" to attemptNumber, "target" to targetKind, "retry" to retry),
@@ -231,6 +238,7 @@ class RelayRemoteConversationGateway(
                         ),
                     )
                     runCatching { next.close() }
+                    if (generation != connectionGeneration) return false
                     if (retry + 1 < maxAttempts && isLanStartupRace(error)) delay(LAN_STARTUP_RETRY_DELAY_MS)
                     else break
                 }
@@ -244,11 +252,14 @@ class RelayRemoteConversationGateway(
             throw pinMismatch ?: lastFailure ?: RemoteConversationException("无法连接桌面设备")
         }
         val target = usePairedResumeTarget(requireNotNull(selectedTarget), notify = true)
+        if (generation != connectionGeneration || connection !== next) return false
         val url = normalizeRelayUrl(target)
         observeConnection(next, target, generation, reconnectEnabled = true)
-        val snapshot = next.snapshot()
         val connectedAtEpochMs = now()
         val diagnostics = requestDiagnostics(next)
+        // Diagnostics can finish after a disconnect. Publish the latest state, even on the first frame.
+        val snapshot = next.snapshot()
+        if (generation != connectionGeneration || connection !== next) return false
         _devices.value =
             listOf(
                 DesktopDevice(
@@ -256,10 +267,10 @@ class RelayRemoteConversationGateway(
                     name = snapshot.peerDeviceId ?: "Desktop",
                     osLabel = diagnostics?.osLabel ?: "Desktop",
                     host = url,
-                    status = DeviceStatus.Online,
+                    status = if (snapshot.state == RemoteConnectionState.Online) DeviceStatus.Online else DeviceStatus.Connecting,
                     channel = ConnectChannel.Remote,
                     temporary = mobileDeviceId == null,
-                    latencyMs = next.snapshot().lastRttMs?.toIntOrNull(),
+                    latencyMs = snapshot.lastRttMs?.toIntOrNull(),
                     connectedDuration = org.agent567.android.ui.formatting.formatElapsedDuration(now() - connectedAtEpochMs),
                     activeConversation = diagnostics?.activeConversation,
                     cpu = diagnostics?.cpu,
@@ -278,6 +289,7 @@ class RelayRemoteConversationGateway(
                     nextDiagnosticsAt = now() + METRICS_DIAGNOSTICS_INTERVAL_MS
                 }
                 val latest = current.snapshot()
+                if (generation != connectionGeneration || connection !== current) break
                 _devices.updateMetrics(
                     connectedDuration = org.agent567.android.ui.formatting.formatElapsedDuration(now() - connectedAtEpochMs),
                     latencyMs = latest.lastRttMs?.toIntOrNull(),
@@ -291,6 +303,7 @@ class RelayRemoteConversationGateway(
 
     override suspend fun disconnect(deviceId: String) {
         connectionGeneration += 1
+        val generation = connectionGeneration
         activeTargets = emptyList()
         pairingTargets = emptyList()
         pairedMobileDeviceId = null
@@ -298,6 +311,7 @@ class RelayRemoteConversationGateway(
         val oldReconnectJob = reconnectJob
         reconnectJob = null
         oldReconnectJob?.cancelAndJoin()
+        if (generation != connectionGeneration) return
         while (reconnectWake.tryReceive().isSuccess) { /* discard wakes for the previous connection */ }
         deviceStatusJob?.cancel()
         deviceStatusJob = null
@@ -306,6 +320,7 @@ class RelayRemoteConversationGateway(
         metricsJob?.cancel()
         metricsJob = null
         connection?.close()
+        if (generation != connectionGeneration) return
         connection = null
         remoteSessionIds.clear()
         eventCursors.value = emptyMap()
@@ -793,14 +808,22 @@ class RelayRemoteConversationGateway(
         return remoteId to parseModelCatalog(response["modelCatalog"])
     }
 
-    private suspend fun openModelSession(
+    private suspend fun openRemoteSession(
         localSessionId: String,
         remoteSessionId: String,
+        requiredMethod: String? = null,
     ): Pair<RemoteConnection, String>? {
         val active = connection ?: return null
+        val generation = connectionGeneration
         if (active.state.value != RemoteConnectionState.Online) return null
+        if (requiredMethod != null && !active.supportsPeerMethod(requiredMethod)) {
+            val catalog = active.request(RemoteRequestMethod.SessionList) as? JsonObject ?: return null
+            if (connection !== active || connectionGeneration != generation) return null
+            updatePeerSupportedMethods(active, catalog)
+            if (!active.supportsPeerMethod(requiredMethod)) return null
+        }
         val opened = active.request(method = RemoteRequestMethod.SessionOpen, sessionId = remoteSessionId)
-        if (connection !== active) return null
+        if (connection !== active || connectionGeneration != generation) return null
         val resolvedId = (opened as? JsonObject)?.get("sessionId")?.jsonPrimitive?.contentOrNull ?: remoteSessionId
         remoteSessionIds[localSessionId] = resolvedId
         return active to resolvedId
@@ -810,7 +833,7 @@ class RelayRemoteConversationGateway(
         localSessionId: String,
         remoteSessionId: String,
     ): RemoteSessionModelCatalog? {
-        val (active, resolvedId) = openModelSession(localSessionId, remoteSessionId) ?: return null
+        val (active, resolvedId) = openRemoteSession(localSessionId, remoteSessionId) ?: return null
         return readModelCatalog(active, resolvedId)
     }
 
@@ -848,7 +871,7 @@ class RelayRemoteConversationGateway(
         modelKey: String,
         level: JsonPrimitive?,
     ): RemoteSessionModelCatalog? {
-        val (active, resolvedId) = openModelSession(localSessionId, remoteSessionId) ?: return null
+        val (active, resolvedId) = openRemoteSession(localSessionId, remoteSessionId) ?: return null
         // Older desktops accept session.model.select but silently ignore reasoningLevel.
         // Kotlin null omits the field, while JsonNull explicitly restores the default.
         if (level != null) {
@@ -879,19 +902,29 @@ class RelayRemoteConversationGateway(
         return result.takeIf { applied == JsonPrimitive(model.defaultReasoningLevel ?: "off") }
     }
 
-    private suspend fun sessionExtensionRequest(localSessionId: String, remoteSessionId: String, name: String, payload: JsonObject? = null): JsonObject? {
-        val active = connection ?: throw RemoteConversationException("电脑连接已断开，请重新连接")
-        if (active.state.value != RemoteConnectionState.Online) throw RemoteConversationException("电脑连接已断开，请重新连接")
-        if (!active.supportsPeerMethod(name)) {
-            val catalog = active.request(RemoteRequestMethod.SessionList) as? JsonObject
-            updatePeerSupportedMethods(active, catalog ?: return null)
-            if (!active.supportsPeerMethod(name)) return null
+    private suspend fun sessionExtensionRequest(
+        localSessionId: String,
+        remoteSessionId: String,
+        name: String,
+        payload: JsonObject? = null,
+    ): JsonObject? {
+        if (connection?.state?.value != RemoteConnectionState.Online) {
+            throw RemoteConversationException("电脑连接已断开，请重新连接")
         }
-        val opened = active.request(RemoteRequestMethod.SessionOpen, sessionId = remoteSessionId) as? JsonObject
-        val resolved = opened?.get("sessionId")?.jsonPrimitive?.contentOrNull ?: remoteSessionId
-        remoteSessionIds[localSessionId] = resolved
+        val (active, resolved) = openRemoteSession(localSessionId, remoteSessionId, name) ?: return null
+        return active.requestExtension(resolved, name, payload)
+    }
+
+    private suspend fun RemoteConnection.requestExtension(
+        sessionId: String,
+        name: String,
+        payload: JsonObject?,
+    ): JsonObject? {
         // Reuse the established envelope; legacy blind relays validate the outer method.
-        val response = active.request(RemoteRequestMethod.SessionContext, buildJsonObject { put("extensionMethod", name); if (payload != null) put("payload", payload) }, resolved, timeoutMs = 30_000) as? JsonObject
+        val response = request(RemoteRequestMethod.SessionContext, buildJsonObject {
+            put("extensionMethod", name)
+            if (payload != null) put("payload", payload)
+        }, sessionId, timeoutMs = 30_000) as? JsonObject
         val extensionError = response?.get("extensionError") as? JsonObject
         if (extensionError != null) {
             throw RemoteRequestException(RemoteError(
@@ -914,12 +947,49 @@ class RelayRemoteConversationGateway(
         return page
     }
 
-    override suspend fun readDesktopFileChunk(localSessionId: String, remoteSessionId: String, path: String, offset: Int, length: Int, modifiedAt: Double?): org.agent567.android.domain.session.RemoteSessionFileChunk? {
+    override suspend fun readDesktopFileChunk(
+        localSessionId: String,
+        remoteSessionId: String,
+        path: String,
+        offset: Int,
+        length: Int,
+        modifiedAt: Double?,
+    ): RemoteSessionFileChunk? {
         val response = sessionExtensionRequest(localSessionId, remoteSessionId, "file.read", buildJsonObject {
-            put("path", path); put("offset", offset); put("length", length)
+            put("path", path)
+            put("offset", offset)
+            put("length", length)
             if (modifiedAt != null) put("modifiedAt", modifiedAt)
         }) ?: return null
-        return contextWorkspaceJson.decodeFromJsonElement(org.agent567.android.domain.session.RemoteSessionFileChunk.serializer(), response)
+        return contextWorkspaceJson.decodeFromJsonElement(RemoteSessionFileChunk.serializer(), response)
+    }
+
+    override suspend fun saveDesktopOriginal(
+        localSessionId: String,
+        remoteSessionId: String,
+        file: RemoteSessionFile,
+        write: suspend (ByteArray) -> Unit,
+    ) {
+        val generation = connectionGeneration
+        val (active, resolved) = openRemoteSession(localSessionId, remoteSessionId, "file.read")
+            ?: throw RemoteFilesUnsupportedException()
+        fun checkTarget() {
+            if (active !== connection || generation != connectionGeneration ||
+                active.state.value != RemoteConnectionState.Online || remoteSessionIds[localSessionId] != resolved
+            ) throw RemoteConversationException(Str.uploadDisconnected)
+        }
+        copyRemoteOriginal(file, write) { offset, length ->
+            checkTarget()
+            val response = active.requestExtension(resolved, "file.read", buildJsonObject {
+                put("path", file.path)
+                put("offset", offset)
+                put("length", length)
+                put("original", true)
+                put("modifiedAt", file.modifiedAt)
+            }) ?: throw RemoteFilesUnsupportedException()
+            checkTarget()
+            contextWorkspaceJson.decodeFromJsonElement(RemoteSessionFileChunk.serializer(), response)
+        }
     }
 
     override suspend fun readDesktopWorkbench(localSessionId: String, remoteSessionId: String) =
@@ -1544,20 +1614,30 @@ class RelayRemoteConversationGateway(
         }
     }
 
-    override suspend fun uploadDesktopFile(deviceId: String, remoteSessionId: String, file: RemotePromptFileAttachment, onProgress: (Int, Int) -> Unit): String {
+    override suspend fun uploadDesktopFile(
+        deviceId: String,
+        remoteSessionId: String,
+        file: RemoteUploadSource,
+        onProgress: (Int, Int) -> Unit,
+    ): String {
         val active = connection ?: throw RemoteConversationException(Str.uploadDisconnected)
-        if (active.state.value != RemoteConnectionState.Online || active.snapshot().peerDeviceId != deviceId) throw RemoteConversationException(Str.uploadDisconnected)
         val generation = connectionGeneration
+        suspend fun checkTarget() {
+            if (active !== connection || generation != connectionGeneration ||
+                active.state.value != RemoteConnectionState.Online || active.snapshot().peerDeviceId != deviceId
+            ) throw RemoteConversationException(Str.uploadDisconnected)
+        }
+        checkTarget()
         if (!active.supportsPeerMethod("session.file.transfer.finish")) {
-            val catalog = active.request(RemoteRequestMethod.SessionList) as? JsonObject ?: throw org.agent567.android.domain.session.RemoteFilesUnsupportedException()
+            val catalog = active.request(RemoteRequestMethod.SessionList) as? JsonObject
+                ?: throw org.agent567.android.domain.session.RemoteFilesUnsupportedException()
             updatePeerSupportedMethods(active, catalog)
         }
-        if (!active.supportsPeerMethod("session.file.transfer.finish")) throw org.agent567.android.domain.session.RemoteFilesUnsupportedException()
-        if (active !== connection || generation != connectionGeneration) throw RemoteConversationException(Str.uploadDisconnected)
-        return transferPromptAttachment(active, remoteSessionId, file.fileName, file.mimeType, file.bytes, standalone = true) { done, total ->
-            if (active !== connection || generation != connectionGeneration) throw RemoteConversationException(Str.uploadDisconnected)
-            onProgress(done, total)
+        if (!active.supportsPeerMethod("session.file.transfer.finish")) {
+            throw org.agent567.android.domain.session.RemoteFilesUnsupportedException()
         }
+        checkTarget()
+        return active.sendAttachment(remoteSessionId, file, standalone = true, onProgress, ::checkTarget)
     }
 
     private suspend fun transferPromptAttachment(
@@ -1566,90 +1646,7 @@ class RelayRemoteConversationGateway(
         fileName: String,
         mimeType: String,
         bytes: ByteArray,
-        standalone: Boolean = false,
-        onProgress: (Int, Int) -> Unit = { _, _ -> },
-    ): String {
-        if (!active.supportsPeerMethod("session.attachment.transfer.start")) {
-            throw RemoteConversationException("当前电脑端不支持接收手机附件，请更新桌面端后重试")
-        }
-        if (bytes.isEmpty() || bytes.size > PROMPT_ATTACHMENT_MAX_BYTES) {
-            throw RemoteConversationException("附件为空或超过 12 MB，请压缩后重试")
-        }
-        val transferId = "mobile-attachment-${now()}-${++migrationTransferCounter}"
-        val digest = sha256MigrationArchive(bytes)
-        val activeSessionId = sessionId
-        try {
-            active.request(
-                method = RemoteRequestMethod.SessionAttachmentTransferStart,
-                payload = buildJsonObject {
-                    put("transferId", transferId)
-                    if (standalone) put("purpose", "file")
-                    put("fileName", fileName)
-                    put("mimeType", mimeType)
-                    put("totalBytes", bytes.size)
-                    put("sha256", digest)
-                },
-                sessionId = activeSessionId,
-                timeoutMs = PROMPT_ATTACHMENT_REQUEST_TIMEOUT_MS,
-            )
-            var offset = 0
-            var index = 0
-            onProgress(0, bytes.size)
-            while (offset < bytes.size) {
-                val end = minOf(offset + PROMPT_ATTACHMENT_CHUNK_BYTES, bytes.size)
-                val chunk = bytes.copyOfRange(offset, end)
-                val encoded = try {
-                    Base64.encode(chunk)
-                } finally {
-                    chunk.fill(0)
-                }
-                active.request(
-                    method = RemoteRequestMethod.SessionAttachmentTransferChunk,
-                    payload = buildJsonObject {
-                        put("transferId", transferId)
-                        put("index", index)
-                        put("dataBase64", encoded)
-                    },
-                    sessionId = activeSessionId,
-                    timeoutMs = PROMPT_ATTACHMENT_REQUEST_TIMEOUT_MS,
-                )
-                offset = end
-                index += 1
-                onProgress(offset, bytes.size)
-            }
-            val result = active.request(
-                method = if (standalone) RemoteRequestMethod.SessionContext else RemoteRequestMethod.SessionAttachmentTransferFinish,
-                payload = if (standalone) buildJsonObject {
-                    put("extensionMethod", "session.file.transfer.finish")
-                    put("payload", buildJsonObject { put("transferId", transferId) })
-                } else buildJsonObject { put("transferId", transferId) },
-                sessionId = activeSessionId,
-                timeoutMs = PROMPT_ATTACHMENT_REQUEST_TIMEOUT_MS,
-            ) as? JsonObject
-            if (standalone) {
-                val path = result?.stringValue("path") ?: throw RemoteConversationException(Str.uploadUnconfirmed)
-                val prefix = ".567agent/remote-attachments/"
-                val name = path.removePrefix(prefix)
-                require(path.startsWith(prefix) && name.isNotBlank() && name.length <= 256 && name !in setOf(".", "..") && name.none { it == '/' || it == '\\' || it.code < 32 })
-                require(result.intValue("sizeBytes") == bytes.size)
-                return path
-            }
-            return result?.stringValue("attachmentId")
-                ?: throw RemoteConversationException("电脑端没有确认收到附件，请重新发送")
-        } catch (error: Throwable) {
-            withContext(NonCancellable) {
-                runCatching {
-                    active.request(
-                        method = RemoteRequestMethod.SessionAttachmentTransferCancel,
-                        payload = buildJsonObject { put("transferId", transferId) },
-                        sessionId = activeSessionId,
-                        timeoutMs = 1_000,
-                    )
-                }
-            }
-            throw error
-        }
-    }
+    ): String = active.sendAttachment(sessionId, RemoteUploadSource.fromBytes(fileName, mimeType, bytes), standalone = false)
 
     @OptIn(ExperimentalEncodingApi::class)
     private fun decodePromptImage(value: String): ByteArray {
@@ -1709,9 +1706,10 @@ class RelayRemoteConversationGateway(
 
     private suspend fun waitUntilOnline(connection: RemoteConnection) {
         val connected = withTimeoutOrNull(3_000) {
-            connection.state.first { it == RemoteConnectionState.Online }
+            connection.state.first { it != RemoteConnectionState.Connecting && it != RemoteConnectionState.Idle }
         }
         if (connected == null) throw RemoteConversationException("等待桌面连接超时")
+        if (connected != RemoteConnectionState.Online) throw RemoteConversationException("桌面连接已断开")
     }
 
     private suspend fun requestDiagnostics(connection: RemoteConnection): DeviceDiagnostics? {
@@ -1785,7 +1783,7 @@ internal fun parseModelCatalog(element: JsonElement?): RemoteSessionModelCatalog
                 providerId.removePrefix("567api_")
             } else providerName
         if (isImageOnlyGroup(providerId) || isImageOnlyGroup(groupName) || isImageOnlyGroup(providerName) ||
-            model.catalogOutputKind(id.substringAfter('/')) == GroupModelKind.ImageOnly
+            !model.catalogOutputKind(id.substringAfter('/')).supportsChat
         ) return@mapNotNull null
         val input = (model["input"] as? JsonArray).orEmpty().mapNotNull { it.catalogString() }
         val reasoningLevels = (model["reasoningLevels"] as? JsonArray).orEmpty().mapNotNull { it.catalogString() }
@@ -1973,9 +1971,6 @@ private const val REMOTE_HISTORY_PAGE_TIMEOUT_MS = 30_000L
 private const val REMOTE_IMAGE_MAX_BYTES = 12 * 1024 * 1024
 private const val REMOTE_IMAGE_CHUNK_TIMEOUT_MS = 15_000L
 private const val REMOTE_PROMPT_SUGGESTIONS_TIMEOUT_MS = 60_000L
-private const val PROMPT_ATTACHMENT_MAX_BYTES = 12 * 1024 * 1024
-private const val PROMPT_ATTACHMENT_CHUNK_BYTES = 192 * 1024
-private const val PROMPT_ATTACHMENT_REQUEST_TIMEOUT_MS = 15_000L
 private const val LAN_STARTUP_RETRY_DELAY_MS = 500L
 private const val METRICS_DIAGNOSTICS_INTERVAL_MS = 5_000L
 private const val HISTORY_PAGE_SIZE = 100

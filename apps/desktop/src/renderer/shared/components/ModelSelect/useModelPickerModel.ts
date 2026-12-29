@@ -1,5 +1,6 @@
 import { api567StatusAtom } from "@domains/api567/store/api567-atoms";
-import { isDrawingModelKey } from "@shared/lib/chat-model";
+import { isNonChatModelKey } from "@shared/lib/chat-model";
+import { modelLabels } from "@shared/lib/model-labels";
 import { favoriteModelsAtom } from "@shared/store/atoms";
 import { modelCatalog, modelCatalogSyncErrorAtom } from "@shared/store/model-catalog";
 import { showToast } from "@shared/store/toast-atoms";
@@ -79,22 +80,24 @@ export function useModelPickerModel({
 	const {
 		config,
 		options: allOptions,
-		imageOnlyKeys,
+		nonChatKeys,
 		defaultKey: configuredDefaultKey,
 		iconFor,
 		labelFor,
 	} = useModelOptions();
-	const blocked = (key: string) => imageOnlyKeys?.has(key) || isDrawingModelKey(key, config);
+	const blocked = (key: string) => nonChatKeys?.has(key) || isNonChatModelKey(key, config);
 	const value = requestedValue && blocked(requestedValue) ? null : requestedValue;
 	const options = useMemo(
 		() => (filterModel ? allOptions.filter(filterModel) : allOptions),
 		[allOptions, filterModel],
 	);
-	const grouped = useMemo(() => {
-		const groups = new Map<string, ModelOption[]>();
-		for (const option of options) groups.set(option.provider, [...(groups.get(option.provider) ?? []), option]);
-		return groups;
-	}, [options]);
+	const displayOption = useMemo(() => {
+		const labels = modelLabels(options, labelFor);
+		return (option: ModelOption) => {
+			const displayName = labels.get(option.key) ?? option.displayName;
+			return displayName === option.displayName ? option : { ...option, displayName };
+		};
+	}, [options, labelFor]);
 	const globalDefaultKey =
 		!filterModel || options.some((option) => option.key === configuredDefaultKey)
 			? configuredDefaultKey
@@ -112,10 +115,10 @@ export function useModelPickerModel({
 
 	const catalogOption = value ? (optionByKey.get(value) ?? null) : null;
 	// 有 key 但目录未就绪（或模型已下架）时仍显示 modelId，避免闪「选择模型」或误显示成空值项。
-	const selectedOption = useMemo(
-		() => catalogOption ?? (value ? fallbackOptionFromKey(value) : null),
-		[catalogOption, value],
-	);
+	const selectedOption = useMemo(() => {
+		if (!value) return null;
+		return catalogOption ? displayOption(catalogOption) : fallbackOptionFromKey(value);
+	}, [catalogOption, displayOption, value]);
 	const hasReasoning = reasoning !== undefined;
 	// 推理档位只认目录里的真实配置，fallback option 不参与。
 	const resolved = useMemo(
@@ -272,16 +275,21 @@ export function useModelPickerModel({
 	);
 
 	// 引用保持稳定：视图里的搜索过滤、行组件的 memo 都依赖它们不随无关状态换新。
-	const groups = useMemo(
-		() =>
-			[...grouped.entries()].map(([provider, models]) => ({
-				icon: iconFor(provider),
-				label: labelFor(provider),
-				models,
-				provider,
-			})),
-		[grouped, iconFor, labelFor],
-	);
+	const groups = useMemo(() => {
+		const grouped = new Map<string, ModelOption[]>();
+		for (const model of options) {
+			const option = displayOption(model);
+			const group = grouped.get(option.provider);
+			if (group) group.push(option);
+			else grouped.set(option.provider, [option]);
+		}
+		return [...grouped].map(([provider, models]) => ({
+			icon: iconFor(provider),
+			label: labelFor(provider),
+			models,
+			provider,
+		}));
+	}, [options, displayOption, iconFor, labelFor]);
 	const labels = useMemo<ModelSelectorViewProps["labels"]>(
 		() => ({
 			clearSearch: t("modelSelect.clearSearch"),

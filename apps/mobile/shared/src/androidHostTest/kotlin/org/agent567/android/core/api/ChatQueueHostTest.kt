@@ -4,12 +4,16 @@ import androidx.lifecycle.viewModelScope
 import com.russhwolf.settings.MapSettings
 import com.russhwolf.settings.Settings
 import com.sun.net.httpserver.HttpServer
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.InetSocketAddress
+import java.nio.file.Files
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
@@ -26,6 +30,7 @@ import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -37,13 +42,16 @@ import org.agent567.android.core.chat.InferenceApi
 import org.agent567.android.core.model.ChatRole
 import org.agent567.android.core.net.Agent567Json
 import org.agent567.android.core.net.NetworkAvailability
+import org.agent567.android.data.session.AndroidMessageImageFileStore
 import org.agent567.android.data.session.InMemoryMessageImageFileStore
 import org.agent567.android.data.session.SettingsSessionStore
 import org.agent567.android.domain.session.LocalMessage
 import org.agent567.android.domain.session.MessageImage
 import org.agent567.android.domain.session.MessageStatus
+import org.agent567.android.domain.session.PendingFileAttachment
 import org.agent567.android.domain.session.SessionDraft
 import org.agent567.android.domain.session.SessionStore
+import org.agent567.android.domain.session.SharedDraftContent
 import org.agent567.android.domain.session.QueuedInput
 import org.agent567.android.ui.AppViewModel
 import org.agent567.android.ui.i18n.Str
@@ -55,6 +63,352 @@ import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChatQueueHostTest {
+    @Test
+    fun directSourceFileSurvivesRestartAndStaysInItsConversation() = withHost {
+        val source = "/* first */\n".padEnd(108 * 1024 - 15, ' ') + "int last = 42;\n"
+        val bytes = source.encodeToByteArray()
+        val sid = withChat { vm, store, id ->
+            vm.addPendingDocument(PendingFileAttachment("source", "示例.c", "text/x-csrc", bytes, "检查最后一行"))
+            vm.onDraftChange("你看一下")
+            vm.sendMessage()
+            val request = nextRequest()
+            val prompt = request.lastUserText()
+            assertTrue(prompt.startsWith("你看一下"))
+            assertTrue(prompt.contains("示例.c"))
+            assertTrue(prompt.contains("检查最后一行"))
+            assertTrue(prompt.contains(source))
+            request.finish("checked")
+            vm.state.first { state -> !state.isStreaming && state.messages.last().content.endsWith("checked") }
+            assertTrue(vm.state.value.pendingFiles.isEmpty())
+            val sent = store.getMessages(id).single { it.files.isNotEmpty() }
+            assertEquals("你看一下", sent.content)
+            assertTrue(sent.files.single().textTokens > 32_768)
+            assertTrue(sent.files.single().pendingBytes == null)
+            id
+        }
+        withChat(existing = sid) { vm, _, _ ->
+            vm.loadSessionWorkbenchDetail("attachment", "source")
+            val preview = requireNotNull(vm.state.first { it.workbenchDetail != null }.workbenchDetail)
+            assertEquals("text", preview.previewStatus)
+            assertEquals(32_768, preview.text.length)
+            assertTrue(vm.readWorkbenchAttachment(sid, "source").contentEquals(bytes))
+            vm.onDraftChange("最后一行是什么？")
+            vm.sendMessage()
+            val followup = nextRequest()
+            assertEquals("最后一行是什么？", followup.lastUserText())
+            assertTrue(followup.messages.any { it.getValue("content").jsonPrimitive.content.contains(source) })
+            followup.finish("42")
+            vm.state.first { !it.isStreaming && it.messages.last().content == "42" }
+        }
+        withChat { vm, _, _ ->
+            vm.onDraftChange("另一条会话")
+            vm.sendMessage()
+            val request = nextRequest()
+            assertFalse(request.messages.toString().contains("示例.c"))
+            request.finish("ok")
+            vm.state.first { !it.isStreaming && it.messages.last().content == "ok" }
+        }
+    }
+
+    @Test
+    fun largeAttachmentCanBeSearchedThenReadAfterRestartWithoutAProject() = withHost {
+        val source = "开头\n" + "abcdef\n".repeat(30_000) + "发货单号 8534\n结尾"
+        val document = PendingFileAttachment("input", "订单.txt", "text/plain", source.encodeToByteArray(), "找发货单号")
+        val sid = withChat { vm, store, id ->
+            vm.addPendingDocument(document)
+            vm.sendMessage()
+            val request = nextRequest()
+            val prompt = request.lastUserText()
+            assertTrue("开头" in prompt && "找发货单号" in prompt && "mobile_attachment_read" in prompt)
+            assertTrue("按行读取或搜索，无需绑定项目" in request.messages.toString())
+            assertFalse("8534" in prompt)
+            val file = store.getMessages(id).single { it.files.isNotEmpty() }.files.single()
+            assertTrue(file.textTokens in 1..1_000)
+            val key = requireNotNull(file.sha256).take(16)
+            assertTrue(key in prompt)
+            request.tool("lookup", name = "mobile_attachment_read", arguments = """{"id":"$key","query":"发货单号"}""")
+            val result = nextRequest()
+            val reply = result.messages.last()
+            assertEquals("tool", reply.getValue("role").jsonPrimitive.content)
+            assertTrue("发货单号 8534" in reply.getValue("content").jsonPrimitive.content)
+            result.finish("found")
+            vm.state.first { !it.isStreaming && it.messages.last().content == "先看🔎found" }
+            id
+        }
+        withChat(existing = sid, protocol = InferenceApi.Responses) { vm, store, _ ->
+            val key = requireNotNull(store.getMessages(sid).single { it.files.isNotEmpty() }.files.single().sha256).take(16)
+            vm.onDraftChange("读最后两行")
+            vm.sendMessage()
+            val request = nextRequest()
+            assertFalse("8534" in request.messages.toString())
+            request.tool("read", name = "mobile_attachment_read", arguments = """{"id":"$key","line":30002}""")
+            val result = nextRequest()
+            val output = result.messages.last()
+            assertEquals("function_call_output", output.getValue("type").jsonPrimitive.content)
+            assertTrue("结尾" in output.getValue("output").jsonPrimitive.content)
+            result.finish("done")
+            vm.state.first { !it.isStreaming && it.messages.last().content == "done" }
+        }
+        withChat { vm, _, _ ->
+            vm.onDraftChange("新的会话")
+            vm.sendMessage()
+            val request = nextRequest()
+            assertFalse("mobile_attachment_read" in requests.last())
+            request.finish("ok")
+            vm.state.first { !it.isStreaming && it.messages.last().content == "ok" }
+        }
+    }
+
+    private fun docx(content: String): ByteArray {
+        val output = ByteArrayOutputStream()
+        ZipOutputStream(output).use { zip ->
+            zip.putNextEntry(ZipEntry("word/document.xml"))
+            zip.write("<document><p><t>$content</t></p></document>".encodeToByteArray())
+            zip.closeEntry()
+        }
+        return output.toByteArray()
+    }
+
+    @Test
+    fun anExplicitOfficeRefusalKeepsAnUnreadableDocumentInTheDraft() = withHost {
+        groupCatalog = """{"data":[{"id":"test-model","capabilities":{"input":{"office":false}}}]}"""
+        withChat { vm, _, _ ->
+            vm.state.first { it.models.singleOrNull()?.officeInput == false }
+            vm.onDraftChange("读这个表格")
+            vm.addPendingDocument(PendingFileAttachment("table", "表格.xls", "application/vnd.ms-excel", byteArrayOf(0, 1, 2)))
+            vm.sendMessage()
+            val state = vm.state.first { it.chatError?.title == Str.officeReadFailed }
+            assertEquals("表格.xls", state.pendingFiles.single().fileName)
+            assertTrue(requests.isEmpty())
+        }
+    }
+
+    @Test
+    fun officeInputFollowsTheActiveCatalogForNewAndRestoredMessages() = withHost {
+        val content = "季度销售明细".repeat(200)
+        val bytes = docx(content)
+        val document = PendingFileAttachment("report", "报告.DOCX", "application/zip", bytes, "核对销售额")
+        val mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        val expected = "data:$mime;base64," + java.util.Base64.getEncoder().encodeToString(bytes)
+        groupCatalog = """{"data":[{"id":"test-model","context_window":32768,"tools":false}]}"""
+        gatewayCatalog = """{"data":[{"id":"test-model","magpie_chat_office":true}]}"""
+        val sid = withChat { vm, _, id ->
+            vm.state.first { it.models.singleOrNull()?.supportsOfficeInput == true }
+            groupCatalog = """{"data":[{"id":"test-model","context_window":65536,"tools":false}]}"""
+            vm.setActive567Group("")
+            vm.state.first { it.models.singleOrNull()?.contextWindow == 65536L }
+            vm.addPendingDocument(document)
+            vm.sendMessage()
+            val request = nextRequest()
+            val parts = request.messages.last().getValue("content").jsonArray
+            assertTrue("核对销售额" in parts.first().jsonObject.getValue("text").jsonPrimitive.content)
+            val file = parts.last().jsonObject.getValue("file").jsonObject
+            assertEquals("报告.DOCX", file.getValue("filename").jsonPrimitive.content)
+            assertEquals(expected, file.getValue("file_data").jsonPrimitive.content)
+            assertFalse("文档提取文字" in parts.toString())
+            request.finish("ok")
+            vm.state.first { !it.isStreaming && it.messages.last().content.endsWith("ok") }
+            id
+        }
+        groupCatalog = """{"data":["test-model"]}"""
+        gatewayCatalog = """{"data":[]}"""
+        withChat(existing = sid, protocol = InferenceApi.Responses) { vm, _, _ ->
+            assertTrue(vm.state.value.models.single().supportsOfficeInput)
+            vm.onDraftChange("再看一遍")
+            vm.sendMessage()
+            val followUp = nextRequest()
+            val original = followUp.messages.flatMap { it.getValue("content").jsonArray }
+                .single { it.jsonObject["type"] == JsonPrimitive("input_file") }.jsonObject
+            assertEquals(expected, original.getValue("file_data").jsonPrimitive.content)
+            followUp.finish("received")
+            vm.state.first { !it.isStreaming && it.messages.last().content == "received" }
+
+            groupCatalog = """{"data":[{"id":"test-model","tools":false,"capabilities":{"input":{"office":false}}}]}"""
+            vm.setActive567Group("")
+            vm.state.first { !it.catalogLoading && !it.models.single().supportsOfficeInput }
+            vm.onDraftChange("核对原文")
+            vm.sendMessage()
+            val local = nextRequest()
+            assertFalse("input_file" in local.messages.toString())
+            assertTrue(content in local.messages.toString())
+            local.finish("checked")
+            vm.state.first { !it.isStreaming && it.messages.last().content == "checked" }
+        }
+    }
+
+    @Test
+    fun longOfficeDocumentUsesTheReaderUntilTheRouteSupportsOriginals() = withHost {
+        groupCatalog = """{"data":[{"id":"test-model","context_window":8192,"tools":true}]}"""
+        val bytes = docx("明细".repeat(6000) + "单号 1024")
+        withChat { vm, store, sid ->
+            vm.state.first { it.models.singleOrNull()?.contextWindow == 8192L }
+            vm.addPendingDocument(PendingFileAttachment("bill", "账单.docx", "application/octet-stream", bytes))
+            vm.sendMessage()
+            val first = nextRequest()
+            assertTrue("文档提取文字" in first.lastUserText())
+            assertFalse("单号 1024" in first.lastUserText())
+            val file = store.getMessages(sid).single { it.files.isNotEmpty() }.files.single()
+            val key = requireNotNull(file.sha256).take(16)
+            first.tool("lookup", name = "mobile_attachment_read", arguments = """{"id":"$key","query":"单号"}""")
+            val result = nextRequest()
+            assertTrue("单号 1024" in result.messages.last().getValue("content").jsonPrimitive.content)
+            result.finish("found")
+            vm.state.first { !it.isStreaming && it.messages.last().content.endsWith("found") }
+
+            groupCatalog = """{"data":[{"id":"test-model","context_window":8192,"capabilities":{"input":{"office":true}}}]}"""
+            vm.setActive567Group("office")
+            vm.state.first { it.models.singleOrNull()?.supportsOfficeInput == true }
+            vm.onDraftChange("重新核对排版")
+            vm.sendMessage()
+            val followUp = nextRequest()
+            assertTrue(java.util.Base64.getEncoder().encodeToString(bytes) in followUp.messages.toString())
+            val tools = Agent567Json.parseToJsonElement(requests.last()).jsonObject["tools"]
+            assertFalse("mobile_attachment_read" in tools.toString())
+            followUp.finish("ok")
+            vm.state.first { !it.isStreaming && it.messages.last().content == "ok" }
+        }
+    }
+
+    @Test
+    fun sendsOriginalBinaryWithoutRequiringTextOnBothProtocols() = withHost {
+        val bytes = "%PDF-1.7\n".encodeToByteArray()
+        for (protocol in listOf(InferenceApi.Completions, InferenceApi.Responses)) {
+            withChat(protocol = protocol) { vm, _, _ ->
+                vm.addPendingDocument(PendingFileAttachment("pdf", "paper.pdf", "application/octet-stream", bytes))
+                vm.sendMessage()
+                val request = nextRequest()
+                val part = request.messages.last().getValue("content").jsonArray.single().jsonObject
+                val file = if (protocol == InferenceApi.Responses) {
+                    assertEquals("input_file", part.getValue("type").jsonPrimitive.content)
+                    assertFalse(part.containsKey("file"))
+                    part
+                } else {
+                    assertEquals("file", part.getValue("type").jsonPrimitive.content)
+                    part.getValue("file").jsonObject
+                }
+                assertEquals("paper.pdf", file.getValue("filename").jsonPrimitive.content)
+                assertEquals("data:application/pdf;base64,JVBERi0xLjcK", file.getValue("file_data").jsonPrimitive.content)
+                request.finish("received")
+                vm.state.first { !it.isStreaming && it.messages.last().content.endsWith("received") }
+            }
+        }
+    }
+
+    @Test
+    fun responsesIncludesTextAndImagesWithTheFileAndKeepsDrawingDrafts() = withHost {
+        withChat(protocol = InferenceApi.Responses, drawing = true) { vm, _, _ ->
+            vm.onDraftChange("/image 用这份文件绘图")
+            vm.addPendingDocument(PendingFileAttachment("src", "main.c", "text/x-csrc", "// 示例\n".encodeToByteArray()))
+            vm.sendMessage()
+            assertEquals(Str.drawingFilesTitle, vm.state.value.chatError?.title)
+            assertEquals("main.c", vm.state.value.pendingFiles.single().fileName)
+            assertTrue(drawingRequests.isEmpty())
+
+            vm.onDraftChange("解释这段代码")
+            vm.addPendingImages(listOf(MessageImage("img", "image/png", base64Data = ImageGenerationHostTest.PNG)))
+            vm.sendMessage()
+            val request = nextRequest()
+            val parts = request.messages.last().getValue("content").jsonArray.map { it.jsonObject }
+            assertEquals(listOf("input_text", "input_image", "input_text"), parts.map { it.getValue("type").jsonPrimitive.content })
+            assertEquals("解释这段代码", parts.first().getValue("text").jsonPrimitive.content)
+            assertTrue(parts.last().getValue("text").jsonPrimitive.content.contains("// 示例"))
+            request.finish("done")
+            vm.state.first { !it.isStreaming && it.messages.last().content == "done" }
+        }
+    }
+
+    @Test
+    fun oversizedSystemShareLeavesPhoneConversationsAndDraftsIntact() = withHost {
+        withChat { vm, store, id ->
+            vm.onDraftChange("original")
+            val first = PendingFileAttachment("one", "a.bin", "application/octet-stream", ByteArray(7 * 1024 * 1024))
+            val second = first.copy(id = "two", fileName = "b.bin")
+            vm.openSharedContent(SharedDraftContent("share", "shared", listOf(first, second)))
+            for (target in listOf(null, id)) {
+                vm.placeSharedText(target)
+                val state = vm.state.first { !it.sharedContentBusy }
+                assertEquals(Str.directFilesLimit, state.sharedContentError)
+                assertEquals("share", state.sharedContentToPlace?.id)
+                assertEquals("original", state.draft)
+                assertTrue(state.pendingFiles.isEmpty())
+                assertEquals(1, store.sessions.value.size)
+            }
+            vm.dismissSharedText()
+            vm.openSharedText("shared", id)
+            val placed = vm.state.first { !it.sharedContentBusy }
+            assertEquals("original\n\nshared", placed.draft)
+            assertEquals(null, placed.sharedContentError)
+            assertTrue(requests.isEmpty())
+        }
+    }
+
+    @Test
+    fun legacyChineseCsvIsReadableInBothThePromptAndTheSavedPreview() = withHost {
+        val bytes = byteArrayOf(0xd6.toByte(), 0xd0.toByte(), 0xce.toByte(), 0xc4.toByte())
+        withChat { vm, _, id ->
+            vm.addPendingDocument(PendingFileAttachment("csv", "report.csv", "application/octet-stream", bytes))
+            vm.sendMessage()
+            val request = nextRequest()
+            assertTrue(request.lastUserText().contains("中文"))
+            request.finish("received")
+            vm.state.first { !it.isStreaming && it.messages.last().content.endsWith("received") }
+            vm.loadSessionWorkbenchDetail("attachment", "csv")
+            val preview = requireNotNull(vm.state.first { it.workbenchDetail != null }.workbenchDetail)
+            assertEquals("中文", preview.text)
+            assertTrue(vm.readWorkbenchAttachment(id, "csv").contentEquals(bytes))
+        }
+    }
+
+    @Test
+    fun oversizedDirectFilesKeepTheFirstDraftAndCanBeRemovedBeforeSend() = withHost {
+        withChat { vm, store, _ ->
+            vm.openNewPhoneDraft()
+            vm.onDraftChange("检查文件")
+            val bytes = ByteArray(7 * 1024 * 1024)
+            vm.addPendingDocument(PendingFileAttachment("one", "one.bin", "application/octet-stream", bytes))
+            vm.addPendingDocument(PendingFileAttachment("two", "two.bin", "application/octet-stream", bytes))
+            vm.sendMessage()
+            val failed = vm.state.first { it.chatError?.title == Str.directFilesTooLarge }
+            assertEquals("检查文件", failed.draft)
+            assertEquals(2, failed.pendingFiles.size)
+            assertTrue(requests.isEmpty())
+            assertEquals(1, store.sessions.value.size)
+            vm.removePendingDocument("one")
+            vm.removePendingDocument("two")
+            vm.addPendingDocument(PendingFileAttachment("src", "hello.txt", "text/plain", "Hello!".encodeToByteArray()))
+            vm.sendMessage()
+            val request = nextRequest()
+            assertTrue(request.lastUserText().contains("Hello!"))
+            request.finish("done")
+            vm.state.first { !it.isStreaming && it.messages.lastOrNull()?.content?.endsWith("done") == true }
+        }
+    }
+
+    @Test
+    fun retryRestoresTheOriginalAsADraftAndDoesNotReplayTheFailedFile() = withHost {
+        withChat { vm, _, _ ->
+            val source = "void test() {}"
+            vm.addPendingDocument(PendingFileAttachment("src", "test.c", "application/octet-stream", source.encodeToByteArray()))
+            vm.onDraftChange("review")
+            vm.sendMessage()
+            val first = nextRequest()
+            assertTrue(first.lastUserText().contains(source))
+            first.response.complete("data: {\"error\":{\"message\":\"unsupported file type\"}}\n\n")
+            vm.state.first { !it.isStreaming && it.messages.last().status == MessageStatus.Error }
+            vm.retryLastError()
+            val restored = vm.state.first { it.pendingFiles.isNotEmpty() || it.retryFileSelection != null }
+            assertEquals("review", restored.draft)
+            assertTrue(restored.retryFileSelection == null)
+            assertEquals(source, restored.pendingFiles.single().bytes.decodeToString())
+            assertEquals(1, requests.size)
+            vm.sendMessage()
+            val retry = nextRequest()
+            assertEquals(1, retry.messages.count { it.getValue("content").jsonPrimitive.content.contains(source) })
+            retry.finish("done")
+            vm.state.first { !it.isStreaming && it.messages.last().content == "done" }
+        }
+    }
+
     @Test
     fun earlyTypingSurvivesALateAccountLookupWithoutSending() = withHost {
         val lookup = CompletableFuture<Unit>()
@@ -393,8 +747,9 @@ class ChatQueueHostTest {
         }
     }
 
-    private class ChatRequest(body: String) {
-        val messages = Agent567Json.parseToJsonElement(body).jsonObject.getValue("messages").jsonArray.map { it.jsonObject }
+    private class ChatRequest(body: String, private val responses: Boolean) {
+        val messages = Agent567Json.parseToJsonElement(body).jsonObject
+            .getValue(if (responses) "input" else "messages").jsonArray.map { it.jsonObject }
         val response = CompletableFuture<String>()
 
         fun lastUserText(): String {
@@ -402,13 +757,24 @@ class ChatQueueHostTest {
             return messages.last().getValue("content").jsonPrimitive.content
         }
 
-        fun tool(id: String, prefix: String = "") {
-            val text = if (prefix.isEmpty()) "" else delta(prefix)
-            val call = """{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"$id","function":{"name":"workspace_project_info","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"""
-            response.complete("${text}data: $call\n\ndata: [DONE]\n\n")
+        fun tool(id: String, prefix: String = "", name: String = "workspace_project_info", arguments: String = "{}") {
+            if (responses) {
+                val call = """{"type":"function_call","status":"completed","call_id":"$id","name":"$name","arguments":${JsonPrimitive(arguments)}}"""
+                val event = """{"type":"response.completed","response":{"status":"completed","output":[$call]}}"""
+                response.complete("data: $event\n\n")
+                return
+            }
+            val call = """{"index":0,"id":"$id","function":{"name":"$name","arguments":${JsonPrimitive(arguments)}}}"""
+            val frame = """{"choices":[{"delta":{"content":"$prefix","tool_calls":[$call]},"finish_reason":"tool_calls"}]}"""
+            response.complete("data: $frame\n\ndata: [DONE]\n\n")
         }
 
         fun finish(text: String) {
+            if (responses) {
+                val event = """{"type":"response.completed","response":{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"$text"}]}]}}"""
+                response.complete("data: $event\n\n")
+                return
+            }
             val event = """{"choices":[{"delta":{"content":"$text"},"finish_reason":"stop"}]}"""
             response.complete("data: $event\n\ndata: [DONE]\n\n")
         }
@@ -425,21 +791,25 @@ class ChatQueueHostTest {
         private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         val hostUrl = "http://127.0.0.1:${server.address.port}"
         @Volatile var accountLookup: CompletableFuture<Unit>? = null
+        @Volatile var groupCatalog = """{"success":true,"data":["test-model","gpt-image-2"]}"""
+        @Volatile var gatewayCatalog = """{"data":[]}"""
         private val preferences = MapSettings()
+        private val attachmentDirectory = Files.createTempDirectory("chat-attachments-").toFile()
+        private val imageFiles = InMemoryMessageImageFileStore()
 
         init {
             server.executor = workers
             server.createContext("/") { exchange ->
                 val path = exchange.requestURI.path
                 val body = exchange.requestBody.use { it.readBytes().toString(Charsets.UTF_8) }
-                if (path == "/v1/chat/completions") {
-                    val request = ChatRequest(body)
+                if (path == "/v1/chat/completions" || path == "/v1/responses") {
+                    val request = ChatRequest(body, responses = path == "/v1/responses")
                     requests.add(body)
                     exchange.responseHeaders.add("Content-Type", "text/event-stream")
                     exchange.sendResponseHeaders(200, 0)
                     try {
                         exchange.responseBody.use { output ->
-                            if (requests.size == 1) {
+                            if (requests.size == 1 && path == "/v1/chat/completions") {
                                 output.write(delta("先看🔎").toByteArray())
                                 output.flush()
                             }
@@ -456,12 +826,13 @@ class ChatQueueHostTest {
                             finishDrawing.get(15, TimeUnit.SECONDS)
                             """{"data":[{"b64_json":"${ImageGenerationHostTest.PNG}"}]}"""
                         }
-                        "/api/user/models" -> """{"success":true,"data":["test-model","gpt-image-2"]}"""
+                        "/api/user/models" -> groupCatalog
+                        "/v1/models" -> gatewayCatalog
                         "/api/user/self" -> {
                             accountLookup?.get(15, TimeUnit.SECONDS)
                             """{"success":true,"data":{"id":7,"username":"test","quota":500000,"group":"default"}}"""
                         }
-                        "/api/user/self/groups" -> """{"success":true,"data":{"":{"desc":"","ratio":1}}}"""
+                        "/api/user/self/groups" -> """{"success":true,"data":{"":{"desc":"","ratio":1},"office":{}}}"""
                         else -> """{"success":true,"data":{}}"""
                     }
                     val bytes = json.toByteArray()
@@ -488,13 +859,14 @@ class ChatQueueHostTest {
             existing: String? = null,
             storage: Settings = settings,
             drawing: Boolean = false,
+            protocol: InferenceApi = InferenceApi.Completions,
             block: suspend (AppViewModel, SettingsSessionStore, String) -> Result,
         ): Result {
             val prefs = AppPreferences(preferences).apply {
                 setServerUrl(hostUrl)
                 authUserId = 7L
                 active567Group = ""
-                setModelInferenceApi("", "test-model", InferenceApi.Completions)
+                setModelInferenceApi("", "test-model", protocol)
                 setCachedGroupModels("", listOf("test-model"))
                 if (drawing) {
                     activeImageGroup = ""
@@ -504,7 +876,8 @@ class ChatQueueHostTest {
                 setInputPredictionEnabled(false)
                 setStartupPage(StartupPage.NewChat)
             }
-            val store = SettingsSessionStore(storage, Dispatchers.IO, InMemoryMessageImageFileStore())
+            val attachments = AndroidMessageImageFileStore(attachmentDirectory, extension = "bin")
+            val store = SettingsSessionStore(storage, Dispatchers.IO, imageFiles, attachments)
             val container = AppContainer(
                 prefs, InMemoryTokenStore("sk-test", "sk-test"), store,
                 networkAvailability = network, loadServiceRoutes = { emptyList() },
@@ -530,6 +903,7 @@ class ChatQueueHostTest {
             server.stop(0)
             workers.shutdownNow()
             pending.close()
+            attachmentDirectory.deleteRecursively()
         }
     }
 

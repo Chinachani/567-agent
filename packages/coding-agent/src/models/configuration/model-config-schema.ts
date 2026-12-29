@@ -26,6 +26,7 @@ const OpenAICompatSchema = Type.Union([OpenAICompletionsCompatSchema, Type.Objec
 
 export const ModelDefinitionSchema = Type.Object({
 	id: Type.String({ minLength: 1 }),
+	officeInput: Type.Optional(Type.Boolean()),
 	name: Type.Optional(Type.String({ minLength: 1 })),
 	api: Type.Optional(Type.String({ minLength: 1 })),
 	reasoning: Type.Optional(Type.Boolean()),

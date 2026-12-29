@@ -73,11 +73,14 @@ data class ChatMessage(
         get() =
             parts
                 .filterIsInstance<ChatContentPart.Text>()
+                .filterNot { it.fromAttachment }
                 .joinToString("") { it.text }
 }
 
 sealed class ChatContentPart {
-    data class Text(val text: String) : ChatContentPart()
+    data class Text(val text: String, val fromAttachment: Boolean = false) : ChatContentPart() {
+        override fun toString(): String = "Text(length=${text.length}, fromAttachment=$fromAttachment)"
+    }
 
     data class Image(
         val mimeType: String,
@@ -85,6 +88,17 @@ sealed class ChatContentPart {
     ) : ChatContentPart() {
         val dataUrl: String
             get() = "data:$mimeType;base64,$base64Data"
+    }
+
+    data class File(
+        val fileName: String,
+        val mimeType: String,
+        val base64Data: String,
+    ) : ChatContentPart() {
+        val dataUrl: String
+            get() = "data:$mimeType;base64,$base64Data"
+
+        override fun toString(): String = "File(mimeType=$mimeType, encodedLength=${base64Data.length})"
     }
 }
 

@@ -1,5 +1,6 @@
 package org.agent567.android.core.chat
 
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -42,16 +43,9 @@ object OpenAiSseParser {
         return parseChunk(chunk)
     }
 
-    internal fun parseChunk(chunk: ChatCompletionChunkDto): ChatStreamEvent? {
+    private fun parseChunk(chunk: ChatCompletionChunkDto): ChatStreamEvent? {
         responseError(chunk.error)?.let { return it }
         val choice = chunk.choices.firstOrNull()
-        val sources = providerSources(choice?.delta?.annotations ?: choice?.message?.annotations, nested = true)
-        val deltaText = choice?.delta?.content
-        val reasoningText = choice?.delta?.reasoningContent
-        val messageText = choice?.message?.content?.let {
-            if (it is kotlinx.serialization.json.JsonPrimitive) it.content else null
-        }
-
         val toolCalls = choice?.delta?.toolCalls
         if (!toolCalls.isNullOrEmpty()) {
             val first = toolCalls.first()
@@ -67,17 +61,7 @@ object OpenAiSseParser {
             }
         }
 
-        if (!deltaText.isNullOrEmpty()) {
-            return ChatStreamEvent.Delta(deltaText, sources)
-        }
-        if (!reasoningText.isNullOrEmpty()) {
-            return ChatStreamEvent.Delta(reasoningText, sources)
-        }
-        if (!messageText.isNullOrEmpty()) {
-            return ChatStreamEvent.Delta(messageText, sources)
-        }
-
-        if (sources.isNotEmpty()) return ChatStreamEvent.Delta("", sources)
+        textDelta(chunk)?.let { return it }
 
         val finishReason = choice?.finishReason
         if (finishReason != null) {
@@ -88,6 +72,23 @@ object OpenAiSseParser {
         }
 
         return chunk.usage?.let { ChatStreamEvent.State(value = "usage", usage = it.toDomain()) }
+    }
+
+    internal fun textDelta(chunk: ChatCompletionChunkDto): ChatStreamEvent.Delta? {
+        val choice = chunk.choices.firstOrNull() ?: return null
+        val sources = providerSources(choice.delta?.annotations ?: choice.message?.annotations, nested = true)
+        val text = choice.delta?.content?.takeIf(String::isNotEmpty)
+            ?: choice.delta?.reasoningContent?.takeIf(String::isNotEmpty)
+            ?: messageText(choice.message?.content).orEmpty()
+        return if (text.isEmpty() && sources.isEmpty()) null else ChatStreamEvent.Delta(text, sources)
+    }
+
+    private fun messageText(content: JsonElement?): String? = when (content) {
+        is JsonPrimitive -> content.contentOrNull
+        is kotlinx.serialization.json.JsonArray -> content.mapNotNull { part ->
+            ((part as? JsonObject)?.get("text") as? JsonPrimitive)?.contentOrNull
+        }.joinToString("")
+        else -> null
     }
 
     /**
@@ -105,82 +106,69 @@ object OpenAiSseParser {
             responseError(root["error"])?.let { return usageEvents + it }
             val choices = root["choices"] as? kotlinx.serialization.json.JsonArray
             val firstChoice = choices?.firstOrNull() as? kotlinx.serialization.json.JsonObject
+            val finishReason = (firstChoice?.get("finish_reason") as? JsonPrimitive)?.contentOrNull
             val message = firstChoice?.get("message") as? kotlinx.serialization.json.JsonObject
             val delta = firstChoice?.get("delta") as? kotlinx.serialization.json.JsonObject
 
-            val reasoning = (message?.get("reasoning_content") as? kotlinx.serialization.json.JsonPrimitive)?.content
-                ?: (delta?.get("reasoning_content") as? kotlinx.serialization.json.JsonPrimitive)?.content
-
+            val reasoning = (message?.get("reasoning_content") as? JsonPrimitive)?.contentOrNull
+                ?: (delta?.get("reasoning_content") as? JsonPrimitive)?.contentOrNull
+            val content = messageText(message?.get("content")) ?: messageText(delta?.get("content"))
+            val text = listOfNotNull(reasoning, content).filter(String::isNotBlank).joinToString("\n\n")
+            val sources = providerSources(message?.get("annotations") ?: delta?.get("annotations"), nested = true)
+            val events = mutableListOf<ChatStreamEvent>()
+            if (text.isNotEmpty() || sources.isNotEmpty()) events += ChatStreamEvent.Delta(text, sources)
             val msgToolCalls = (message?.get("tool_calls") as? kotlinx.serialization.json.JsonArray)
             if (msgToolCalls != null && msgToolCalls.isNotEmpty()) {
+                if (toolBatchInterrupted(finishReason)) {
+                    return usageEvents + ChatStreamEvent.Error(Agent567Exception.Protocol(INTERRUPTED_TOOL_BATCH))
+                }
                 if (msgToolCalls.size > MAX_TOOL_CALLS) {
                     return listOf(ChatStreamEvent.Error(Agent567Exception.Protocol("工具调用数量超过安全上限")))
                 }
-                val calls = mutableListOf<ChatStreamEvent>()
+                val ids = mutableSetOf<String>()
                 var totalArgumentChars = 0
                 for (value in msgToolCalls) {
                     val call = value as? kotlinx.serialization.json.JsonObject
                         ?: return listOf(ChatStreamEvent.Error(Agent567Exception.Protocol("工具调用格式无效")))
                     val function = call["function"] as? kotlinx.serialization.json.JsonObject
-                    val name = (function?.get("name") as? kotlinx.serialization.json.JsonPrimitive)?.content
-                    val arguments = (function?.get("arguments") as? kotlinx.serialization.json.JsonPrimitive)?.content
-                    val id = (call["id"] as? kotlinx.serialization.json.JsonPrimitive)?.content
-                    if (id.isNullOrBlank() || name.isNullOrBlank() || arguments.isNullOrBlank()) {
-                        return listOf(ChatStreamEvent.Error(Agent567Exception.Protocol("工具调用缺少完整参数")))
+                    val name = (function?.get("name") as? JsonPrimitive)?.contentOrNull
+                    val arguments = (function?.get("arguments") as? JsonPrimitive)?.contentOrNull
+                    val id = (call["id"] as? JsonPrimitive)?.contentOrNull
+                    if (id.isNullOrBlank() || '|' in id || name.isNullOrBlank() || arguments.isNullOrBlank() || !ids.add(id)) {
+                        return usageEvents + ChatStreamEvent.Error(Agent567Exception.Protocol("工具调用信息缺失或重复"))
                     }
                     totalArgumentChars += arguments.length
                     if (arguments.length > MAX_TOOL_ARGUMENT_CHARS || totalArgumentChars > MAX_TOTAL_TOOL_ARGUMENT_CHARS) {
                         return listOf(ChatStreamEvent.Error(Agent567Exception.Protocol("工具参数超过安全长度限制")))
                     }
-                    val parsedArguments = runCatching { Agent567Json.parseToJsonElement(arguments) }.getOrNull()
-                    if (parsedArguments !is kotlinx.serialization.json.JsonObject) {
+                    if (!validToolArguments(arguments)) {
                         return listOf(ChatStreamEvent.Error(Agent567Exception.Protocol("工具调用参数必须是有效 JSON 对象")))
                     }
-                    calls += ChatStreamEvent.Tool(
+                    events += ChatStreamEvent.Tool(
                         phase = "call",
                         toolCallId = id,
                         toolName = name,
                         arguments = arguments,
                     )
                 }
-                return calls + usageEvents + ChatStreamEvent.Done
             }
-
-            val content = when (val c = message?.get("content") ?: delta?.get("content")) {
-                is kotlinx.serialization.json.JsonPrimitive -> c.content
-                is kotlinx.serialization.json.JsonArray -> {
-                    c.mapNotNull { part ->
-                        (part as? kotlinx.serialization.json.JsonObject)?.get("text")?.let {
-                            (it as? kotlinx.serialization.json.JsonPrimitive)?.content
-                        }
-                    }.joinToString("")
-                }
-                else -> null
-            }
-
-            val textToEmit = buildString {
-                if (!reasoning.isNullOrBlank()) {
-                    append(reasoning)
-                    if (!content.isNullOrBlank()) append("\n\n")
-                }
-                if (!content.isNullOrBlank()) {
-                    append(content)
-                }
-            }
-
-            if (textToEmit.isNotEmpty()) {
-                val reason = (firstChoice?.get("finish_reason") as? JsonPrimitive)?.contentOrNull
-                val deltaEvent = ChatStreamEvent.Delta(textToEmit, providerSources(message?.get("annotations") ?: delta?.get("annotations"), nested = true))
-                val finish = if (reason == "length") listOf(ChatStreamEvent.Finished(reason)) else emptyList()
-                listOf(deltaEvent) + usageEvents + finish + ChatStreamEvent.Done
-            } else {
-                if (choices == null) usageEvents else usageEvents + ChatStreamEvent.Done
-            }
+            events += usageEvents
+            if (finishReason == "length") events += ChatStreamEvent.Finished(finishReason)
+            if (choices != null) events += ChatStreamEvent.Done
+            events
         } catch (_: Exception) {
             emptyList()
         }
     }
 }
+
+// Provider envelopes accept compatibility fields, but tool inputs must be complete JSON objects.
+internal fun validToolArguments(arguments: String): Boolean =
+    runCatching { Json.parseToJsonElement(arguments) }.getOrNull() is JsonObject
+
+internal const val INTERRUPTED_TOOL_BATCH = "模型回复中断，工具调用已取消"
+
+private fun toolBatchInterrupted(reason: String?): Boolean = reason == "length" || reason == "content_filter"
 
 private fun responseError(value: JsonElement?): ChatStreamEvent.Error? {
     if (value == null || value is JsonNull) return null
@@ -228,35 +216,36 @@ class OpenAiSseStreamParser {
         val toolCalls = choice?.delta?.toolCalls.orEmpty()
         if (toolCalls.isNotEmpty()) toolActivityCount += 1
         for (part in toolCalls) {
+            if (part.index < 0) return rejectTools("工具调用序号无效")
             if (!pending.containsKey(part.index) && pending.size >= MAX_TOOL_CALLS) {
-                clearTools()
-                return listOf(ChatStreamEvent.Error(Agent567Exception.Protocol("工具调用数量超过安全上限")))
+                return rejectTools("工具调用数量超过安全上限")
             }
             val call = pending.getOrPut(part.index) { PendingToolCall() }
-            part.id?.takeIf(String::isNotBlank)?.let { call.id = it }
-            part.function?.name?.takeIf(String::isNotBlank)?.let { call.name = it }
+            val id = part.id?.takeIf(String::isNotBlank)
+            val name = part.function?.name?.takeIf(String::isNotBlank)
+            if ((id != null && call.id.isNotEmpty() && id != call.id) ||
+                (name != null && call.name.isNotEmpty() && name != call.name)
+            ) {
+                return rejectTools("工具调用信息冲突")
+            }
+            if (id != null) call.id = id
+            if (name != null) call.name = name
             part.function?.arguments?.let { fragment ->
                 if (call.arguments.length + fragment.length > MAX_TOOL_ARGUMENT_CHARS ||
                     totalToolArgumentChars + fragment.length > MAX_TOTAL_TOOL_ARGUMENT_CHARS
                 ) {
-                    clearTools()
-                    return listOf(ChatStreamEvent.Error(Agent567Exception.Protocol("工具参数超过安全长度限制")))
+                    return rejectTools("工具参数超过安全长度限制")
                 }
                 call.arguments.append(fragment)
                 totalToolArgumentChars += fragment.length
             }
         }
         val output = mutableListOf<ChatStreamEvent>()
-        if (toolCalls.isEmpty()) {
-            val event = OpenAiSseParser.parseChunk(chunk)
-            if (event != null && event !is ChatStreamEvent.Finished && !(event is ChatStreamEvent.State && event.value == "usage")) {
-                output += event
-            }
-        }
+        OpenAiSseParser.textDelta(chunk)?.let { output += it }
         chunk.usage?.let { output += ChatStreamEvent.State(value = "usage", usage = it.toDomain()) }
         val finishReason = choice?.finishReason?.takeIf(String::isNotBlank)
         if (finishReason != null) {
-            val tools = flushTools()
+            val tools = flushTools(finishReason)
             output += tools
             if (tools.any { it is ChatStreamEvent.Error }) return output
             output += ChatStreamEvent.Finished(finishReason, chunk.usage?.toDomain())
@@ -264,22 +253,19 @@ class OpenAiSseStreamParser {
         return output
     }
 
-    private fun flushTools(): List<ChatStreamEvent> {
+    private fun flushTools(finishReason: String? = null): List<ChatStreamEvent> {
         // A trailing [DONE] must not clear the batch already flushed by finish_reason.
         if (pending.isEmpty()) return emptyList()
+        if (toolBatchInterrupted(finishReason)) return rejectTools(INTERRUPTED_TOOL_BATCH)
         val calls = mutableListOf<ChatStreamEvent>()
-        for (call in pending.values) {
+        val ids = mutableSetOf<String>()
+        for (call in pending.toSortedMap().values) {
             val arguments = call.arguments.toString()
-            if (call.id.isBlank() || call.name.isBlank() || arguments.isBlank()) {
-                lastToolCalls = emptyList()
-                clearTools()
-                return listOf(ChatStreamEvent.Error(Agent567Exception.Protocol("工具调用缺少完整参数")))
+            if (call.id.isBlank() || '|' in call.id || call.name.isBlank() || arguments.isBlank() || !ids.add(call.id)) {
+                return rejectTools("工具调用信息缺失或重复")
             }
-            val parsed = runCatching { Agent567Json.parseToJsonElement(arguments) }.getOrNull()
-            if (parsed !is kotlinx.serialization.json.JsonObject) {
-                lastToolCalls = emptyList()
-                clearTools()
-                return listOf(ChatStreamEvent.Error(Agent567Exception.Protocol("工具调用参数必须是有效 JSON 对象")))
+            if (!validToolArguments(arguments)) {
+                return rejectTools("工具调用参数必须是有效 JSON 对象")
             }
             calls += ChatStreamEvent.Tool(
                 phase = "call",
@@ -297,6 +283,12 @@ class OpenAiSseStreamParser {
         }
         clearTools()
         return calls
+    }
+
+    private fun rejectTools(message: String): List<ChatStreamEvent> {
+        lastToolCalls = emptyList()
+        clearTools()
+        return listOf(ChatStreamEvent.Error(Agent567Exception.Protocol(message)))
     }
 
     private fun clearTools() {

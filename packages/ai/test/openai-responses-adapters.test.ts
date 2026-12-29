@@ -299,6 +299,21 @@ for (const fixture of fixtures) {
 			expect(settled.resultError).toMatchObject({ code: "AI_STREAM_PROTOCOL_FAILED" });
 		});
 
+		it("rejects a complete tool inside an incomplete response", async () => {
+			const transport = createProviderTestTransport([
+				responsesSse([toolAdded(0), toolDone(0), incompleteEvents().at(-1)]),
+			]);
+			const settled = await settleResponse(await fixture.stream(transport.fetch));
+			expect(settled.resultError).toMatchObject({ code: "AI_STREAM_PROTOCOL_FAILED", retryable: false });
+		});
+
+		it("rejects tools on response.incomplete even when a relay omits the nested status", async () => {
+			const terminal = { type: "response.incomplete", response: { output: [] } };
+			const transport = createProviderTestTransport([responsesSse([toolAdded(0), toolDone(0), terminal])]);
+			const settled = await settleResponse(await fixture.stream(transport.fetch));
+			expect(settled.resultError).toMatchObject({ code: "AI_STREAM_PROTOCOL_FAILED" });
+		});
+
 		it("returns a successful length terminal for response.incomplete", async () => {
 			const transport = createProviderTestTransport([responsesSse(incompleteEvents())]);
 			const response = await fixture.stream(transport.fetch);
@@ -586,6 +601,8 @@ describe("Ollama Responses item identity", () => {
 		expect((await settleResponse(response)).resultError).toMatchObject({ code: "AI_STREAM_PROTOCOL_FAILED" });
 	});
 	it.each([
+		["truncated final tool input", [...prefix(), toolDone(0, '{"query":"cut'), completed([textItem])]],
+		["unfinished tool", [...prefix(), toolDone(0, "{}", "incomplete"), completed([textItem])]],
 		["duplicate item ID", [...prefix(), toolAdded(1), toolDone(0), completed([textItem])]],
 		["replayed completed tool", [...prefix(), toolDone(0), toolAdded(0), completed([textItem])]],
 		[
@@ -728,6 +745,111 @@ describe("Codex Responses WebSocket transport", () => {
 			type: "response.create",
 			stream: true,
 		});
+	});
+
+	it("keeps asynchronous binary messages in arrival order through the terminal frame", async () => {
+		installFakeWebSocket((socket) => {
+			queueMicrotask(() => {
+				const [first, ...rest] = textEvents();
+				socket.emit("message", { data: new Blob([JSON.stringify(first)]) });
+				for (const event of rest) socket.emit("message", { data: JSON.stringify(event) });
+				socket.emit("close", { code: 1000 });
+			});
+		});
+		const response = await openAICodexResponsesAdapter.stream({
+			model: codexModel,
+			context,
+			options: { apiKey: codexToken, transport: "websocket" },
+		});
+		expect(textOf(await response.result)).toBe("hello");
+	});
+
+	it.each(["count", "bytes"])("stops a queued frame %s overflow without replaying the request", async (limit) => {
+		const fetch = vi.fn();
+		const bytes = new Blob([JSON.stringify(messageAdded(0, "msg-1"))]);
+		const decode = vi.spyOn(bytes, "arrayBuffer");
+		Object.defineProperty(bytes, "size", { value: 33 * 1024 * 1024 });
+		installFakeWebSocket((socket) => {
+			queueMicrotask(() => {
+				if (limit === "bytes") socket.emit("message", { data: bytes });
+				else {
+					const data = JSON.stringify({ type: "response.created", response: { status: "in_progress" } });
+					for (let index = 0; index < 4097; index++) socket.emit("message", { data });
+				}
+				socket.emit("close", { code: 1006 });
+			});
+		});
+		const response = await openAICodexResponsesAdapter.stream({
+			model: codexModel,
+			context,
+			options: { apiKey: codexToken, transport: "auto", fetch, sessionId: "queue-limit" },
+		});
+		const result = await settleResponse(response);
+		expect(result.resultError).toMatchObject({ code: "AI_TRANSPORT_FAILED", retryable: false });
+		expect(result.eventError).toMatchObject({ code: "AI_TRANSPORT_FAILED", retryable: false });
+		expect(decode).not.toHaveBeenCalled();
+		expect(fetch).not.toHaveBeenCalled();
+		expect(FakeWebSocket.instances[0]?.readyState).toBe(3);
+	});
+
+	it("shares the buffered byte budget across concurrent turns and releases it on completion", async () => {
+		let allSent!: () => void;
+		const ready = new Promise<void>((resolve) => {
+			allSent = resolve;
+		});
+		const sockets: FakeWebSocket[] = [];
+		installFakeWebSocket((socket) => {
+			sockets.push(socket);
+			if (sockets.length === 5) allSent();
+		});
+		const request = () =>
+			openAICodexResponsesAdapter.stream({
+				model: codexModel,
+				context,
+				options: { apiKey: codexToken, transport: "websocket" },
+			});
+		const responses = await Promise.all(Array.from({ length: 5 }, request));
+		await ready;
+		const [first, ...rest] = textEvents();
+		const firstFrame = new Blob([JSON.stringify(first)]);
+		// Account for a 30 MiB frame without allocating the whole payload in a unit test.
+		Object.defineProperty(firstFrame, "size", { value: 30 * 1024 * 1024 });
+		const send = (socket: FakeWebSocket) => {
+			socket.emit("message", { data: firstFrame });
+			for (const event of rest) socket.emit("message", { data: JSON.stringify(event) });
+		};
+		const last = settleResponse(responses[4]);
+		sockets.forEach(send);
+		expect((await last).resultError).toMatchObject({ code: "AI_TRANSPORT_FAILED", retryable: false });
+		for (const response of responses.slice(0, 4)) expect(textOf(await response.result)).toBe("hello");
+		installFakeWebSocket((socket) => queueMicrotask(() => send(socket)));
+		const followUp = await request();
+		expect(textOf(await followUp.result)).toBe("hello");
+	});
+
+	it("evicts the oldest idle socket after 32 sessions and reuses recent sessions", async () => {
+		vi.useFakeTimers();
+		try {
+			installFakeWebSocket((socket) =>
+				queueMicrotask(() => {
+					for (const event of textEvents()) socket.emit("message", { data: JSON.stringify(event) });
+				}),
+			);
+			for (let index = 0; index < 34; index++) {
+				const response = await openAICodexResponsesAdapter.stream({
+					model: codexModel,
+					context,
+					options: { apiKey: codexToken, transport: "websocket", sessionId: `session-${Math.min(index, 32)}` },
+				});
+				expect(textOf(await response.result)).toBe("hello");
+			}
+			expect(FakeWebSocket.instances).toHaveLength(33);
+			expect(FakeWebSocket.instances[0]?.readyState).toBe(3);
+			expect(FakeWebSocket.instances.at(-1)?.sent).toHaveLength(2);
+		} finally {
+			vi.advanceTimersByTime(5 * 60 * 1000);
+			vi.useRealTimers();
+		}
 	});
 
 	it("rejects malformed JSON frames", async () => {
@@ -999,7 +1121,7 @@ function toolAdded(outputIndex: number): unknown {
 	};
 }
 
-function toolDone(outputIndex: number): unknown {
+function toolDone(outputIndex: number, args = '{"query":"test"}', status = "completed"): unknown {
 	return {
 		type: "response.output_item.done",
 		output_index: outputIndex,
@@ -1008,8 +1130,8 @@ function toolDone(outputIndex: number): unknown {
 			id: "fc-1",
 			call_id: "call-1",
 			name: "lookup",
-			arguments: '{"query":"test"}',
-			status: "completed",
+			arguments: args,
+			status,
 		},
 	};
 }

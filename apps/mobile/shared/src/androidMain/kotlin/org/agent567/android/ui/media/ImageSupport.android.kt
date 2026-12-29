@@ -198,13 +198,14 @@ actual fun rememberImagePicker(
 actual fun rememberFileAttachmentPicker(
     onPicked: (List<PickedFileAttachment>) -> Unit,
     onRejected: () -> Unit,
+    maxTotalBytes: Int,
 ): () -> Unit {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         scope.launch {
-            val files = readGrantedFileAttachments(context, uris)
+            val files = readGrantedFileAttachments(context, uris, maxTotalBytes)
             if (files.isNotEmpty()) onPicked(files)
             if (files.size != uris.size) onRejected()
         }

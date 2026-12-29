@@ -1,19 +1,20 @@
 import { useActiveConversation, useTranslation } from "@vetta-org/plugin-sdk";
 import { Button } from "@vetta-org/ui";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { diffStatForEntries, resolveRepoRoot, stagePaths, statusPorcelain, unstageAll } from "../git/run";
-import { collapseByPath, parseStatus } from "../git/parseStatus";
+import { changesSince, collapseByPath } from "../git/parseStatus";
+import { diffStatForEntries, FileSelectionChanged, readStatus, resolveRepoRoot, stagePaths } from "../git/run";
 import {
 	emitRefreshSignal,
 	getTurnBaseline,
 	getTurnDelta,
+	notifyError,
 	onTurnPhase,
-	requestCommit,
 	openPanel,
+	requestCommit,
 	setTurnBaseline,
 	setTurnDelta,
 } from "../git/runtime";
-import type { ChangeCode, TurnChangeDelta } from "../git/types";
+import type { StatusGroups, TurnChangeDelta } from "../git/types";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { FileTypeIcon } from "./FileTypeIcon";
 import { GitIcon } from "./icons";
@@ -44,6 +45,7 @@ export function GitTurnCard(): JSX.Element | null {
 
 	useEffect(() => {
 		const myToken = ++tokenRef.current;
+		setAskMixed(null);
 		if (!cwd) {
 			setData(null);
 			return;
@@ -51,11 +53,11 @@ export function GitTurnCard(): JSX.Element | null {
 		// 切回会话：立即复显该 cwd 已持久化的本轮变更。
 		setData(getTurnDelta(cwd));
 
-		const snapshot = async (): Promise<Map<string, ChangeCode> | null> => {
+		const snapshot = async (): Promise<StatusGroups | null> => {
 			const root = await resolveRepoRoot(cwd);
 			if (!root) return null;
 			try {
-				return new Map(collapseByPath(parseStatus(await statusPorcelain(root))).map((e) => [e.path, e.code]));
+				return await readStatus(root);
 			} catch {
 				return null;
 			}
@@ -63,8 +65,8 @@ export function GitTurnCard(): JSX.Element | null {
 
 		// 尚无基线时挂载即建立（捕捉本轮开始前的状态），不等 turn-start。
 		if (getTurnBaseline(cwd) === null) {
-			void snapshot().then((map) => {
-				if (myToken === tokenRef.current && getTurnBaseline(cwd) === null) setTurnBaseline(cwd, map);
+			void snapshot().then((groups) => {
+				if (myToken === tokenRef.current && getTurnBaseline(cwd) === null) setTurnBaseline(cwd, groups);
 			});
 		}
 
@@ -78,28 +80,25 @@ export function GitTurnCard(): JSX.Element | null {
 					setData(null);
 					return;
 				}
-				const current = collapseByPath(parseStatus(await statusPorcelain(root)));
+				const current = await readStatus(root);
 				if (myToken !== tokenRef.current) return;
-				const currentMap = new Map(current.map((e) => [e.path, e.code]));
+				setTurnBaseline(cwd, current);
 				// 没基线（挂载快照尚未就绪/失败）：本轮不显示，仅把当前状态记为基线，下轮再比。
 				if (!baseline) {
-					setTurnBaseline(cwd, currentMap);
 					setTurnDelta(cwd, null);
 					setData(null);
 					return;
 				}
 				// 本轮变更 = 基线中不存在该路径、或状态码与基线不同的条目。
-				const delta = current.filter((e) => baseline.get(e.path) !== e.code);
-				// 更新基线为本轮结束状态，供下一轮对比（即便下次错过 turn-start 也不会重复计入）。
-				setTurnBaseline(cwd, currentMap);
+				const delta = changesSince(baseline, current);
 				if (delta.length === 0) {
 					setTurnDelta(cwd, null);
 					setData(null);
 					return;
 				}
-				const { additions, deletions } = await diffStatForEntries(root, delta);
+				const stat = await diffStatForEntries(root, delta);
 				if (myToken !== tokenRef.current) return;
-				const result: TurnChangeDelta = { entries: delta, additions, deletions };
+				const result: TurnChangeDelta = { entries: delta, ...stat };
 				setTurnDelta(cwd, result);
 				setData(result);
 			} catch {
@@ -111,6 +110,7 @@ export function GitTurnCard(): JSX.Element | null {
 		const off = onTurnPhase((phase) => {
 			if (phase === "start") {
 				// 新一轮开始：隐藏并清掉上一轮的卡。
+				setAskMixed(null);
 				setTurnDelta(cwd, null);
 				setData(null);
 			} else {
@@ -131,16 +131,18 @@ export function GitTurnCard(): JSX.Element | null {
 		async (root: string, paths: string[], resetIndexFirst: boolean): Promise<void> => {
 			setBusy(true);
 			try {
-				if (resetIndexFirst) await unstageAll(root);
-				await stagePaths(root, paths);
+				await stagePaths(root, paths, resetIndexFirst);
 				emitRefreshSignal();
 				openPanel();
 				requestCommit(root);
+			} catch (error) {
+				if (error instanceof FileSelectionChanged) notifyError(t("status.selectionChanged"));
+				else notifyError(t("commit.failed"), error);
 			} finally {
 				setBusy(false);
 			}
 		},
-		[],
+		[t],
 	);
 
 	const commitThisTurn = useCallback((): void => {
@@ -149,15 +151,20 @@ export function GitTurnCard(): JSX.Element | null {
 		void (async () => {
 			const root = await resolveRepoRoot(cwd);
 			if (!root) return;
-			const groups = parseStatus(await statusPorcelain(root));
+			const groups = await readStatus(root);
+			const current = new Set(collapseByPath(groups).map((entry) => entry.path));
+			if (!paths.every((path) => current.has(path))) {
+				openPanel();
+				return;
+			}
 			// 暂存区里已经躺着别的文件：直接提交会把它们一起带走，违背原子提交。
 			if (groups.staged.length > 0) {
 				setAskMixed({ root, paths });
 				return;
 			}
 			await stageAndCommit(root, paths, false);
-		})();
-	}, [cwd, data, busy, stageAndCommit]);
+		})().catch((error: unknown) => notifyError(t("commit.failed"), error));
+	}, [cwd, data, busy, stageAndCommit, t]);
 
 	if (!data) return null;
 
@@ -176,7 +183,10 @@ export function GitTurnCard(): JSX.Element | null {
 					{t("turnCard.summary", { count: sorted.length })}
 				</button>
 				<span className="ml-auto flex shrink-0 items-center gap-1.5 font-medium tabular-nums">
-					<span className="text-emerald-500/90">+{data.additions}</span>
+					<span className="text-emerald-500/90" title={data.untrackedTruncated ? t("stat.untrackedTruncated") : undefined}>
+						+{data.additions}
+						{data.untrackedTruncated && "+"}
+					</span>
 					<span className="text-rose-500/90">−{data.deletions}</span>
 				</span>
 			</div>

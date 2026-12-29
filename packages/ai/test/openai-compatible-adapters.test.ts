@@ -83,6 +83,68 @@ const fixtures: readonly OpenAICompatibleFixture[] = [
 ];
 
 describe("OpenAI-compatible native adapters", () => {
+	it("loads Office files only for the opted-in Chat model and preserves text and images", async () => {
+		const transport = createProviderTestTransport([textResponse(), textResponse()]);
+		const chat = model(fixtureFor("openai-completions"));
+		const loadOfficeFiles = vi.fn(async () => [
+			{ filename: "report.doc", mimeType: "application/msword", data: "AQI=" },
+		]);
+		const prompt: Context = {
+			messages: [
+				{ role: "user", content: "Earlier", timestamp: 1 },
+				{
+					role: "user",
+					timestamp: 2,
+					content: [
+						{ type: "text", text: "Compare" },
+						{ type: "image", mimeType: "image/png", data: "AwQ=" },
+					],
+				},
+			],
+		};
+		for (const current of [chat, { ...chat, officeInput: true }]) {
+			const response = await streamModel({
+				model: current,
+				context: prompt,
+				options: { ...adapterOptions(transport.fetch), loadOfficeFiles },
+			});
+			await expect(response.result).resolves.toMatchObject({ stopReason: "stop" });
+		}
+		expect(loadOfficeFiles).toHaveBeenCalledOnce();
+		expect(transport.requests[0].body).not.toContain("file_data");
+		expect(JSON.parse(transport.requests[1].body!).messages).toEqual([
+			{ role: "user", content: "Earlier" },
+			{
+				role: "user",
+				content: [
+					{ type: "text", text: "Compare" },
+					{ type: "image_url", image_url: { url: "data:image/png;base64,AwQ=" } },
+					{ type: "file", file: { filename: "report.doc", file_data: "data:application/msword;base64,AQI=" } },
+				],
+			},
+		]);
+		expect(JSON.stringify(prompt)).not.toContain("AQI=");
+	});
+
+	it("cancels while loading a document before any HTTP request", async () => {
+		const transport = createProviderTestTransport([]);
+		const controller = new AbortController();
+		const response = await streamModel({
+			model: { ...model(fixtureFor("openai-completions")), officeInput: true },
+			context,
+			options: {
+				...adapterOptions(transport.fetch),
+				signal: controller.signal,
+				loadOfficeFiles: async () => {
+					controller.abort();
+					return [];
+				},
+			},
+		});
+		await expect(response.result).rejects.toMatchObject({ code: "AI_ABORTED" });
+		expect(transport.requests).toHaveLength(0);
+	});
+
 	for (const fixture of fixtures) {
 		it(`streams ${fixture.api} through the default adapter registry`, async () => {
 			const transport = createProviderTestTransport([textResponse()]);
@@ -131,6 +193,99 @@ describe("OpenAI-compatible native adapters", () => {
 			});
 		});
 	}
+
+	it.each([
+		['{"query":"partial', "length"],
+		['{"query":"partial"', "tool_calls"],
+		["[]", "tool_calls"],
+		["", "length"],
+		['{"query":"valid"}', "length"],
+	])("never finalizes invalid arguments %j on %s", async (args, reason) => {
+		const call = { index: 0, id: "call-1", type: "function", function: { name: "lookup", arguments: args } };
+		const transport = createProviderTestTransport([openAISse([openAIChunk({ tool_calls: [call] }, reason)])]);
+		const response = await streamModel({
+			model: model(fixtureFor("openai-completions")),
+			context: toolContext,
+			options: adapterOptions(transport.fetch),
+		});
+		await expect(Promise.all([consume(response.events), response.result])).rejects.toMatchObject({
+			code: "AI_STREAM_PROTOCOL_FAILED",
+			providerCode: "invalid_tool_arguments",
+			retryable: false,
+		});
+	});
+
+	it("rejects duplicate parallel call IDs before completing either tool", async () => {
+		const calls = [0, 1].map((index) => ({
+			index,
+			id: "call-1",
+			type: "function",
+			function: { name: "lookup", arguments: '{"query":"test"}' },
+		}));
+		const transport = createProviderTestTransport([openAISse([openAIChunk({ tool_calls: calls }, "tool_calls")])]);
+		const response = await streamModel({
+			model: model(fixtureFor("openai-completions")),
+			context: toolContext,
+			options: adapterOptions(transport.fetch),
+		});
+		const finished: string[] = [];
+		const collect = async () => {
+			for await (const event of response.events) {
+				if (event.type === "toolcall_end") finished.push(event.toolCall.id);
+			}
+		};
+		await expect(Promise.all([collect(), response.result])).rejects.toMatchObject({
+			code: "AI_STREAM_PROTOCOL_FAILED",
+		});
+		expect(finished).toEqual([]);
+	});
+
+	it("rejects a changed tool ID on an unfinished index", async () => {
+		const transport = createProviderTestTransport([
+			openAISse([
+				openAIChunk({ tool_calls: [{ index: 0, id: "a", function: { name: "read", arguments: "{" } }] }),
+				openAIChunk(
+					{ tool_calls: [{ index: 0, id: "b", function: { name: "write", arguments: "}" } }] },
+					"tool_calls",
+				),
+			]),
+		]);
+		const response = await streamModel({
+			model: model(fixtureFor("openai-completions")),
+			context: toolContext,
+			options: adapterOptions(transport.fetch),
+		});
+		await expect(response.result).rejects.toMatchObject({ code: "AI_STREAM_PROTOCOL_FAILED", retryable: false });
+	});
+
+	it("finishes interleaved parallel calls once each with their own arguments", async () => {
+		const first = (index: number) => ({
+			index,
+			id: String(index),
+			type: "function",
+			function: { name: "lookup", arguments: '{"query":' },
+		});
+		const transport = createProviderTestTransport([
+			openAISse([
+				openAIChunk({ tool_calls: [first(0), first(1)] }),
+				openAIChunk({ tool_calls: [{ index: 0, function: { arguments: '"one"}' } }] }),
+				openAIChunk({ tool_calls: [{ index: 1, function: { arguments: '"two"}' } }] }, "tool_calls"),
+			]),
+		]);
+		const response = await streamModel({
+			model: model(fixtureFor("openai-completions")),
+			context: toolContext,
+			options: adapterOptions(transport.fetch),
+		});
+		const finished = [];
+		for await (const event of response.events) {
+			if (event.type === "toolcall_end") finished.push([event.contentIndex, event.toolCall.arguments]);
+		}
+		expect(finished).toEqual([
+			[0, { query: "one" }],
+			[1, { query: "two" }],
+		]);
+	});
 
 	it("rejects malformed wire data without a compatibility error event", async () => {
 		const fixture = fixtureFor("qwen-openai-completions");

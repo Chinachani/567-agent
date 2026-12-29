@@ -75,6 +75,12 @@ const TRANSITION_MS = 180;
 const VIEW_TRANSITION_MS = 620;
 let transitionTimer: number | null = null;
 let viewTransitionSequence = 0;
+let activeReveal: ViewTransition | undefined;
+
+// 配色切换可以接替明暗揭示，原生窗口同步要等到最后一轮结束。
+export async function whenThemeRevealed(): Promise<void> {
+	while (activeReveal) await activeReveal.finished.catch(() => {});
+}
 
 export interface ThemeTransitionOptions {
 	x?: number;
@@ -89,9 +95,6 @@ function runFallbackTransition(root: HTMLElement, fn: () => void): void {
 	root.classList.add(TRANSITION_CLASS);
 	root.setAttribute(TRANSITION_ATTR, "");
 	fn();
-	if (transitionTimer !== null) {
-		window.clearTimeout(transitionTimer);
-	}
 	transitionTimer = window.setTimeout(() => {
 		root.classList.remove(TRANSITION_CLASS);
 		root.removeAttribute(TRANSITION_ATTR);
@@ -100,21 +103,36 @@ function runFallbackTransition(root: HTMLElement, fn: () => void): void {
 }
 
 function animateThemeReveal(root: HTMLElement, x: number, y: number, endRadius: number): void {
-	root.animate(
-		[{ clipPath: `circle(0px at ${x}px ${y}px)` }, { clipPath: `circle(${endRadius}px at ${x}px ${y}px)` }],
-		{
-			duration: VIEW_TRANSITION_MS,
-			easing: "ease-in-out",
-			fill: "both",
-			pseudoElement: "::view-transition-new(root)",
-		},
-	);
+	// 圆角正方形与圆的轮廓相同，合成器可以直接裁剪，省去逐帧光栅化全窗遮罩。
+	const circle = (r: number) =>
+		`inset(${y - r}px ${window.innerWidth - x - r}px ${window.innerHeight - y - r}px ${x - r}px round ${r}px)`;
+	root.animate([{ clipPath: circle(0) }, { clipPath: circle(endRadius) }], {
+		duration: VIEW_TRANSITION_MS,
+		easing: "ease-in-out",
+		fill: "both",
+		pseudoElement: "::view-transition-new(root)",
+	});
 }
 
 // 切换主题/模式时优先使用 View Transition 做圆形揭示；不支持时回退为颜色过渡。
 export function withThemeTransition(fn: () => void, options: ThemeTransitionOptions = {}): void {
 	const root = document.documentElement;
-	if (!("startViewTransition" in document) || prefersReducedMotion()) {
+	const sequence = ++viewTransitionSequence;
+	if (transitionTimer !== null) {
+		window.clearTimeout(transitionTimer);
+		transitionTimer = null;
+		root.classList.remove(TRANSITION_CLASS);
+		root.removeAttribute(TRANSITION_ATTR);
+	}
+	const reduced = prefersReducedMotion();
+	if (reduced || typeof document.startViewTransition !== "function") {
+		activeReveal?.skipTransition?.();
+		activeReveal = undefined;
+		if (reduced) {
+			root.removeAttribute(TRANSITION_ATTR);
+			fn();
+			return;
+		}
 		runFallbackTransition(root, fn);
 		return;
 	}
@@ -122,18 +140,20 @@ export function withThemeTransition(fn: () => void, options: ThemeTransitionOpti
 	const x = options.x ?? window.innerWidth / 2;
 	const y = options.y ?? window.innerHeight / 2;
 	const endRadius = Math.hypot(Math.max(x, window.innerWidth - x), Math.max(y, window.innerHeight - y));
-	const sequence = ++viewTransitionSequence;
 	const transition = document.startViewTransition(() => {
+		if (sequence !== viewTransitionSequence) return;
 		// 旧页面快照完成后再启用隔离，让 transition:none 与新主题在同一次样式计算中生效。
 		root.setAttribute(TRANSITION_ATTR, "");
 		fn();
 	});
 
+	activeReveal = transition;
+
 	// 直接动画 View Transition 伪元素，避免把坐标写成会继承到整棵 DOM 的根节点变量。
 	// ready 在伪元素树创建后、首次绘制前兑现，因此圆形揭示不会闪出未裁剪的新页面。
 	void transition.ready
 		.then(() => {
-			if (sequence === viewTransitionSequence) {
+			if (activeReveal === transition) {
 				animateThemeReveal(root, x, y, endRadius);
 			}
 		})
@@ -141,7 +161,8 @@ export function withThemeTransition(fn: () => void, options: ThemeTransitionOpti
 
 	const cleanup = () => {
 		// 新切换会让旧 View Transition 提前结束；旧任务不能清掉新任务仍需的隔离状态。
-		if (sequence === viewTransitionSequence) {
+		if (activeReveal === transition) {
+			activeReveal = undefined;
 			root.removeAttribute(TRANSITION_ATTR);
 		}
 	};

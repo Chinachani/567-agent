@@ -117,7 +117,7 @@ export class EncryptedSessionMigrationTransfer {
 	}
 }
 
-function decodeChunk(value: string): Buffer {
+export function decodeChunk(value: string): Buffer {
 	if (
 		typeof value !== "string" ||
 		value.length === 0 ||

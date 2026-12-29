@@ -21,6 +21,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.agent567.android.domain.session.*
 import org.agent567.android.ui.components.Agent567Card
 import org.agent567.android.ui.components.ScrollableDetailDialog
@@ -61,7 +63,10 @@ internal fun SessionWorkbenchDialog(
     readThumbnail: suspend (String) -> String?,
     listFiles: suspend (String, Int) -> RemoteSessionFilePage = { _, _ -> throw RemoteFilesUnsupportedException() },
     readFile: suspend (String) -> RemoteSessionFileContent = { throw RemoteFilesUnsupportedException() },
-    uploadFile: suspend (org.agent567.android.ui.media.PickedFileAttachment, (Int, Int) -> Unit) -> String = { _, _ -> throw RemoteFilesUnsupportedException() },
+    saveOriginal: SaveRemoteOriginal = { _, _ -> throw RemoteFilesUnsupportedException() },
+    uploadFile: suspend (org.agent567.android.domain.conversation.RemoteUploadSource, (Int, Int) -> Unit) -> String = { _, _ ->
+        throw RemoteFilesUnsupportedException()
+    },
     onUseFilePath: (String) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
@@ -192,7 +197,7 @@ internal fun SessionWorkbenchDialog(
                     2 -> TaskList(snapshot, loading) { id -> openDetail("task", id) }
                     3 -> ChangeList(snapshot) { id -> openDetail("change", id) }
                     4 -> if (desktop) CollaborationList(collaboration, collaborationError, collaborationLoading, onControlCollaboration) else Unit
-                    5 -> if (desktop) SessionFilesPane(listFiles, readFile, uploadFile, onUseFilePath) else Unit
+                    5 -> if (desktop) SessionFilesPane(listFiles, readFile, saveOriginal, uploadFile, onUseFilePath) else Unit
                 }
             }
         }
@@ -203,6 +208,7 @@ internal fun SessionWorkbenchDialog(
     if (currentPreview is WorkbenchPreview.Detail) {
         val (kind, id) = currentPreview
         val item = detail?.takeIf { it.kind == kind && it.id == id }
+        val hasOriginal = desktop || item?.sizeBytes != null
         val taskMeta = if (kind == "task") snapshot?.tasks?.firstOrNull { it.id == id } else null
         val changeMeta = if (kind == "change") snapshot?.changes?.firstOrNull { it.id == id } else null
         ScrollableDetailDialog(
@@ -227,11 +233,11 @@ internal fun SessionWorkbenchDialog(
                 if (loading) LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 16.dp))
                 if (error != null) Text(error, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), color = MaterialTheme.colorScheme.error)
             },
-            footer = if (kind == "attachment" && (desktop || saveNotice != null)) {
+            footer = if (kind == "attachment" && (hasOriginal || saveNotice != null)) {
                 {
                     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         saveNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                        if (desktop) {
+                        if (hasOriginal) {
                             val readable = item != null && item.previewStatus != "unavailable"
                             val transferable = readable && (item.sizeBytes ?: 0) <= MAX_MESSAGE_FILE_BYTES
                             if (readable && !transferable) Text(Str.workbenchOriginalTooLarge, style = MaterialTheme.typography.bodySmall)
@@ -338,11 +344,25 @@ internal fun SessionWorkbenchDialog(
                 Text(image.mimeType, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             pendingFile?.let { file ->
-                val text = remember(file.id, file.bytes) { attachmentTextPreview(file.bytes) }
-                AttachmentPreviewInfo(file.bytes.size.toLong(), if (text == null) Str.workbenchBinaryPreview else Str.workbenchTextPreview)
-                if (text != null) MonospacePreviewCard(text)
+                AttachmentTextContent(file.bytes, file.fileName) { text ->
+                    AttachmentPreviewInfo(file.bytes.size.toLong(), if (text == null) Str.workbenchBinaryPreview else Str.workbenchTextPreview)
+                    if (text != null) MonospacePreviewCard(text)
+                }
             }
         }
+    }
+}
+
+@Composable
+internal fun AttachmentTextContent(bytes: ByteArray, name: String, content: @Composable (String?) -> Unit) {
+    key(bytes, name) {
+        var loading by remember { mutableStateOf(true) }
+        var text by remember { mutableStateOf<String?>(null) }
+        LaunchedEffect(Unit) {
+            text = withContext(Dispatchers.Default) { attachmentTextPreview(bytes, name) }
+            loading = false
+        }
+        if (loading) LinearProgressIndicator(Modifier.fillMaxWidth()) else content(text)
     }
 }
 

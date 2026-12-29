@@ -59,6 +59,34 @@ class ContextAndRecoveryFlowTest {
         assertNull(prepareRetryTurn(reloaded))
     }
 
+    @Test
+    fun interruptedDocumentsAreReusedOnlyForExplicitContinuationInsideTheSelectedContext() = runTest(dispatcher) {
+        val store = SettingsSessionStore(MapSettings(), dispatcher, MemoryImages(), MemoryImages())
+        val session = store.createSession("Files")
+        val manager = MobileContextManager(store) { _, _, _ -> error("no summarization") }
+        val content = "int answer = 42;"
+        val pending = PendingFileAttachment("doc", "demo.c", "text/x-csrc", content.encodeToByteArray())
+        val prepared = prepareAttachments(listOf(pending), direct = true)
+        val user = LocalMessage("u", session.id, ChatRole.User, "review", MessageStatus.Complete, 1, files = prepared.files)
+        val assistant = LocalMessage("a", session.id, ChatRole.Assistant, "progress", MessageStatus.Streaming, 2)
+        val saved = store.appendTurn(user, assistant)
+        val continuation = LocalMessage(
+            "continue", session.id, ChatRole.User, CONTINUE_PROMPT, MessageStatus.Complete, 3,
+            continuesAssistantId = assistant.id,
+        )
+        for (status in listOf(MessageStatus.Aborted, MessageStatus.Error)) {
+            val history = listOf(saved, assistant.copy(status = status))
+            val ordinary = continuation.copy(continuesAssistantId = null, content = "another question")
+            assertEquals(listOf(ordinary), manager.select(history + ordinary, session.context))
+            val selected = manager.selectForPrompt(history + continuation, session.context, continuation)
+            val files = resolveChatAttachments(store, selected, continuation, emptyList())
+            assertEquals(prepared.parts, files.getValue(saved.id))
+            assertEquals("review", saved.toChatMessage(files.getValue(saved.id)).textContent)
+            val excluded = session.context.copy(excludedTurnIds = listOf(saved.id))
+            assertEquals(listOf(continuation), manager.selectForPrompt(history + continuation, excluded, continuation))
+        }
+    }
+
     @Test fun continueRequiresUsefulProgressAndTheLatestResolvedLocalTurn() {
         val user = LocalMessage("u", "s", ChatRole.User, "Question", MessageStatus.Complete, 1)
         val failed = LocalMessage("a", "s", ChatRole.Assistant, "", MessageStatus.Aborted, 2)

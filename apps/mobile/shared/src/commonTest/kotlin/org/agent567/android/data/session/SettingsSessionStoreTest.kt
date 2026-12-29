@@ -15,6 +15,7 @@ import org.agent567.android.core.model.ChatQuestion
 import org.agent567.android.core.model.ChatQuestionOption
 import org.agent567.android.domain.session.LocalMessage
 import org.agent567.android.domain.session.MessageImage
+import org.agent567.android.domain.session.MessageFileAttachment
 import org.agent567.android.domain.session.MessageImageFileStore
 import org.agent567.android.domain.session.ConversationOrigin
 import org.agent567.android.domain.session.MessageStatus
@@ -32,6 +33,62 @@ import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 
 class SettingsSessionStoreTest {
+    @Test
+    fun documentWritesRollbackAndPrivateReferencesNeverTransferBetweenInstallations() = runBlocking {
+        val settings = MapSettings()
+        val files = InMemoryMessageImageFileStore()
+        var writes = 0
+        var firstKey = ""
+        val failingStore = object : MessageImageFileStore by files {
+            override fun writeBytes(key: String, bytes: ByteArray): Boolean {
+                if (++writes == 2) return false
+                firstKey = key
+                return files.writeBytes(key, bytes)
+            }
+        }
+        val store = SettingsSessionStore(settings, attachmentFiles = failingStore)
+        val id = store.createSession().id
+        val bytes = "private attachment data".encodeToByteArray()
+        val file = MessageFileAttachment(
+            "a", "main.c", "text/x-csrc", bytes.size.toLong(),
+            sha256 = sha256MigrationArchive(bytes),
+            pendingBytes = bytes,
+        )
+        val user = LocalMessage(
+            "user", id, ChatRole.User, "review", MessageStatus.Complete, 1,
+            files = listOf(file, file.copy(id = "b")),
+        )
+        val assistant = LocalMessage("reply", id, ChatRole.Assistant, "", MessageStatus.Streaming, 2)
+        assertFailsWith<IllegalStateException> { store.appendTurn(user, assistant) }
+        assertTrue(firstKey.isNotEmpty())
+        assertTrue(files.readBytes(firstKey) == null)
+        assertTrue(store.getMessages(id).isEmpty())
+
+        val saved = store.appendTurn(user, assistant)
+        store.finishStreamingMessage(assistant.copy(status = MessageStatus.Complete, content = "ok"))
+        val key = requireNotNull(saved.files.first().storageKey)
+        val second = requireNotNull(saved.files.last().storageKey)
+        assertTrue(key != second)
+        val record = settings.getStringOrNull("agent567.session.messages.v2.$id.item.user").orEmpty()
+        assertTrue(record.contains(key))
+        assertFalse(record.contains(bytes.decodeToString()))
+        val archive = store.exportMigrationData(1_000_000)
+        assertFalse(archive.contains(key))
+        assertFalse(archive.contains(bytes.decodeToString()))
+        val other = SettingsSessionStore(MapSettings(), attachmentFiles = files)
+        val tampered = archive.replace("\"fileName\":\"main.c\"", "\"fileName\":\"main.c\",\"storageKey\":\"$key\"")
+        assertFailsWith<IllegalArgumentException> { other.importMigrationData(tampered) }
+        assertEquals(1, other.importMigrationData(archive))
+        assertTrue(other.getMessages(id).first().files.all { it.storageKey == null })
+        store.replaceMessages(id, listOf(saved.copy(files = saved.files.take(1))))
+        assertTrue(files.readBytes(second) == null)
+        assertTrue(store.readMessageFileBytes(saved.files.first())?.contentEquals(bytes) == true)
+        files.writeBytes(key, ByteArray(bytes.size))
+        assertTrue(store.readMessageFileBytes(saved.files.first()) == null)
+        store.deleteSession(id)
+        assertTrue(files.readBytes(key) == null)
+    }
+
     @Test
     fun draftPreviewsOnlyReadComposerMetadataForTheRequestedAccount() = runBlocking {
         val settings = MapSettings()

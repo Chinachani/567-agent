@@ -14,7 +14,7 @@ const val MAX_PICKED_IMAGE_COUNT = 6
 const val MAX_PICKED_IMAGE_BYTES = 4 * 1024 * 1024
 const val MAX_MESSAGE_IMAGE_TOTAL_BYTES = 12 * 1024 * 1024
 const val MAX_MESSAGE_FILE_COUNT = 10
-const val MAX_MESSAGE_FILE_BYTES = 12 * 1024 * 1024
+const val MAX_MESSAGE_FILE_BYTES = org.agent567.android.domain.session.MAX_DOCUMENT_BYTES
 const val MAX_MESSAGE_FILE_TOTAL_BYTES = 48 * 1024 * 1024
 
 data class PickedImage(
@@ -95,9 +95,16 @@ expect fun rememberImagePicker(
 ): () -> Unit
 
 @Composable
+internal expect fun rememberUploadPicker(
+    onPicked: (List<org.agent567.android.domain.conversation.RemoteUploadSource>) -> Unit,
+    onRejected: (String) -> Unit,
+): () -> Unit
+
+@Composable
 expect fun rememberFileAttachmentPicker(
     onPicked: (List<PickedFileAttachment>) -> Unit,
     onRejected: () -> Unit,
+    maxTotalBytes: Int = MAX_MESSAGE_FILE_TOTAL_BYTES,
 ): () -> Unit
 
 /**

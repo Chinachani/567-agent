@@ -2,8 +2,30 @@ import { describe, expect, it } from "vitest";
 import { isImageOnlyGroup, modelOutputKind } from "./model-output-kind.js";
 
 describe("model output classification", () => {
+	it("recognizes retrieval-only output while preserving mixed modalities and unknown purposes", () => {
+		expect(modelOutputKind("vec-9", { serves: "embedding", output: ["text"] })).toBe("retrieval");
+		expect(modelOutputKind("sort-9", { output: ["rerank"] })).toBe("retrieval");
+		expect(modelOutputKind("opaque", { modelId: "vendor/BGE_RERANKER_v2" })).toBe("retrieval");
+		expect(modelOutputKind("embedded-chat", { serves: "custom", output: ["text"] })).toBe("other");
+		expect(modelOutputKind("dual", { output: ["embedding", "text"] })).toBe("other");
+	});
+
 	it.each([
 		"proxy/openai/gpt-image-1/fast",
+		"z-image-turbo",
+		"edge/Dream_IMAGE_4K",
+		"image-v2",
+		"Grok-Imagine-Image-Pro",
+		"VendorImageV3",
+		"vendorIMAGE",
+		"imgproxy/artimage-2",
+		"gemini-3-pro-imagepreview",
+		"gemini-3.1-flash-image-preview [Vision]",
+		"vendor/imageXL-4k",
+		"ImagePro",
+		"vendor/ArtImage/fast",
+		"星云ＩＭＡＧＥ高清",
+		"ImageEdit-2",
 		"vision/google/gemini-3-pro-image/hd",
 		"vip:ChatGPT_Image_2@low",
 		"relay/Nano Banana Pro [4K]",
@@ -34,6 +56,20 @@ describe("model output classification", () => {
 		"gemini-vision-pro",
 		"gemini-image-to-text",
 		"gemini-image-input",
+		"vendor-image-reader",
+		"vendor-image2text",
+		"image-recognition",
+		"ImageCaptioner-2",
+		"ImageOCR",
+		"customimage-to-text",
+		"image-classifier",
+		"image-to-video",
+		"image2video",
+		"image-2-text",
+		"image-analysis",
+		"vendor-image-vqa",
+		"image-chat",
+		"pilgrimage",
 		"原生图像理解",
 		"relay/gemini-2.5-image-ocr",
 		"image-caption",

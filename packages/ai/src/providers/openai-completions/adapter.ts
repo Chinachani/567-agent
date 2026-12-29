@@ -31,6 +31,7 @@ import { createLinkedAbortSignal } from "../../utils/linked-abort-signal.js";
 import { buildBaseOptions } from "../simple-options.js";
 import { emptySseError } from "../sse.js";
 import { type ThinkingTagSegment, ThinkingTagSplitter } from "../thinking-tag-splitter.js";
+import { invalidToolCall, parseFinalToolArguments, validateToolCallBatch } from "../tool-call-validation.js";
 import type { OpenAICompletionsOptions } from "./options.js";
 import { buildOpenAICompletionsParams, createOpenAICompletionsClient } from "./request.js";
 import { openAIChatCompletionChunkSchema } from "./response-schema.js";
@@ -69,6 +70,7 @@ export function createOpenAICompatibleAdapter<TApi extends Api>(
 				context,
 				options: {
 					...base,
+					loadOfficeFiles: options?.loadOfficeFiles,
 					reasoningEffort: options?.reasoning,
 				},
 			});
@@ -119,6 +121,18 @@ async function produceOpenAICompletions(
 			options?.maxRetries,
 		);
 		const params = buildOpenAICompletionsParams(model, context, options);
+		const user = params.messages.at(-1);
+		if (model.officeInput === true && options?.loadOfficeFiles && user?.role === "user") {
+			requestAbort.signal.throwIfAborted();
+			const files = await options.loadOfficeFiles(requestAbort.signal);
+			requestAbort.signal.throwIfAborted();
+			if (files.length) {
+				if (typeof user.content === "string") user.content = [{ type: "text", text: user.content }];
+				for (const { filename, mimeType, data } of files) {
+					user.content.push({ type: "file", file: { filename, file_data: `data:${mimeType};base64,${data}` } });
+				}
+			}
+		}
 		options?.onPayload?.(params);
 		const { data: response, response: httpResponse } = await client.chat.completions
 			.create(params, { signal: requestAbort.signal })
@@ -130,16 +144,12 @@ async function produceOpenAICompletions(
 		const blockIndex = () => blocks.length - 1;
 		const toolCallByIndex = new Map<number, PartialToolCall>();
 		const finishCurrentBlock = (block?: typeof currentBlock) => {
-			if (!block) return;
+			if (!block || block.type === "toolCall") return;
 			const contentIndex = blocks.indexOf(block as (typeof blocks)[number]);
 			if (block.type === "text") {
 				stream.push({ type: "text_end", contentIndex, content: block.text, partial: output });
 			} else if (block.type === "thinking") {
 				stream.push({ type: "thinking_end", contentIndex, content: block.thinking, partial: output });
-			} else {
-				block.arguments = parseStreamingJson(block.partialArgs);
-				delete block.partialArgs;
-				stream.push({ type: "toolcall_end", contentIndex, toolCall: block, partial: output });
 			}
 		};
 
@@ -246,8 +256,15 @@ async function produceOpenAICompletions(
 						currentBlock = block;
 					}
 
+					const name = toolCall.function?.name;
+					if (
+						(toolCall.id && block.id && toolCall.id !== block.id) ||
+						(name && block.name && name !== block.name)
+					) {
+						throw invalidToolCall(model, "Model changed the tool identity at an active index");
+					}
 					if (toolCall.id) block.id = toolCall.id;
-					if (toolCall.function?.name) block.name = toolCall.function.name;
+					if (name) block.name = name;
 					let argumentsDelta = "";
 					if (toolCall.function?.arguments) {
 						argumentsDelta = toolCall.function.arguments;
@@ -282,6 +299,19 @@ async function produceOpenAICompletions(
 		}
 		finishCurrentBlock(currentBlock);
 		if (options?.signal?.aborted) throw new AIAbortedError();
+		// Parallel calls can interleave (0, 1, 0, 1); changing the active block does not end a call.
+		validateToolCallBatch(model, output);
+		for (const block of blocks) {
+			if (block.type !== "toolCall") continue;
+			const call: PartialToolCall = block;
+			const args = call.partialArgs || (rawFinishReason ? "{}" : "");
+			call.arguments = parseFinalToolArguments(model, args);
+			delete call.partialArgs;
+		}
+		for (const [contentIndex, block] of blocks.entries()) {
+			if (block.type === "toolCall")
+				stream.push({ type: "toolcall_end", contentIndex, toolCall: block, partial: output });
+		}
 		if (
 			output.stopReason === "stop" &&
 			rawFinishReason !== "content_filter" &&

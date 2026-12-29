@@ -4,6 +4,9 @@ import kotlinx.serialization.json.*
 import org.agent567.android.core.chat.ChatToolExecutor
 import org.agent567.android.core.chat.ToolExecutionResult
 import org.agent567.android.core.model.ChatToolCall
+import org.agent567.android.domain.chat.ATTACHMENT_TOOL
+import org.agent567.android.domain.chat.ChatAttachmentReader
+import org.agent567.android.domain.chat.attachmentToolDefinition
 
 private fun function(name: String, description: String, vararg fields: String, paginated: Boolean = false): JsonObject = buildJsonObject {
     put("type", "function")
@@ -44,10 +47,15 @@ internal class MobileAbilityTools(
     private val key: String,
     private val isCurrent: () -> Boolean,
     private val confirm: suspend (AbilityConfirmation) -> Boolean,
+    private val attachments: ChatAttachmentReader? = null,
     private val steering: suspend () -> List<String> = { emptyList() },
 ) : ChatToolExecutor {
     override suspend fun takeSteering() = if (current()) steering() else emptyList()
-    override val definitions = workspace.definitions + abilityTools
+    override val definitions = buildList {
+        addAll(workspace.definitions)
+        addAll(abilityTools)
+        if (attachments?.hasDocuments == true) add(attachmentToolDefinition)
+    }
     override suspend fun execute(call: ChatToolCall) = execute(call) {}
 
     override suspend fun execute(call: ChatToolCall, onProgress: suspend (ToolExecutionResult) -> Unit): ToolExecutionResult {
@@ -55,6 +63,11 @@ internal class MobileAbilityTools(
         if (!current()) return ToolExecutionResult("请返回原会话后再操作。")
         val args = runCatching { Json.parseToJsonElement(call.arguments).jsonObject }.getOrNull()
             ?: return ToolExecutionResult("参数需要使用 JSON 对象。")
+        if (call.name == ATTACHMENT_TOOL && attachments != null) {
+            val result = attachments.read(args)
+            val label = if ("query" in args) "搜索附件" else "读取附件"
+            return ToolExecutionResult(if (current()) result else "会话或账号已切换，已忽略本次结果。", label)
+        }
         val id = args.text("id")
         val installed = abilities.installed().find { it.entry.id == id }
         val enabled = installed?.takeIf { it.active }

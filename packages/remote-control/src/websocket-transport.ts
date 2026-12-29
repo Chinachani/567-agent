@@ -21,7 +21,6 @@ export const RESUME_PROTOCOL_PREFIX = "vetta.resume.";
 /** WebSocket adapter with no dependency on DOM, Electron, or a specific runtime. */
 export class WebSocketRemoteTransport implements RemoteTransport {
 	private socket: RemoteWebSocket | undefined;
-	private handlers: RemoteTransportHandlers | undefined;
 	private connectReject: ((error: Error) => void) | undefined;
 	private connectTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -31,7 +30,7 @@ export class WebSocketRemoteTransport implements RemoteTransport {
 	) {}
 
 	async connect(handlers: RemoteTransportHandlers): Promise<void> {
-		this.handlers = handlers;
+		if (this.socket) throw new Error("remote websocket is already connected");
 		const { url, pairingToken, bootstrapToken, resumeToken } = splitPairingTarget(this.url);
 		const protocols = pairingToken
 			? [
@@ -43,10 +42,14 @@ export class WebSocketRemoteTransport implements RemoteTransport {
 			: undefined;
 		const socket = this.createSocket(url, protocols);
 		this.socket = socket;
-		socket.onmessage = (event) => this.handleMessage(event.data);
+		socket.onmessage = (event) => {
+			if (this.socket === socket) this.handleMessage(socket, event.data, handlers);
+		};
 		socket.onclose = (event) => {
+			if (this.socket !== socket) return;
+			this.socket = undefined;
 			this.settleConnect(new Error(event.reason || "remote websocket closed before opening"));
-			this.handlers?.onClose(event.reason);
+			handlers.onClose(event.reason);
 		};
 		await new Promise<void>((resolve, reject) => {
 			this.connectReject = reject;
@@ -54,8 +57,15 @@ export class WebSocketRemoteTransport implements RemoteTransport {
 				() => this.settleConnect(new Error("remote websocket connection timed out")),
 				15_000,
 			);
-			socket.onopen = () => this.settleConnect(undefined, resolve);
-			socket.onerror = () => this.settleConnect(new Error("remote websocket connection failed"));
+			socket.onopen = () => {
+				if (this.socket === socket) this.settleConnect(undefined, resolve);
+			};
+			socket.onerror = () => {
+				if (this.socket === socket) this.settleConnect(new Error("remote websocket connection failed"));
+			};
+		}).catch(async (error) => {
+			if (this.socket === socket) await this.close();
+			throw error;
 		});
 	}
 
@@ -65,9 +75,14 @@ export class WebSocketRemoteTransport implements RemoteTransport {
 	}
 
 	async close(): Promise<void> {
+		this.releaseSocket();
+	}
+
+	private releaseSocket(): void {
 		this.settleConnect(new Error("remote websocket connection closed"));
-		this.socket?.close();
+		const socket = this.socket;
 		this.socket = undefined;
+		socket?.close();
 	}
 
 	private settleConnect(error?: Error, resolve?: () => void): void {
@@ -79,16 +94,20 @@ export class WebSocketRemoteTransport implements RemoteTransport {
 		else resolve?.();
 	}
 
-	private handleMessage(data: unknown): void {
+	private handleMessage(socket: RemoteWebSocket, data: unknown, handlers: RemoteTransportHandlers): void {
 		if (typeof data !== "string") {
-			this.handlers?.onClose("remote websocket returned a non-text frame");
+			this.releaseSocket();
+			handlers.onClose("remote websocket returned a non-text frame");
 			return;
 		}
 		for (const line of data.split("\n").filter(Boolean)) {
+			if (this.socket !== socket) return;
 			try {
-				this.handlers?.onFrame(parseRemoteFrame(line));
+				handlers.onFrame(parseRemoteFrame(line));
 			} catch {
-				this.handlers?.onClose("remote websocket returned an invalid frame");
+				if (this.socket !== socket) return;
+				this.releaseSocket();
+				handlers.onClose("remote websocket returned an invalid frame");
 				return;
 			}
 		}

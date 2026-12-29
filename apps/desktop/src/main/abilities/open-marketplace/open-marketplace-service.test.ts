@@ -695,6 +695,7 @@ describe("OpenMarketplaceService", () => {
 	});
 	it("prepares an MCP from the active validated snapshot", async () => {
 		const rootDir = await temporaryRoot();
+		const source = pluginBundleArchive();
 		const prepareMcpAbility = vi.fn(async (_snapshotRoot: string, _ability: unknown, _sourceId: string) => ({
 			server: { type: "http" as const, url: "https://mcp.example.com" },
 			parameters: [],
@@ -703,7 +704,8 @@ describe("OpenMarketplaceService", () => {
 		const service = new OpenMarketplaceService({
 			appVersion: APP_VERSION,
 			rootDir,
-			fetchArchive: async () => response(pluginBundleArchive()),
+			fetchArchive: async () => response(source),
+			fetchManifest: async () => manifestResponse(source),
 			prepareMcpAbility,
 		});
 		await service.refresh();
@@ -833,10 +835,12 @@ describe("OpenMarketplaceService", () => {
 
 	it("serves repeated list() from in-memory snapshot without re-reading disk packages", async () => {
 		const rootDir = await temporaryRoot();
+		const source = archive();
 		const service = new OpenMarketplaceService({
 			appVersion: APP_VERSION,
 			rootDir,
-			fetchArchive: async () => response(archive()),
+			fetchArchive: async () => response(source),
+			fetchManifest: async () => manifestResponse(source),
 			// 避免后台更新抢跑影响断言
 			updateCheckIntervalMs: 60_000,
 			now: () => new Date("2026-07-28T00:00:00.000Z"),
@@ -890,13 +894,15 @@ describe("OpenMarketplaceService", () => {
 
 	it("validates and lists MCP, plugin and bundle entries", async () => {
 		const rootDir = await temporaryRoot();
+		const source = pluginBundleArchive();
 		const installAbility = vi.fn(
 			async (_snapshotRoot: string, _ability: object, _origin: GitHubMarketplaceOrigin) => undefined,
 		);
 		const service = new OpenMarketplaceService({
 			appVersion: APP_VERSION,
 			rootDir,
-			fetchArchive: async () => response(pluginBundleArchive()),
+			fetchArchive: async () => response(source),
+			fetchManifest: async () => manifestResponse(source),
 			installAbility,
 		});
 
@@ -1260,13 +1266,15 @@ describe("OpenMarketplaceService", () => {
 
 	it("installs only from the active validated snapshot", async () => {
 		const rootDir = await temporaryRoot();
+		const source = archive();
 		const installAbility = vi.fn(
 			async (_snapshotRoot: string, _ability: object, _origin: GitHubMarketplaceOrigin) => undefined,
 		);
 		const service = new OpenMarketplaceService({
 			appVersion: APP_VERSION,
 			rootDir,
-			fetchArchive: async () => response(archive()),
+			fetchArchive: async () => response(source),
+			fetchManifest: async () => manifestResponse(source),
 			installAbility,
 		});
 		await service.refresh();

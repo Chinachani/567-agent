@@ -37,6 +37,8 @@ interface SessionStore {
     /** Reads one file-backed image only when a request or export needs its bytes. */
     suspend fun readMessageImageBytes(image: MessageImage): ByteArray? = image.pendingBytes
 
+    suspend fun readMessageFileBytes(file: MessageFileAttachment): ByteArray? = file.pendingBytes
+
     suspend fun createSession(
         title: String = DEFAULT_TITLE,
         modelId: String? = null,

@@ -81,6 +81,20 @@ function search() {
 	return screen.getByPlaceholderText("manageSessions.searchPlaceholder");
 }
 
+it("keeps duplicate titles distinct across tag filters and edits only the original title", async () => {
+	const { user, actions, update } = setup();
+	update(sessions.map((session) => ({ ...session, name: "Draft" })));
+	await user.type(search(), "draft");
+	expect(screen.getByRole("button", { name: /: 1 · Draft/ })).toBeTruthy();
+	await user.click(screen.getByRole("tab", { name: "Design" }));
+	await user.click(screen.getByRole("button", { name: /: 2 · Draft/ }));
+	await user.click(screen.getByText("contextMenu.rename"));
+	const editor = screen.getByDisplayValue("Draft");
+	await user.clear(editor);
+	await user.type(editor, "Updated{Enter}");
+	expect(actions.renameSession).toHaveBeenCalledWith("/demo", "/demo/beta", "Updated");
+});
+
 it("opens on the sidebar tag without exposing actions for hidden conversations", async () => {
 	const { user } = setup("tag:design");
 	expect(screen.getByRole("tab", { selected: true }).textContent).toContain("Design");

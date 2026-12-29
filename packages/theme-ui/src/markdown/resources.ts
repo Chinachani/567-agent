@@ -27,7 +27,6 @@ function plainText(node: ResourceNode): string {
 /** Uses the same Markdown parser, URL repair and link classification as the message view. */
 export function collectMarkdownResources(text: string): readonly MarkdownResource[] {
 	const source = normalizeLocalFileLinksInMarkdown(text);
-	const tree = parser.runSync(parser.parse(source), { value: source });
 	const definitions = new Map<string, string>();
 	const resources: MarkdownResource[] = [];
 	const seen = new Set<string>();
@@ -59,7 +58,13 @@ export function collectMarkdownResources(text: string): readonly MarkdownResourc
 		}
 		for (const child of node.children ?? []) visit(child, collect);
 	}
-	visit(tree, false);
-	visit(tree, true);
+	try {
+		const tree = parser.runSync(parser.parse(source), { value: source });
+		visit(tree, false);
+		visit(tree, true);
+	} catch {
+		// A malformed message must not break the session's resource list.
+		return [];
+	}
 	return resources;
 }

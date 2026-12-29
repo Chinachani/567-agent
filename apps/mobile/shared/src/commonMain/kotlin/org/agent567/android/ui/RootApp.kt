@@ -89,6 +89,9 @@ import org.agent567.android.ui.me.PlanScreen
 import org.agent567.android.ui.me.SettingsScreen
 import org.agent567.android.ui.me.SettingsSection
 import org.agent567.android.ui.me.AboutScreen
+import org.agent567.android.ui.updates.AppUpdateDialog
+import org.agent567.android.ui.updates.hasDownloadFor
+import org.agent567.android.ui.updates.rememberUpdateDownloadActions
 import org.agent567.android.ui.navigation.AppRoute
 import org.agent567.android.ui.navigation.ChatSurface
 import org.agent567.android.ui.theme.agent567Extra
@@ -162,6 +165,7 @@ fun RootApp(
     }
     val taskNotifications = org.agent567.android.ui.notifications.rememberTaskNotificationActions(vm.taskNotifications)
     val appUpdates by vm.appUpdates.collectAsState()
+    val updateDownloads = rememberUpdateDownloadActions(state.downloadSource, state.customDownloadPrefix)
     val sessions by vm.sessions.collectAsState()
     val sessionItems by vm.sessionListItems.collectAsState()
     val taskResults by vm.taskResults.collectAsState()
@@ -704,6 +708,7 @@ fun RootApp(
                                 readThumbnail = { id -> vm.readWorkbenchThumbnail(requireNotNull(workbenchSessionId), id) },
                                 listFiles = { path, offset -> vm.listSessionFiles(requireNotNull(workbenchSessionId), path, offset) },
                                 readFile = { path -> vm.readSessionFile(requireNotNull(workbenchSessionId), path) },
+                                saveOriginal = { file, write -> vm.saveSessionOriginal(requireNotNull(workbenchSessionId), file, write) },
                                 uploadFile = { file, progress -> vm.uploadSessionFile(requireNotNull(workbenchSessionId), file, progress) },
                                 onUseFilePath = { path -> vm.appendUploadedPath(requireNotNull(workbenchSessionId), path) },
                                 onDismiss = { vm.setWorkbenchOpen(false) },
@@ -866,6 +871,7 @@ fun RootApp(
                             onBack = vm::navigateBackFromSecondary,
                             onCheckUpdate = vm::checkAppUpdate,
                             knownUpdate = appUpdates.result?.takeIf { it.hasUpdate },
+                            updateDownloads = updateDownloads,
                             downloadSource = state.downloadSource,
                             customDownloadPrefix = state.customDownloadPrefix,
                             onSaveDownloadSource = vm::setGitHubDownloadSource,
@@ -880,17 +886,25 @@ fun RootApp(
                     confirmButton = { TextButton(onClick = vm::dismissPhoneChatError) { Text(Str.confirm) } },
                 )
             } else if (appUpdates.prompt && appUpdates.result?.hasUpdate == true) {
-                androidx.compose.material3.AlertDialog(
-                    onDismissRequest = vm::dismissUpdateNotice,
-                    title = { Text("${Str.updateNewVersion} ${appUpdates.result?.latestVersion.orEmpty()}") },
-                    text = {
-                        org.agent567.android.ui.updates.ReleaseNotesBody(
-                            releaseNotes = appUpdates.result?.releaseNotes.orEmpty(),
-                        )
-                    },
-                    confirmButton = { TextButton(onClick = { vm.dismissUpdateNotice(); vm.openAbout() }) { Text(Str.updateOpenRelease) } },
-                    dismissButton = { TextButton(onClick = vm::dismissUpdateNotice) { Text(Str.updateLater) } },
-                )
+                val update = requireNotNull(appUpdates.result)
+                val download by updateDownloads.state.collectAsState()
+                if (state.route == AppRoute.About || download.hasDownloadFor(update.latestVersion)) {
+                    LaunchedEffect(update) { vm.dismissUpdateNotice() }
+                } else {
+                    AppUpdateDialog(
+                        update = update,
+                        onRecheck = {
+                            vm.dismissUpdateNotice()
+                            vm.openAbout()
+                        },
+                        onDownload = {
+                            vm.dismissUpdateNotice()
+                            updateDownloads.start(it)
+                            vm.openAbout()
+                        },
+                        onDismiss = vm::dismissUpdateNotice,
+                    )
+                }
             }
             state.abilityRequest?.let { request ->
                 if (state.route is AppRoute.Chat && state.currentSessionId == request.sessionId) {
@@ -1058,16 +1072,17 @@ internal fun MobileNavigationFrame(
             val fraction = if (drawerWidthPx > 0 && offset.isFinite()) (1f + offset / drawerWidthPx).coerceIn(0f, 1f) else 0f
             renderEffect = blurSteps[(fraction * blurSteps.lastIndex).toInt()]
         }) {
-            val wide = maxWidth >= 600.dp
+            // A landscape phone can be wide enough for a rail but too short for all four tabs.
+            val useRail = minOf(maxWidth, maxHeight) >= 600.dp
             val typing = WindowInsets.ime.getBottom(LocalDensity.current) > 0
             Scaffold(
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
                 bottomBar = {
-                    if (!wide && !typing) Agent567BottomBar(selected, onSelect, showLabels, attentionCount = attentionCount)
+                    if (!useRail && !typing) Agent567BottomBar(selected, onSelect, showLabels, attentionCount = attentionCount)
                 },
             ) { padding ->
                 Row(Modifier.padding(padding).consumeWindowInsets(padding).fillMaxSize()) {
-                    if (wide) Agent567NavigationRail(selected, onSelect, attentionCount)
+                    if (useRail) Agent567NavigationRail(selected, onSelect, attentionCount)
                     Box(Modifier.weight(1f).fillMaxSize()) {
                         content { scope.launch { drawerState.open() } }
                     }

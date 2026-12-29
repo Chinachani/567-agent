@@ -78,7 +78,12 @@ data class MessageFileAttachment(
     val sizeBytes: Long,
     val sha256: String? = null,
     val readScope: String = "",
-)
+    val storageKey: String? = null,
+    val pendingBytes: ByteArray? = null,
+    val textTokens: Long = 0,
+) {
+    override fun toString(): String = "MessageFileAttachment(mimeType=$mimeType, sizeBytes=$sizeBytes)"
+}
 
 data class LocalMessage(
     val id: String,
@@ -91,7 +96,7 @@ data class LocalMessage(
     val processingDurationMs: Long? = null,
     val errorMessage: String? = null,
     val images: List<MessageImage> = emptyList(),
-    /** File bytes stay on the desktop; the phone stores display metadata only. */
+    /** Phone attachments reference private files. Remote and legacy records can be metadata-only. */
     val files: List<MessageFileAttachment> = emptyList(),
     val toolEvents: List<ToolTrace> = emptyList(),
     val thinking: String = "",
@@ -112,13 +117,14 @@ data class LocalMessage(
     val conversationText: String
         get() = if (role == ChatRole.Assistant) withoutInlineImageData(content) else content
 
-    fun toChatMessage(): ChatMessage {
+    fun toChatMessage(fileParts: List<ChatContentPart> = emptyList()): ChatMessage {
         val parts = mutableListOf<ChatContentPart>()
         val text = conversationText
         if (text.isNotEmpty()) {
             parts.add(ChatContentPart.Text(text))
         }
         images.forEach { parts.add(it.toContentPart()) }
+        parts.addAll(fileParts)
         if (parts.isEmpty()) {
             parts.add(ChatContentPart.Text(""))
         }

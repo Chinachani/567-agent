@@ -1,10 +1,14 @@
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CURRENT_APP_INSTALLER_FILE_NAME, type ProgressInfo, type UpdateInfo } from "builder-util-runtime";
 import type { AppUpdater, ResolvedUpdateFileInfo } from "electron-updater";
+import electronUpdater from "electron-updater";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { GitHubUpdateSource } from "../shared/github-download-source.js";
 import type { InnoWindowsUpdateController } from "./inno-windows-update";
+import { installUpdateDownloader, UpdateDownloader } from "./update-download.js";
 import { ElectronUpdaterEngine, type NativeMacUpdateEvents } from "./updater-engine";
 
 const temporaryRoots: string[] = [];
@@ -24,6 +28,90 @@ describe("htmlToMarkdown release notes conversion", () => {
 describe("ElectronUpdaterEngine", () => {
 	afterEach(async () => {
 		await Promise.all(temporaryRoots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
+	});
+
+	it("keeps generic metadata official and applies the latest source choice to the actual DEB across downloads", async () => {
+		const root = await mkdtemp(join(tmpdir(), "agent567-update-source-"));
+		temporaryRoots.push(root);
+		const feed = "https://github.com/Chinachani/567-agent/releases/latest/download";
+		const config = join(root, "app-update.yml");
+		await writeFile(
+			config,
+			JSON.stringify({ provider: "generic", url: feed, updaterCacheDirName: "pending-updates" }),
+		);
+		const updater = new electronUpdater.DebUpdater(null, {
+			version: "2.0.0",
+			name: "fixture",
+			isPackaged: true,
+			appUpdateConfigPath: config,
+			userDataPath: root,
+			baseCachePath: root,
+			whenReady: async () => {},
+			quit: vi.fn(),
+			relaunch: vi.fn(),
+			onQuit: vi.fn(),
+		});
+		let version = "2.0.1";
+		let updateSource: GitHubUpdateSource = "github";
+		const metadata: string[] = [];
+		const body = () => `!<arch>\n${version}`;
+		const executor = {
+			request: async (options: { hostname: string; path: string }) => {
+				metadata.push(`https://${options.hostname}${options.path}`);
+				return JSON.stringify({
+					version,
+					files: [
+						{ url: `567-agent-${version}.AppImage`, size: 408854703, sha512: "other" },
+						{
+							url: `567-agent-${version}-amd64.deb`,
+							size: body().length,
+							sha512: createHash("sha512").update(body()).digest("base64"),
+						},
+					],
+				});
+			},
+			download: async () => {
+				throw new Error("Unexpected legacy transport");
+			},
+		};
+		Object.assign(updater, { httpExecutor: executor });
+		const transfers: string[] = [];
+		const downloader = new UpdateDownloader(
+			join(root, "pieces"),
+			async (url, init) => {
+				if (
+					new Headers(init.headers).get("range") === "bytes=0-3" &&
+					url.startsWith("https://github.cnxiaobai.com/")
+				) {
+					return new Response("!<ar", { status: 206, headers: { "content-range": `bytes 0-3/${body().length}` } });
+				}
+				if (new Headers(init.headers).get("range") === "bytes=0-3" || url.includes("moretools.app"))
+					return new Response(null, { status: 403 });
+				transfers.push(url);
+				return new Response(body(), { headers: { "content-length": String(body().length) } });
+			},
+			() => ({ updateSource }),
+		);
+		installUpdateDownloader(executor, downloader);
+		const engine = new ElectronUpdaterEngine(updater, undefined, undefined, {}, downloader);
+		updater.logger = null;
+		for (const [nextVersion, source, prefix] of [
+			["2.0.1", "auto", "https://github.cnxiaobai.com/"],
+			["2.0.2", "gh-proxy", "https://gh-proxy.com/"],
+			["2.0.3", "github", ""],
+		] as const) {
+			version = nextVersion;
+			await expect(engine.checkForUpdates()).resolves.toMatchObject({ hasUpdate: true });
+			updateSource = source;
+			transfers.length = 0;
+			const [file] = await engine.downloadUpdate(vi.fn()).promise;
+			expect(await readFile(file, "utf8")).toBe(body());
+			expect(updater.disableDifferentialDownload).toBe(Boolean(prefix));
+			const base = prefix + feed.replace("latest/download", `download/v${version}`);
+			expect([...new Set(transfers)]).toEqual([`${base}/567-agent-${version}-amd64.deb`]);
+		}
+		expect(metadata).toHaveLength(3);
+		for (const url of metadata) expect(url.startsWith(`${feed}/latest`)).toBe(true);
 	});
 
 	it("installs downloaded updates silently and relaunches the app", async () => {

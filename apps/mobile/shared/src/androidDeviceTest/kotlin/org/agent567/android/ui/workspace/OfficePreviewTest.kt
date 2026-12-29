@@ -12,6 +12,10 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
+import kotlinx.coroutines.runBlocking
+import org.agent567.android.core.model.ChatContentPart
+import org.agent567.android.domain.chat.prepareAttachments
+import org.agent567.android.domain.session.PendingFileAttachment
 import org.agent567.android.domain.workspace.OfficePreviewError
 import org.agent567.android.domain.workspace.readOfficePreview
 
@@ -45,6 +49,49 @@ class OfficePreviewTest {
             <office:body>$body</office:body>
         </office:document-content>
     """.trimIndent()
+
+    @Test
+    fun directChatReadsDocumentTextAndKeepsOriginalsForAllSixFormats() = runBlocking {
+        val formats = mapOf(
+            "DOCX" to ("word/document.xml" to "<document><p><t>正文</t></p></document>"),
+            "xlsx" to ("xl/worksheets/sheet1.xml" to "<worksheet><sheetData><row><c t=\"inlineStr\"><is><t>正文</t></is></c></row></sheetData></worksheet>"),
+            "pptx" to ("ppt/slides/slide1.xml" to "<sld><p><t>正文</t></p></sld>"),
+            "odt" to openDocument("<office:text><text:p>正文</text:p></office:text>"),
+            "ods" to openDocument("<office:spreadsheet><table:table><table:table-row><table:table-cell><text:p>正文</text:p></table:table-cell></table:table-row></table:table></office:spreadsheet>"),
+            "odp" to openDocument("<office:presentation><draw:page><text:p>正文</text:p></draw:page></office:presentation>"),
+        )
+        val documents = formats.map { (extension, entry) ->
+            PendingFileAttachment(extension, "文档.$extension", "application/octet-stream", archive(entry), "检查内容")
+        }
+        val prepared = prepareAttachments(documents, direct = true)
+        assertEquals(documents.size, prepared.parts.size)
+        documents.forEachIndexed { index, document ->
+            val part = prepared.parts[index] as ChatContentPart.Text
+            assertTrue("[文档提取文字]" in part.text)
+            assertTrue(part.fromAttachment && "\n正文\n" in part.text && "检查内容" in part.text && document.fileName in part.text)
+            assertSame(document.bytes, prepared.files[index].pendingBytes)
+            assertTrue(prepared.files[index].textTokens > 0)
+        }
+        val forwarded = prepareAttachments(documents, direct = false)
+        assertTrue(forwarded.parts.isEmpty())
+        assertEquals(prepared.files.map { it.sha256 }, forwarded.files.map { it.sha256 })
+    }
+
+    @Test
+    fun directChatPreservesUnreadableOrImageOnlyDocumentsAsFiles() = runBlocking {
+        val cases = listOf(
+            "bad.docx" to archive("word/document.xml" to "<document><p></document>"),
+            "blank.pptx" to archive("ppt/slides/slide1.xml" to "<sld/>"),
+            "image.xlsx" to archive("xl/worksheets/sheet1.xml" to "<worksheet><sheetData/></worksheet>"),
+            "large.docx" to archive("word/document.xml" to "<document><p><t>${"甲".repeat(600_000)}</t></p></document>"),
+        )
+        for ((name, bytes) in cases) {
+            val document = PendingFileAttachment(name, name, "application/octet-stream", bytes)
+            val prepared = prepareAttachments(listOf(document), direct = true)
+            assertTrue(prepared.parts.single() is ChatContentPart.File, name)
+            assertSame(bytes, prepared.files.single().pendingBytes)
+        }
+    }
 
     @Test fun docxPreservesRunsTablesAndPageBreaksAndClosesInput() {
         val document = """

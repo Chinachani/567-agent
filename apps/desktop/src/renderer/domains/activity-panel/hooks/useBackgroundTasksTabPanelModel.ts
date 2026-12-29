@@ -20,6 +20,8 @@ import { useTranslation } from "react-i18next";
 import { useActivityRuntimeIds } from "../registry/context";
 import { collectRuntimeScoped } from "../services/runtime-scope";
 
+const RUNNING_ICON = "background-task-running icon-[solar--refresh-linear] animate-spin";
+
 function bashStatusMeta(
 	status: BackgroundTask["status"],
 	t: TFunction<"chat">,
@@ -27,7 +29,7 @@ function bashStatusMeta(
 	switch (status) {
 		case "running":
 			return {
-				icon: "icon-[solar--refresh-linear] animate-spin",
+				icon: RUNNING_ICON,
 				label: t("activityPanel.backgroundTasks.statusRunning"),
 				className: "text-emerald-400",
 			};
@@ -66,7 +68,7 @@ function subagentStatusMeta(
 			};
 		case "running":
 			return {
-				icon: "icon-[solar--refresh-linear] animate-spin",
+				icon: RUNNING_ICON,
 				label: t("activityPanel.backgroundTasks.statusRunning"),
 				className: "text-emerald-400",
 			};
@@ -98,7 +100,7 @@ function mcpTaskStatusMeta(
 	switch (status) {
 		case "working":
 			return {
-				icon: "icon-[solar--refresh-linear] animate-spin",
+				icon: RUNNING_ICON,
 				label: t("activityPanel.mcpTasks.statusWorking"),
 				className: "text-emerald-400",
 			};

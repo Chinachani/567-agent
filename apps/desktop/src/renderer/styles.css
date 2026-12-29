@@ -200,6 +200,17 @@
 	}
 }
 
+/* 单行省略只裁左右，给回退字体的重音、上下伸部留出空间。会话标题还有一层滚动遮罩。 */
+@layer utilities {
+	@supports (overflow: clip visible) {
+		:where(span, p, div, h1, h2, h3, h4, h5, h6, a, code, dt, dd, td, label).truncate,
+		[data-session-title="true"] {
+			min-width: 0;
+			overflow: clip visible;
+		}
+	}
+}
+
 /* 黑白主题浅色：纯黑 primary 的 15%/10% 叠色作侧栏选中过深，压到约 7%/5%。
    仅覆盖 tint 工具类，不影响 solid bg-primary 按钮。 */
 [data-theme="mono"][data-mode="light"] .bg-primary\/15 {

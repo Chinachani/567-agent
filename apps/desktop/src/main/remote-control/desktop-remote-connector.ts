@@ -17,12 +17,12 @@ import { getAppLogger } from "../logger.js";
 import { EncryptedSessionMigrationTransfer } from "./encrypted-session-migration-transfer.js";
 import { buildRemoteHistoryPage } from "./history-page.js";
 import { RemoteOperationError } from "./remote-error-mapping.js";
+import { ATTACHMENT_CHUNK_BYTES, RemoteFileUpload } from "./remote-file-upload.js";
 import { RemotePromptRecovery } from "./remote-prompt-recovery.js";
 import { RemoteSessionQuestions } from "./remote-session-questions.js";
 
 const log = getAppLogger("remote-conversation");
 
-const PROMPT_ATTACHMENT_CHUNK_BYTES = 192 * 1024;
 const PROMPT_ATTACHMENT_MAX_BYTES = 12 * 1024 * 1024;
 
 export interface DesktopRemoteSessionSummary {
@@ -83,6 +83,7 @@ export interface DesktopRemoteOperations {
 		sizeBytes: number;
 		dataBase64: string;
 	} | null>;
+	fileUploadWorkspace?(sessionId: string): Promise<string>;
 	storeRemotePromptAttachment?(
 		sessionId: string,
 		fileName: string,
@@ -166,10 +167,8 @@ export class DesktopRemoteConnector {
 		{ sessionId: string; controller: AbortController; method: RemoteRequest["method"] }
 	>();
 	private readonly migrationTransfer = new EncryptedSessionMigrationTransfer();
-	private readonly promptAttachmentTransfer = new EncryptedSessionMigrationTransfer(
-		Date.now,
-		PROMPT_ATTACHMENT_CHUNK_BYTES,
-	);
+	private readonly promptAttachmentTransfer = new EncryptedSessionMigrationTransfer(Date.now, ATTACHMENT_CHUNK_BYTES);
+	private fileUpload?: RemoteFileUpload;
 	private readonly activePromptAttachment = new Map<
 		string,
 		{ sessionId: string; fileName: string; mimeType: string; purpose: "prompt" | "file" }
@@ -211,7 +210,10 @@ export class DesktopRemoteConnector {
 		const generation = ++this.connectionGeneration;
 		const stopQuestions = this.questions.start();
 		const unsubscribe = this.connection.onEvent((event) => {
-			if (event.type === "state" && event.state !== "online") this.questions.clear();
+			if (event.type === "state" && event.state !== "online") {
+				this.questions.clear();
+				void this.fileUpload?.cancel();
+			}
 			if (event.type === "remote-request") {
 				void this.handleRequest(event.request, generation).catch(() => undefined);
 			}
@@ -254,6 +256,7 @@ export class DesktopRemoteConnector {
 		this.activePromptAttachment.clear();
 		this.clearStagedPromptAttachments();
 		this.clearApprovedMigrationArchives();
+		await this.fileUpload?.cancel();
 		await this.connection.close();
 	}
 
@@ -360,6 +363,7 @@ export class DesktopRemoteConnector {
 									"session.attachment.transfer.start",
 									"session.attachment.transfer.chunk",
 									"session.attachment.transfer.finish",
+									...(this.operations.fileUploadWorkspace ? ["session.file.transfer.start"] : []),
 									"session.file.transfer.finish",
 									"session.attachment.transfer.cancel",
 								]
@@ -434,12 +438,39 @@ export class DesktopRemoteConnector {
 				const { imageId, offset, length } = readImageChunkRequest(request);
 				return await this.operations.readGeneratedImageChunk(requireSessionId(request), imageId, offset, length);
 			}
+			case "session.file.transfer.start": {
+				const workspace = this.operations.fileUploadWorkspace?.bind(this.operations);
+				if (!workspace || !this.operations.storeRemotePromptAttachment || !isRecord(request.payload))
+					throw new Error("File upload is unavailable");
+				const sessionId = requireSessionId(request);
+				const { transferId, totalBytes, fileName } = request.payload;
+				if (typeof transferId !== "string" || typeof totalBytes !== "number" || typeof fileName !== "string")
+					throw new Error("Invalid file transfer metadata");
+				if (this.fileUpload || this.activePromptAttachment.has(transferId))
+					throw new Error("File transfer is already active");
+				this.fileUpload = new RemoteFileUpload(
+					sessionId,
+					transferId,
+					totalBytes,
+					fileName,
+					async (openIfNeeded) => {
+						if (openIfNeeded) await this.operations.openSession(sessionId);
+						return workspace(sessionId);
+					},
+					() => {
+						this.fileUpload = undefined;
+					},
+				);
+				return this.fileUpload.start();
+			}
 			case "session.attachment.transfer.start": {
 				if (!this.operations.storeRemotePromptAttachment)
 					throw new Error("Remote attachment transfer is unavailable");
 				const sessionId = requireSessionId(request);
 				const metadata = readPromptAttachmentStart(request);
 				await this.operations.openSession(sessionId);
+				if (metadata.purpose === "file") await this.operations.fileUploadWorkspace?.(sessionId);
+				if (this.fileUpload?.transferId === metadata.transferId) throw new Error("File transfer id in use");
 				this.promptAttachmentTransfer.start(metadata);
 				this.activePromptAttachment.clear();
 				this.activePromptAttachment.set(metadata.transferId, {
@@ -452,6 +483,8 @@ export class DesktopRemoteConnector {
 			}
 			case "session.attachment.transfer.chunk": {
 				const { transferId, index, dataBase64 } = readPromptAttachmentChunk(request);
+				if (this.fileUpload?.transferId === transferId && this.fileUpload.sessionId === requireSessionId(request))
+					return this.fileUpload.append(index, dataBase64);
 				if (this.activePromptAttachment.get(transferId)?.sessionId !== requireSessionId(request)) {
 					throw new Error("Remote attachment transfer was not found for this session");
 				}
@@ -460,6 +493,11 @@ export class DesktopRemoteConnector {
 			case "session.file.transfer.finish":
 			case "session.attachment.transfer.finish": {
 				const transferId = readPromptAttachmentTransferId(request);
+				if (this.fileUpload?.transferId === transferId && this.fileUpload.sessionId === requireSessionId(request)) {
+					if (request.method !== "session.file.transfer.finish" || !isRecord(request.payload))
+						throw new Error("Attachment purpose mismatch");
+					return this.fileUpload.finish(request.payload.sha256);
+				}
 				const metadata = this.activePromptAttachment.get(transferId);
 				if (
 					!metadata ||
@@ -473,6 +511,7 @@ export class DesktopRemoteConnector {
 				this.activePromptAttachment.delete(transferId);
 				try {
 					if (standalone) {
+						await this.operations.fileUploadWorkspace?.(metadata.sessionId);
 						const ref = await this.operations.storeRemotePromptAttachment(
 							metadata.sessionId,
 							metadata.fileName,
@@ -516,6 +555,14 @@ export class DesktopRemoteConnector {
 			}
 			case "session.attachment.transfer.cancel": {
 				const transferId = readOptionalPromptAttachmentTransferId(request);
+				if (
+					this.fileUpload &&
+					this.fileUpload.transferId === transferId &&
+					this.fileUpload.sessionId === requireSessionId(request)
+				) {
+					await this.fileUpload.cancel();
+					return { cancelled: true };
+				}
 				if (transferId && this.activePromptAttachment.get(transferId)?.sessionId !== requireSessionId(request)) {
 					return { cancelled: false };
 				}
@@ -1285,6 +1332,7 @@ function expandContextExtension(request: RemoteRequest): RemoteRequest {
 	const method = request.payload.extensionMethod;
 	if (
 		method !== "session.results.list" &&
+		method !== "session.file.transfer.start" &&
 		method !== "session.file.transfer.finish" &&
 		method !== "session.context.selection" &&
 		method !== "session.workbench" &&

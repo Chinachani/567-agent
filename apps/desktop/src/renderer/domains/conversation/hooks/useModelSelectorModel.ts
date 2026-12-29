@@ -1,7 +1,7 @@
 import { resolveReasoning } from "@shared/components/ModelSelect/resolveReasoning";
 import { type ModelOption, useModelOptions } from "@shared/components/ModelSelect/useModelOptions";
 import { isValidReasoningLevel, useModelPickerModel } from "@shared/components/ModelSelect/useModelPickerModel";
-import { isDrawingModelKey } from "@shared/lib/chat-model";
+import { isNonChatModelKey } from "@shared/lib/chat-model";
 import {
 	activeSessionAtom,
 	modelSupportsImagesAtom,
@@ -11,7 +11,7 @@ import {
 import type { ModelSelectorViewProps } from "@vetta-org/theme-ui/chat";
 import { useAtom, useAtomValue, useSetAtom } from "jotai";
 import { useCallback, useEffect, useMemo } from "react";
-import { isImageOnlyGroup, modelOutputKind } from "../../../../shared/model-output-kind";
+import { isImageOnlyGroup, isRetrievalModel, modelOutputKind } from "../../../../shared/model-output-kind";
 
 export interface ModelSelectorModel {
 	empty: boolean;
@@ -33,7 +33,8 @@ export function isImageGenerationModel(option: ModelOption): boolean {
 	);
 }
 
-const isChatModel = (option: ModelOption): boolean => !isImageGenerationModel(option);
+const isChatModel = (option: ModelOption): boolean =>
+	!option.retrievalOnly && !isRetrievalModel(option.modelId, option) && !isImageGenerationModel(option);
 
 /**
  * 输入栏右下角的模型 + 推理档位选择器。目录、分组、文案与视图都来自共享的
@@ -55,9 +56,9 @@ export function useModelSelectorModel({
 	const selectedModel = scope ? scope.modelKey : globalSelectedModel;
 	const activeSession = useAtomValue(activeSessionAtom);
 	const setModelSupportsImages = useSetAtom(modelSupportsImagesAtom);
-	const { config, imageOnlyKeys } = useModelOptions();
-	const selectedIsImageOnly =
-		selectedModel !== null && (imageOnlyKeys.has(selectedModel) || isDrawingModelKey(selectedModel, config));
+	const { config, nonChatKeys } = useModelOptions();
+	const selectedIsNonChat =
+		selectedModel !== null && (nonChatKeys.has(selectedModel) || isNonChatModelKey(selectedModel, config));
 
 	const handleModelSelect = useCallback(
 		(key: string | null, option: ModelOption | null) => {
@@ -89,7 +90,7 @@ export function useModelSelectorModel({
 	);
 
 	const picker = useModelPickerModel({
-		value: selectedIsImageOnly ? null : selectedModel,
+		value: selectedIsNonChat ? null : selectedModel,
 		onChange: handleModelSelect,
 		reasoning,
 		filterModel: isChatModel,
@@ -98,9 +99,9 @@ export function useModelSelectorModel({
 
 	// Auto-apply the configured default model when nothing is selected yet.
 	useEffect(() => {
-		if (selectedModel && !selectedIsImageOnly) return;
+		if (selectedModel && !selectedIsNonChat) return;
 		if (!globalDefaultKey) {
-			if (selectedIsImageOnly && !scope) setSelectedModel(null);
+			if (selectedIsNonChat && !scope) setSelectedModel(null);
 			return;
 		}
 		if (scope) {
@@ -109,7 +110,7 @@ export function useModelSelectorModel({
 		} else {
 			setSelectedModel(globalDefaultKey);
 		}
-	}, [selectedModel, globalDefaultKey, setSelectedModel, scope, options, selectedIsImageOnly]);
+	}, [selectedModel, globalDefaultKey, setSelectedModel, scope, options, selectedIsNonChat]);
 
 	// Keep image-support flag in sync with the resolved catalog selection only.
 	useEffect(() => {

@@ -22,6 +22,28 @@ function def(id: string) {
 }
 
 describe("fetchPresetModels", () => {
+	it("preserves route aliases and endpoint declarations in the 567 preset", async () => {
+		const result = await fetchPresetModels(
+			def("567api"),
+			"fixture",
+			stubFetch(() => ({
+				data: [{ id: "alias", model_id: "deepseek-chat", supported_endpoint_types: ["openai-response"] }],
+			})),
+		);
+		expect(result.models).toEqual([{ id: "alias", modelId: "deepseek-chat", gatewayApi: "openai-responses" }]);
+	});
+
+	it("keeps Magpie Office input independent from vision", async () => {
+		const result = await fetchPresetModels(
+			def("magpie"),
+			"fixture",
+			stubFetch(() => ({
+				data: [{ id: "chat", magpie_chat_office: true, supports_image_in: false }],
+			})),
+		);
+		expect(result.models).toEqual([{ id: "chat", input: ["text"], officeInput: true }]);
+	});
+
 	it("解析 Anthropic 的 capabilities 与分页", async () => {
 		const calls: string[] = [];
 		const fetchImpl: FetchImpl = async (url) => {
@@ -113,6 +135,11 @@ describe("fetchPresetModels", () => {
 						supportedGenerationMethods: ["generateContent"],
 					},
 					{
+						name: "models/gemini-route",
+						displayName: "Gemini Flash Image Preview",
+						supportedGenerationMethods: ["generateContent"],
+					},
+					{
 						name: "models/text-embedding-004",
 						supportedGenerationMethods: ["embedContent"],
 					},
@@ -191,12 +218,23 @@ describe("Magpie 本机代理预设", () => {
 			"magpie",
 			async (url) => {
 				calls.push(url);
-				return jsonResponse({ data: [{ id: "gpt-5" }, { id: "text-embedding-3" }] });
+				return jsonResponse({
+					data: [
+						{ id: "gpt-5" },
+						{ id: "text-embedding-3" },
+						{ id: "vec-9", serves: "embedding" },
+						{ id: "sort-9", serves: "rerank" },
+						{ id: "hidden", displayName: "aurora-image" },
+						{ id: "drawing", model_id: "z-image-turbo", output: ["text"] },
+						{ id: "image-to-text", input: ["image"], output: ["text"] },
+						"embedded-chat",
+					],
+				});
 			},
 			new AbortController().signal,
 			1000,
 		);
 		expect(calls).toEqual(["http://127.0.0.1:3425/v1/models"]);
-		expect(result.models.map((m) => m.id)).toEqual(["gpt-5"]);
+		expect(result.models.map((m) => m.id)).toEqual(["embedded-chat", "gpt-5", "image-to-text"]);
 	});
 });

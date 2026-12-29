@@ -68,7 +68,7 @@ fun Agent567TextField(
         shape = RoundedCornerShape(14.dp),
         colors =
             OutlinedTextFieldDefaults.colors(
-                unfocusedBorderColor = MaterialTheme.agent567Extra.border,
+                unfocusedBorderColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
                 focusedBorderColor = MaterialTheme.colorScheme.onSurface,
                 unfocusedContainerColor = MaterialTheme.colorScheme.surface,
                 focusedContainerColor = MaterialTheme.colorScheme.surface,

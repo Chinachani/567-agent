@@ -79,6 +79,28 @@ afterEach(() => {
 });
 
 describe("ModelSelect", () => {
+	it("keeps names distinct through search and sends the original provider and model key", async () => {
+		const user = userEvent.setup();
+		const onChange = vi.fn();
+		const original = modelOptions.options;
+		const writer = { ...original[0]!, displayName: "Writer" };
+		const fast = { ...original[1]!, displayName: "Writer" };
+		modelOptions.options = [writer, fast];
+		try {
+			const { rerender } = render(<ModelSelect value={writer.key} onChange={onChange} ariaLabel="Model" />);
+			const trigger = screen.getByRole("button", { name: "Model" });
+			expect(trigger.textContent).toContain("vision");
+			await user.click(trigger);
+			await user.type(await screen.findByRole("searchbox"), "thinker");
+			await user.click(screen.getByRole("menuitem", { name: /Writer.*thinker/ }));
+			expect(onChange).toHaveBeenCalledWith("provider/thinker");
+			rerender(<ModelSelect value={fast.key} onChange={onChange} ariaLabel="Model" />);
+			expect(trigger.textContent).toContain("thinker");
+		} finally {
+			modelOptions.options = original;
+		}
+	});
+
 	it("renders the input bar's selector view with a form-field trigger", async () => {
 		const user = userEvent.setup();
 		const onChange = vi.fn();

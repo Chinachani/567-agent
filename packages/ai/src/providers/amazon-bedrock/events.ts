@@ -12,6 +12,7 @@ import { AIStreamProtocolError } from "../../protocol/index.js";
 import type { LanguageModelStream } from "../../runtime/language-model-adapter.js";
 import type { AssistantMessage, Model, StopReason, TextContent, ThinkingContent, ToolCall } from "../../types.js";
 import { parseStreamingJson } from "../../utils/json-parse.js";
+import { parseFinalToolArguments, validateToolCallBatch } from "../tool-call-validation.js";
 
 type BedrockStreamBlock = (TextContent | ThinkingContent | ToolCall) & { partialJson?: string };
 
@@ -91,6 +92,7 @@ export class BedrockEventReducer {
 		if (!this.#messageStarted) this.#fail("Stream ended without messageStart");
 		if (this.#activeBlocks.size > 0) this.#fail("Stream ended with open content blocks");
 		if (!this.#messageStopped) this.#fail("Stream ended without messageStop");
+		validateToolCallBatch(this.model, this.output);
 	}
 
 	#startMessage(role: string | undefined): void {
@@ -189,7 +191,7 @@ export class BedrockEventReducer {
 		} else if (block.type === "thinking") {
 			this.stream.push({ type: "thinking_end", contentIndex, content: block.thinking, partial: this.output });
 		} else {
-			if (block.partialJson) block.arguments = parseStreamingJson(block.partialJson);
+			block.arguments = parseFinalToolArguments(this.model, block.partialJson || "{}");
 			Reflect.deleteProperty(block, "partialJson");
 			this.stream.push({ type: "toolcall_end", contentIndex, toolCall: block, partial: this.output });
 		}

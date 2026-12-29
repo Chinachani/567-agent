@@ -3,6 +3,7 @@ import { useTranslation } from "@vetta-org/plugin-sdk";
 import { Button } from "@vetta-org/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { findEntry } from "../git/gitStatus";
+import { countChanges } from "../git/parseStatus";
 import { resizePanel } from "../git/runtime";
 import type { ChangeRef, ChangeSection, StatusGroups } from "../git/types";
 import type { MenuPoint } from "./ChangeMenu";
@@ -83,7 +84,7 @@ export function GitChanges({ root, groups, onOpenGraph }: { root: string; groups
 
 	useEffect(() => () => observerRef.current?.disconnect(), []);
 
-	const total = groups.conflict.length + groups.staged.length + groups.unstaged.length;
+	const summary = groups.untrackedSummary;
 	const wide = containerWidth >= DIFF_MIN_WIDTH;
 	const activeEntry = active ? findEntry(groups[active.section], active.path) : null;
 	const showTree = !wide || !treeCollapsed;
@@ -140,10 +141,22 @@ export function GitChanges({ root, groups, onOpenGraph }: { root: string; groups
 
 	// 两种视图共用同一个浮层菜单：它 portal 到 body 并做视口夹取，不会被列容器裁掉。
 	const renderSectionMenu = useCallback(
-		(section: ChangeSection, paths: string[], close: () => void, point?: MenuPoint): JSX.Element => (
-			<FloatingChangeMenu x={point?.x ?? 0} y={point?.y ?? 0} target={{ section, paths }} handlers={actions.handlers} onClose={close} />
-		),
-		[actions.handlers],
+		(section: ChangeSection, paths: string[], close: () => void, point?: MenuPoint) => {
+			// Tree multi-selection can include parent folders and paths removed by a refresh.
+			const files = new Set(groups[section].map((entry) => entry.path));
+			const selected = paths.filter((path) => files.has(path));
+			if (!selected.length) return null;
+			return (
+				<FloatingChangeMenu
+					x={point?.x ?? 0}
+					y={point?.y ?? 0}
+					target={{ section, paths: selected }}
+					handlers={actions.handlers}
+					onClose={close}
+				/>
+			);
+		},
+		[actions.handlers, groups],
 	);
 
 	const renderSectionActions = (section: ChangeSection): JSX.Element | null => {
@@ -154,7 +167,7 @@ export function GitChanges({ root, groups, onOpenGraph }: { root: string; groups
 				</Button>
 			);
 		}
-		if (section === "unstaged") {
+		if (section === "unstaged" && !summary) {
 			return (
 				<Button type="button" variant="ghost" size="icon-xs" title={t("action.stageAll")} disabled={actions.busy} onClick={actions.stageAllFiles}>
 					<StageIcon className="h-3.5 w-3.5" />
@@ -171,11 +184,11 @@ export function GitChanges({ root, groups, onOpenGraph }: { root: string; groups
 			<div className="flex h-9 shrink-0 items-center gap-1 px-2">
 				<BranchBar root={root} />
 				<div className="ml-auto flex items-center gap-1">
-					<GitActions root={root} labelled={wide} />
+					<GitActions root={root} groups={groups} labelled={wide} />
 				</div>
 			</div>
 
-			{total === 0 ? (
+			{!summary && countChanges(groups) === 0 ? (
 				<CleanState root={root} onOpenGraph={onOpenGraph} />
 			) : (
 				<div ref={measureRef} className="flex min-h-0 flex-1 overflow-hidden">
@@ -189,6 +202,16 @@ export function GitChanges({ root, groups, onOpenGraph }: { root: string; groups
 							style={wide ? { width: treeWidth } : undefined}
 						>
 							<CommitBox root={root} groups={groups} />
+							{summary && (
+								<div className="max-h-32 overflow-y-auto px-3 py-2 text-[11px] text-muted-foreground">
+									<p>{t(summary.truncated ? "status.untrackedLimited" : "status.untrackedFolders")}</p>
+									{summary.directories.map((path) => (
+										<div key={path} title={path} className="truncate font-mono">
+											{path}
+										</div>
+									))}
+								</div>
+							)}
 							{/* 分区自己吃满剩余高度并各自内部滚动，外层不再整体滚动。 */}
 							<div className="flex min-h-0 flex-1 flex-col overflow-hidden">
 								{SECTION_ORDER.map((section) => (

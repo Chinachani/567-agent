@@ -13,6 +13,7 @@ import org.agent567.android.core.model.ChatStreamEvent
 import org.agent567.android.core.model.LlmModel
 import org.agent567.android.core.model.ChatRole
 import org.agent567.android.domain.session.MessageStatus
+import org.agent567.android.domain.session.RemoteSessionFile
 import org.agent567.android.domain.device.DesktopDevice
 
 data class RemoteSessionModelCatalog(
@@ -99,10 +100,35 @@ interface RemoteConversationGateway {
     fun observeDesktopQuestions(localSessionId: String, remoteSessionId: String): Flow<DesktopQuestionUpdate> =
         kotlinx.coroutines.flow.emptyFlow()
 
-    suspend fun uploadDesktopFile(deviceId: String, remoteSessionId: String, file: RemotePromptFileAttachment, onProgress: (Int, Int) -> Unit): String = throw org.agent567.android.domain.session.RemoteFilesUnsupportedException()
+    suspend fun uploadDesktopFile(
+        deviceId: String,
+        remoteSessionId: String,
+        file: RemoteUploadSource,
+        onProgress: (Int, Int) -> Unit,
+    ): String = throw org.agent567.android.domain.session.RemoteFilesUnsupportedException()
+
+    suspend fun uploadDesktopFile(
+        deviceId: String,
+        remoteSessionId: String,
+        file: RemotePromptFileAttachment,
+        onProgress: (Int, Int) -> Unit,
+    ): String = uploadDesktopFile(deviceId, remoteSessionId, RemoteUploadSource.fromBytes(file.fileName, file.mimeType, file.bytes), onProgress)
     suspend fun readTaskResults(deviceId: String): org.agent567.android.domain.followup.TaskResultSnapshot? = null
     suspend fun listDesktopFiles(localSessionId: String, remoteSessionId: String, path: String, offset: Int = 0): org.agent567.android.domain.session.RemoteSessionFilePage? = null
-    suspend fun readDesktopFileChunk(localSessionId: String, remoteSessionId: String, path: String, offset: Int, length: Int, modifiedAt: Double?): org.agent567.android.domain.session.RemoteSessionFileChunk? = null
+    suspend fun readDesktopFileChunk(
+        localSessionId: String,
+        remoteSessionId: String,
+        path: String,
+        offset: Int,
+        length: Int,
+        modifiedAt: Double?,
+    ): org.agent567.android.domain.session.RemoteSessionFileChunk? = null
+    suspend fun saveDesktopOriginal(
+        localSessionId: String,
+        remoteSessionId: String,
+        file: RemoteSessionFile,
+        write: suspend (ByteArray) -> Unit,
+    ): Unit = throw org.agent567.android.domain.session.RemoteFilesUnsupportedException()
 
     suspend fun readDesktopProjectCollaboration(localSessionId: String, remoteSessionId: String): org.agent567.android.domain.session.ProjectCollaborationSnapshot? = null
     suspend fun updateDesktopProjectCollaboration(localSessionId: String, remoteSessionId: String, patch: org.agent567.android.domain.session.ProjectCollaborationPatch): org.agent567.android.domain.session.ProjectCollaborationSnapshot? = null

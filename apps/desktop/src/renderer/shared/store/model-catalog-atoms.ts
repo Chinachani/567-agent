@@ -1,5 +1,5 @@
 import type { ModelsConfigData } from "@preload/api";
-import { isDrawingModelKey } from "@shared/lib/chat-model";
+import { isNonChatModelKey } from "@shared/lib/chat-model";
 import { atom } from "jotai";
 
 /**
@@ -20,7 +20,7 @@ export const selectableDefaultModelAtom = atom((get) => {
 	const config = get(localModelsConfigAtom);
 	const key = config?.defaultModel;
 	if (!key || config?.providers[key.split("/")[0]]?.disabled) return null;
-	return isDrawingModelKey(key, config, get(remoteProvidersAtom)) ? null : key;
+	return isNonChatModelKey(key, config, get(remoteProvidersAtom)) ? null : key;
 });
 
 export interface ModelCatalogSyncErrorState {

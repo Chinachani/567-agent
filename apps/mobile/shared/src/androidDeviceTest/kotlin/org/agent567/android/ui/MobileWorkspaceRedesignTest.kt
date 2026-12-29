@@ -12,6 +12,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -41,6 +42,7 @@ import org.junit.Rule
 import org.junit.runner.RunWith
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 @RunWith(AndroidJUnit4::class)
 class MobileWorkspaceRedesignTest {
@@ -265,6 +267,39 @@ class MobileWorkspaceRedesignTest {
         composeRule.onNodeWithContentDescription(Str.tabDevelopment).performClick().assertIsSelected()
         assertEquals(MainTab.Programming, selected)
         composeRule.onNodeWithContentDescription(Str.tabDevices).performClick().assertIsSelected()
+    }
+
+    @Test fun rotatingAPhoneKeepsBottomTabsAndResizingATabletPreservesSelection() {
+        var window by mutableStateOf(DpSize(360.dp, 800.dp))
+        var selected by mutableStateOf(MainTab.Assistant)
+        composeRule.setContent {
+            DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(window)) {
+                Agent567Theme(ThemeMode.Light) {
+                    MobileNavigationFrame(selected, { selected = it }) {}
+                }
+            }
+        }
+
+        fun assertBottomTabs() {
+            val first = composeRule.onNodeWithText(Str.tabAssistant).assertIsDisplayed().getUnclippedBoundsInRoot()
+            val last = composeRule.onNodeWithText(Str.tabDevices).assertIsDisplayed().getUnclippedBoundsInRoot()
+            assertTrue(first.right < last.left && first.bottom > last.top, "Expected horizontal tabs at $window")
+        }
+
+        assertBottomTabs()
+        composeRule.runOnIdle { window = DpSize(800.dp, 360.dp) }
+        assertBottomTabs()
+        composeRule.onNodeWithText(Str.tabSessions).performClick().assertIsSelected()
+
+        composeRule.runOnIdle { window = DpSize(960.dp, 720.dp) }
+        val first = composeRule.onNodeWithText(Str.tabAssistant).assertIsDisplayed().getUnclippedBoundsInRoot()
+        val last = composeRule.onNodeWithText(Str.tabDevices).assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue(first.bottom < last.top, "Expected a side rail at $window")
+        composeRule.onNodeWithText(Str.tabSessions).assertIsSelected()
+
+        composeRule.runOnIdle { window = DpSize(480.dp, 720.dp) }
+        assertBottomTabs()
+        composeRule.onNodeWithText(Str.tabSessions).assertIsSelected()
     }
 
     @Test fun tabletNavigationRailExposesTheSameCoreDestinations() {

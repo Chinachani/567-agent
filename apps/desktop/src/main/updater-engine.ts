@@ -6,6 +6,7 @@ import type { AppUpdater, ResolvedUpdateFileInfo } from "electron-updater";
 import { stripReleaseNoteHeader } from "../shared/release-note-header.js";
 import type { InnoWindowsUpdateController } from "./inno-windows-update.js";
 import { releaseNotesHtmlToMarkdown } from "./release-notes-markdown.js";
+import type { UpdateDownloader } from "./update-download.js";
 
 export interface UpdateEngineInfo {
 	version: string;
@@ -53,6 +54,7 @@ export interface NativeMacUpdateEvents {
 
 interface UpdateProviderAccess {
 	updateInfoAndProvider: {
+		info: UpdateInfo;
 		provider: {
 			resolveFiles(info: UpdateInfo): Array<ResolvedUpdateFileInfo>;
 		};
@@ -169,6 +171,7 @@ export class ElectronUpdaterEngine implements UpdateEngine {
 		private readonly innoWindowsUpdate?: InnoWindowsUpdateController,
 		private readonly nativeMacUpdateEvents?: NativeMacUpdateEvents,
 		private readonly quitHooks: UpdateEngineQuitHooks = {},
+		private readonly fullDownloader?: UpdateDownloader,
 	) {
 		this.updater.autoDownload = false;
 		this.updater.autoInstallOnAppQuit = !innoWindowsUpdate;
@@ -232,6 +235,14 @@ export class ElectronUpdaterEngine implements UpdateEngine {
 
 		const updaterDownloadPromise = Promise.resolve().then(() => {
 			if (abortController.signal.aborted) throw new CancellationError();
+			const current = (this.updater as unknown as UpdateProviderAccess).updateInfoAndProvider;
+			if (this.fullDownloader && current) {
+				this.updater.disableDifferentialDownload = this.fullDownloader.prepare(
+					cancellationToken,
+					current.info.version,
+					current.provider.resolveFiles(current.info),
+				);
+			}
 			return this.updater.downloadUpdate(cancellationToken);
 		});
 		// electron-updater 在把 ZIP 喂完给 Squirrel.Mac 的那一刻就 resolve，之后的解包与

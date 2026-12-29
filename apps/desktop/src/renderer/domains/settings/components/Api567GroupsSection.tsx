@@ -2,7 +2,7 @@ import { accountBalance } from "../../api567/format-balance";
 import { getProviderIconForGroup, groupEntriesForSelection } from "@/shared/api567/group-display";
 import { isImageOnlyGroup, modelOutputKind } from "@/shared/model-output-kind";
 import { Api567GroupModels } from "./Api567GroupModels";
-import { SettingsListSearch, matchesSettingsSearch } from "./SettingsListSearch";
+import { SettingsListSearch, settingsSearchTerms, settingsSearchText } from "./SettingsListSearch";
 import {
 	DropdownMenu,
 	DropdownMenuContent,
@@ -18,7 +18,7 @@ import { BarChart3, ChevronDown, ChevronUp, Key, Layers, Palette, Plus, RefreshC
 import { useNavigate } from "@tanstack/react-router";
 import { confirmDialogAtom } from "@shared/store/atoms";
 import { useSetAtom } from "jotai";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { SETTINGS_SECTION } from "../registry";
 import { useApi567 } from "../../api567/hooks/useApi567";
@@ -95,27 +95,56 @@ export function Api567GroupsSection({ config }: { config: ModelsConfigData }): J
 		}
 	};
 
-	// 判定分组是否真正已在本地 models.json 中生效
-	const syncedGroupMap = new Map<string, { modelsCount: number; models: string[]; imageModels: string[] }>();
-	for (const g of status.groups ?? []) {
-		const dedicated = isImageOnlyGroup(g.name);
-		const images = new Set(g.imageModels);
-		const models = (g.models ?? []).filter((id) => {
-			if (dedicated || modelOutputKind(id) === "image-only") images.add(id);
-			return !images.has(id);
-		});
-		syncedGroupMap.set(g.name, {
-			modelsCount: g.models ? models.length : (g.modelsCount ?? 0),
-			models,
-			imageModels: [...images],
-		});
-	}
+	const syncedGroupMap = useMemo(() => {
+		const synced = new Map<string, { modelsCount: number; models: string[]; imageModels: string[] }>();
+		for (const group of status.groups ?? []) {
+			const dedicated = isImageOnlyGroup(group.name);
+			const images = new Set(group.imageModels);
+			const models = (group.models ?? []).filter((id) => {
+				if (dedicated || modelOutputKind(id) === "image-only") images.add(id);
+				return !images.has(id);
+			});
+			synced.set(group.name, {
+				modelsCount: group.models ? models.length : (group.modelsCount ?? 0),
+				models,
+				imageModels: [...images],
+			});
+		}
+		return synced;
+	}, [status.groups]);
 
-	const availableEntries = groupEntriesForSelection(availableGroups, status.activeGroup);
-	const visibleEntries = availableEntries.filter(([name, info]) => {
-		const group = syncedGroupMap.get(name);
-		return matchesSettingsSearch(query, [name, info.desc ?? "", ...(group?.models ?? []), ...(group?.imageModels ?? [])]);
-	});
+	const availableEntries = useMemo(
+		() =>
+			groupEntriesForSelection(availableGroups, status.activeGroup).map(([groupName, info]) => {
+				const syncedData = syncedGroupMap.get(groupName);
+				const chatModels = syncedData?.models ?? [];
+				const imageModels = syncedData?.imageModels ?? [];
+				return {
+					groupName,
+					info,
+					syncedData,
+					chatModels,
+					imageModels,
+					groupText: settingsSearchText(`${groupName} ${info.desc ?? ""}`),
+					chatText: chatModels.map(settingsSearchText),
+					imageText: imageModels.map(settingsSearchText),
+				};
+			}),
+		[availableGroups, status.activeGroup, syncedGroupMap],
+	);
+	const visibleEntries = useMemo(() => {
+		const terms = settingsSearchTerms(query);
+		if (!terms.length) return availableEntries;
+		return availableEntries.flatMap((entry) => {
+			// 分组未命中的词必须由同一个模型全部匹配。
+			const remaining = terms.filter((term) => !entry.groupText.includes(term));
+			if (!remaining.length) return [entry];
+			const matches = (text: string) => remaining.every((term) => text.includes(term));
+			const chatModels = entry.chatModels.filter((_, index) => matches(entry.chatText[index]));
+			const imageModels = entry.imageModels.filter((_, index) => matches(entry.imageText[index]));
+			return chatModels.length || imageModels.length ? [{ ...entry, chatModels, imageModels }] : [];
+		});
+	}, [availableEntries, query]);
 
 	return (
 		<>
@@ -128,15 +157,15 @@ export function Api567GroupsSection({ config }: { config: ModelsConfigData }): J
 							<span className="font-semibold text-[14px]">567 API 分组服务商</span>
 						</div>
 
-						<div className="flex items-center gap-2">
+						<div className="flex min-w-0 flex-wrap items-center gap-2">
 							{status.isLoggedIn ? (
 								<>
-									<div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-										<span>用户:</span>
-										<span className="font-medium text-foreground">{status.username}</span>
-										<span>·</span>
-										<span>可用额度:</span>
-										<span className="font-semibold text-foreground">
+									<div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+										<span className="max-w-40 truncate font-medium text-foreground" title={status.username}>
+											{status.username}
+										</span>
+										<span>{t("api567Models.balance")}</span>
+										<span className="font-semibold tabular-nums text-foreground">
 											{accountBalance(status)}
 										</span>
 									</div>
@@ -145,10 +174,10 @@ export function Api567GroupsSection({ config }: { config: ModelsConfigData }): J
 										size="sm"
 										disabled={actionsDisabled}
 										onClick={handleRefresh}
-										className="h-7 px-2 text-xs"
+										className="size-8 active:bg-accent focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
 										title="刷新余额与状态"
 									>
-										<RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin text-primary" : ""}`} />
+										<RefreshCw className={`size-4 ${refreshing ? "motion-safe:animate-spin text-primary" : ""}`} />
 									</Button>
 									<Button
 										variant="outline"
@@ -159,7 +188,7 @@ export function Api567GroupsSection({ config }: { config: ModelsConfigData }): J
 												search: status.activeGroup ? { group: status.activeGroup } : undefined,
 											})
 										}
-										className="h-7 gap-1.5 px-2.5 text-xs"
+										className="h-8 gap-1.5 px-2.5 text-xs"
 										title="查看使用日志与 Token 占比"
 									>
 										<BarChart3 className="h-3.5 w-3.5 text-primary" />
@@ -169,7 +198,7 @@ export function Api567GroupsSection({ config }: { config: ModelsConfigData }): J
 										variant="outline"
 										size="sm"
 										onClick={() => setTopupModalOpen(true)}
-										className="h-7 gap-1.5 px-2.5 text-xs"
+										className="h-8 gap-1.5 px-2.5 text-xs"
 									>
 										<Wallet className="h-3.5 w-3.5 text-primary" />
 										<span>充值额度</span>
@@ -179,7 +208,7 @@ export function Api567GroupsSection({ config }: { config: ModelsConfigData }): J
 								<Button
 									size="sm"
 									onClick={() => setModalOpen(true)}
-									className="h-7 gap-1.5 px-3 text-xs font-medium"
+									className="h-8 gap-1.5 px-3 text-xs font-medium"
 								>
 									<Key className="h-3.5 w-3.5" />
 									<span>登录 567 API</span>
@@ -188,7 +217,7 @@ export function Api567GroupsSection({ config }: { config: ModelsConfigData }): J
 						</div>
 					</div>
 				}
-				description="基于 567 API 的模型分组矩阵。选择您想要使用的模型分组，客户端将自动创建或关联专属 API Key 并接入可用模型。"
+				description={t("api567Models.groupHelp")}
 			>
 				<div className="border-b border-border px-4 py-2">
 					<ServiceRouteSettings />
@@ -210,8 +239,7 @@ export function Api567GroupsSection({ config }: { config: ModelsConfigData }): J
 						<div className="max-w-md">
 							<h3 className="font-semibold text-foreground text-sm">尚未登录 567 API 账户</h3>
 							<p className="mt-1 text-muted-foreground text-xs leading-relaxed">
-								登录您的 567 API 账户或绑定系统访问令牌，即可直接在此处选用全网顶尖模型分组（满血 GPT、Claude
-								Max、Gemini 等）。
+								{t("api567Models.loginHelp")}
 							</p>
 						</div>
 						<Button onClick={() => setModalOpen(true)} size="sm" className="mt-1 gap-1.5 px-4 font-semibold">
@@ -243,8 +271,7 @@ export function Api567GroupsSection({ config }: { config: ModelsConfigData }): J
 								{t("listSearch.noGroups")}
 							</p>
 						)}
-						{visibleEntries.map(([groupName, info]) => {
-							const syncedData = syncedGroupMap.get(groupName);
+						{visibleEntries.map(({ groupName, info, syncedData, chatModels, imageModels }) => {
 							const isSynced = Boolean(syncedData);
 							const canChat = !isImageOnlyGroup(groupName) && (syncedData?.modelsCount ?? 0) > 0;
 							const isActive = canChat && status.activeGroup === groupName;
@@ -267,9 +294,9 @@ export function Api567GroupsSection({ config }: { config: ModelsConfigData }): J
 											<ProviderIcon symbol={iconSymbol} className="h-6 w-6 shrink-0" />
 											<div className="min-w-0 flex-1">
 												<div className="flex flex-wrap items-center gap-2">
-													<span className="font-medium text-foreground text-sm">{groupName}</span>
-													<span className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-semibold text-primary">
-														{info.ratio}x 倍率
+													<span className="min-w-0 break-words font-medium text-foreground text-sm">{groupName}</span>
+													<span className="text-[12px] tabular-nums text-muted-foreground">
+														{t("api567Models.ratio", { ratio: info.ratio })}
 													</span>
 													{isActive && (
 														<span className="inline-flex items-center gap-1 rounded bg-chat-accent/15 px-1.5 py-0.5 text-[10px] font-bold text-chat-accent">
@@ -280,12 +307,14 @@ export function Api567GroupsSection({ config }: { config: ModelsConfigData }): J
 													{isImageGroup && (
 														<span className="inline-flex items-center gap-1 rounded bg-image-accent/15 px-1.5 py-0.5 text-[10px] font-bold text-image-accent ring-1 ring-inset ring-image-accent/30">
 															<Palette className="h-3 w-3" />
-															画图专属
+															当前绘图
 														</span>
 													)}
-													{isSynced && (
+													{syncedData && (
 														<span className="text-[11px] text-muted-foreground">
-															· 已接入 {(syncedData?.modelsCount ?? 0) + (syncedData?.imageModels.length ?? 0)} 个模型
+															{t("api567Models.count", {
+																count: syncedData.modelsCount + syncedData.imageModels.length,
+															})}
 														</span>
 													)}
 												</div>
@@ -298,7 +327,7 @@ export function Api567GroupsSection({ config }: { config: ModelsConfigData }): J
 										</div>
 
 										{/* 右侧：操作区 */}
-										<div className="flex shrink-0 items-center gap-2">
+										<div className="flex min-w-0 flex-wrap items-center gap-2">
 											{isSynced && isSyncing && (
 												<span role="status" className="text-xs text-muted-foreground">
 													{t("api567Models.refreshing")}
@@ -316,7 +345,7 @@ export function Api567GroupsSection({ config }: { config: ModelsConfigData }): J
 															title="设为常规对话主力模型分组"
 														>
 															{isCurrentGroup && pendingGroupAction?.kind === "active" ? (
-																<span className="h-3 w-3 animate-spin rounded-full border border-current border-t-transparent" />
+																<span className="h-3 w-3 motion-safe:animate-spin rounded-full border border-current border-t-transparent" />
 															) : (
 																<Star className="h-3.5 w-3.5 text-muted-foreground" />
 															)}
@@ -331,15 +360,14 @@ export function Api567GroupsSection({ config }: { config: ModelsConfigData }): J
 															disabled={actionsDisabled}
 															onClick={() => void handleImageGroup(groupName)}
 															className="h-8 gap-1 text-xs text-muted-foreground hover:text-primary hover:border-primary/40"
-															title="将此分组设为专属画图通道"
+															title="选为默认绘图分组"
 														>
 															<Palette className="h-3.5 w-3.5" />
 															<span>设为画图</span>
 														</Button>
 													)}
 
-													{((syncedData?.models && syncedData.models.length > 0) ||
-														(syncedData?.imageModels && syncedData.imageModels.length > 0)) && (
+													{(chatModels.length > 0 || imageModels.length > 0) && (
 														<Button
 															variant="ghost"
 															size="sm"
@@ -368,7 +396,7 @@ export function Api567GroupsSection({ config }: { config: ModelsConfigData }): J
 																<span
 																	className={
 																		isSyncing
-																			? "icon-[solar--refresh-linear] h-4 w-4 animate-spin"
+																			? "icon-[solar--refresh-linear] h-4 w-4 motion-safe:animate-spin"
 																			: "icon-[solar--menu-dots-linear] h-4 w-4"
 																	}
 																/>
@@ -415,7 +443,7 @@ export function Api567GroupsSection({ config }: { config: ModelsConfigData }): J
 												>
 													{isSyncing ? (
 														<>
-															<span className="h-3 w-3 animate-spin rounded-full border border-current border-t-transparent" />
+															<span className="h-3 w-3 motion-safe:animate-spin rounded-full border border-current border-t-transparent" />
 															<span role="status">{t("api567Models.connecting")}</span>
 														</>
 													) : (
@@ -431,13 +459,13 @@ export function Api567GroupsSection({ config }: { config: ModelsConfigData }): J
 
 									{isExpanded && syncedData && (
 										<Api567GroupModels
-											models={syncedData.models ?? []}
+											models={chatModels}
 											selectedChatModel={isActive ? status.activeModel : undefined}
 											onSelectChat={(model) => {
 												if (isActive && status.activeModel === model) return;
 												void handleSetActive(groupName, model);
 											}}
-											imageModels={syncedData.imageModels ?? []}
+											imageModels={imageModels}
 											selectedImageModel={isImageGroup ? status.imageModel : undefined}
 											busy={actionsDisabled}
 											onSelectImage={(model) =>

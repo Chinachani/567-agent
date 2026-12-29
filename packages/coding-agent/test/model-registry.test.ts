@@ -364,6 +364,27 @@ describe("CodingAgentModelRuntime", () => {
 			).toBe(true);
 		});
 
+		test("Office is opt-in per provider model and can be withdrawn on refresh", () => {
+			const config = {
+				local: {
+					baseUrl: "https://proxy.example.com/v1",
+					api: "openai-completions",
+					models: [
+						{ id: "chat", officeInput: true },
+						{ id: "vision", input: ["text", "image"] },
+					],
+				},
+			};
+			writeRawModelsJson(config);
+			const registry = createCodingAgentModelRuntime(authStorage, { modelsJsonPath });
+			expect(registry.find("local", "chat")?.officeInput).toBe(true);
+			expect(registry.find("local", "vision")?.officeInput).toBeUndefined();
+			delete config.local.models[0].officeInput;
+			writeRawModelsJson(config);
+			registry.refresh();
+			expect(registry.find("local", "chat")?.officeInput).toBeUndefined();
+		});
+
 		test("per-model API overrides survive reload and leave an already resolved model unchanged", () => {
 			const config = {
 				openrouter: {

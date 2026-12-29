@@ -3,7 +3,6 @@ package org.agent567.android.core
 import kotlinx.coroutines.ensureActive
 import org.agent567.android.core.api.ApiGroupInfoDto
 import org.agent567.android.core.api.Agent567Api
-import org.agent567.android.core.model.GroupModelKind
 import org.agent567.android.core.model.LlmModel
 import org.agent567.android.core.model.ModelsCatalog
 import org.agent567.android.core.model.MAX_IMAGE_PAYLOAD_BYTES
@@ -29,15 +28,17 @@ class ModelsRepository internal constructor(
         api.goModels(group, background = true, allowProvision = allowProvision).goModels()
 
     internal fun conversationModels(models: List<LlmModel>): List<LlmModel> =
-        models.filterNot { it.outputKind() == GroupModelKind.ImageOnly }
+        models.filter { it.outputKind().supportsChat }
 
     internal fun cachedGroupModels(group: String): List<LlmModel> = api.cachedGroupModels(group)
 
+    internal fun supportsGeneration(id: String, group: String?): Boolean = api.generationModel(id, group) != null
+
     internal fun drawingModels(models: List<LlmModel>): List<String> =
-        models.filter { it.outputKind() != GroupModelKind.Conversation }.map { it.id }.distinct()
+        models.filter { it.outputKind().supportsDrawing }.map { it.id }.distinct()
 
     fun imageModels(ids: List<String>): List<String> =
-        ids.distinct().filter { groupModelKind(it) != GroupModelKind.Conversation }
+        ids.distinct().filter { groupModelKind(it).supportsDrawing }
 
     suspend fun downloadBytes(url: String): ByteArray = api.downloadBytes(url)
 

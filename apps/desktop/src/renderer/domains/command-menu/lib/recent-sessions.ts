@@ -2,6 +2,10 @@ import type { Project, SessionInfo } from "@shared/store/atoms";
 import { resolveDesktopSessionOpenTarget } from "@/shared/session-access";
 import { COMMAND_MENU_GROUP_LIMIT, type CommandMenuSession } from "../types";
 
+function isOpenable(session: SessionInfo): session is CommandMenuSession["session"] {
+	return !!session.access && resolveDesktopSessionOpenTarget(session.access) !== "unavailable";
+}
+
 export function listCachedRecentSessions(
 	projects: readonly Project[],
 	imCwd: string,
@@ -20,15 +24,21 @@ export function listCachedRecentSessions(
 	const recentByPath = new Map<string, CommandMenuSession>();
 	for (const [sourceCwd, source] of sources) {
 		for (const session of sessionsByCwd.get(sourceCwd) ?? []) {
-			const { access } = session;
-			if (!access || resolveDesktopSessionOpenTarget(access) === "unavailable") continue;
+			if (!isOpenable(session)) continue;
 			const previous = recentByPath.get(session.path);
 			if (!previous || session.modifiedAt > previous.session.modifiedAt) {
-				recentByPath.set(session.path, { ...source, sourceCwd, session: { ...session, access } });
+				recentByPath.set(session.path, { ...source, sourceCwd, session });
 			}
 		}
 	}
-	return [...recentByPath.values()]
-		.sort((left, right) => right.session.modifiedAt - left.session.modifiedAt)
-		.slice(0, COMMAND_MENU_GROUP_LIMIT);
+	// 只维护菜单能显示的几项，同一时间按路径首次出现的顺序排列。
+	const recent: CommandMenuSession[] = [];
+	for (const entry of recentByPath.values()) {
+		const time = entry.session.modifiedAt;
+		if (recent.length === COMMAND_MENU_GROUP_LIMIT && time <= recent[recent.length - 1].session.modifiedAt) continue;
+		const index = recent.findIndex((item) => item.session.modifiedAt < time);
+		recent.splice(index < 0 ? recent.length : index, 0, entry);
+		if (recent.length > COMMAND_MENU_GROUP_LIMIT) recent.pop();
+	}
+	return recent;
 }

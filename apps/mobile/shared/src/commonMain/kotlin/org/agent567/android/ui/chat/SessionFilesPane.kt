@@ -12,6 +12,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlin.io.encoding.Base64
 import kotlinx.coroutines.CancellationException
+import org.agent567.android.domain.conversation.RemoteUploadSource
 import org.agent567.android.domain.remote.connection.RemoteRequestException
 import org.agent567.android.domain.remote.protocol.RemoteErrorCode
 import org.agent567.android.domain.session.*
@@ -28,7 +29,8 @@ private data class DirectoryRequest(val path: String = "", val offset: Int = 0)
 internal fun SessionFilesPane(
     listFiles: suspend (String, Int) -> RemoteSessionFilePage,
     readFile: suspend (String) -> RemoteSessionFileContent,
-    uploadFile: suspend (PickedFileAttachment, (Int, Int) -> Unit) -> String,
+    saveOriginal: SaveRemoteOriginal,
+    uploadFile: suspend (RemoteUploadSource, (Int, Int) -> Unit) -> String,
     onUseFilePath: (String) -> Unit,
 ) {
     val list by rememberUpdatedState(listFiles)
@@ -94,17 +96,27 @@ internal fun SessionFilesPane(
             TextButton(onClick = { current.nextOffset?.let { request = request.copy(offset = it) } }, enabled = current.nextOffset != null) { Text(Str.sessionFilesNext) }
         }
     }
-    selected?.let { file -> key(file.path) { SessionFilePreview(file, readFile) { selected = null } } }
+    selected?.let { file -> key(file.path) { SessionFilePreview(file, readFile, saveOriginal) { selected = null } } }
 }
 
 @Composable
-private fun SessionFilePreview(file: RemoteSessionFile, readFile: suspend (String) -> RemoteSessionFileContent, onDismiss: () -> Unit) {
+private fun SessionFilePreview(
+    file: RemoteSessionFile,
+    readFile: suspend (String) -> RemoteSessionFileContent,
+    saveOriginal: SaveRemoteOriginal,
+    onDismiss: () -> Unit,
+) {
     val reader by rememberUpdatedState(readFile)
     var content by remember { mutableStateOf<RemoteSessionFileContent?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
     var retry by remember { mutableIntStateOf(0) }
+    val download = rememberRemoteOriginalSaver(file, saveOriginal) { notice = it }
+    val large = file.canSaveOriginal && file.size > 10 * 1024 * 1024
+    val skipPreview = large && (file.size > 32 * 1024 * 1024 ||
+        file.name.substringAfterLast('.').lowercase() !in setOf("png", "jpg", "jpeg", "webp"))
     LaunchedEffect(retry) {
+        if (skipPreview) return@LaunchedEffect
         content = null
         error = null
         try { content = reader(file.path) }
@@ -119,9 +131,22 @@ private fun SessionFilePreview(file: RemoteSessionFile, readFile: suspend (Strin
     ScrollableDetailDialog(file.name, onDismiss, footer = {
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             notice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            download.progress?.let { value ->
+                LinearProgressIndicator(progress = { value }, modifier = Modifier.fillMaxWidth())
+            }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { opener.open(file.path, copyName) }, enabled = content != null && !opener.opening) { Text(Str.sessionFilesOpen) }
-                TextButton(onClick = { save(file.path, copyName) }, enabled = content != null && !opener.opening) { Text(Str.sessionFilesSave) }
+                if (content != null) {
+                    OutlinedButton(onClick = { opener.open(file.path, copyName) }, enabled = !opener.opening) { Text(Str.sessionFilesOpen) }
+                }
+                if (file.canSaveOriginal) {
+                    if (download.progress == null) {
+                        Button(onClick = download.start) { Text(Str.downloadOriginal) }
+                    } else {
+                        TextButton(onClick = download.cancel) { Text(Str.uploadCancel) }
+                    }
+                } else if (content != null) {
+                    TextButton(onClick = { save(file.path, copyName) }, enabled = !opener.opening) { Text(Str.sessionFilesSave) }
+                }
             }
         }
     }) {
@@ -130,9 +155,12 @@ private fun SessionFilePreview(file: RemoteSessionFile, readFile: suspend (Strin
             TextButton(onClick = { retry++ }) { Text(Str.sessionFilesRetry) }
         }
         val loaded = content
-        if (loaded == null && error == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (skipPreview) Text(fileSize(file.size) + " · " + Str.downloadInstead)
+        else if (loaded == null && error == null) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (loaded != null) {
-            if (loaded.mimeType.startsWith("image/") && (loaded.bytes.size.toLong() != file.size || jpegCopy)) Text(Str.sessionFilesScaled, style = MaterialTheme.typography.bodySmall)
+            if (!file.canSaveOriginal && loaded.mimeType.startsWith("image/") && (loaded.bytes.size.toLong() != file.size || jpegCopy)) {
+                Text(Str.sessionFilesScaled, style = MaterialTheme.typography.bodySmall)
+            }
             if (loaded.mimeType in setOf("image/jpeg", "image/png", "image/gif", "image/webp", "image/bmp")) {
                 val image = remember(loaded) { MessageImage(id = file.path, mimeType = loaded.mimeType, fileName = file.name, base64Data = Base64.encode(loaded.bytes)) }
                 when (val bitmap = rememberMessageImageBitmap(image)) {
@@ -141,11 +169,12 @@ private fun SessionFilePreview(file: RemoteSessionFile, readFile: suspend (Strin
                     else -> Text(Str.workbenchBinaryPreview)
                 }
             } else {
-                val text = remember(loaded) { attachmentTextPreview(loaded.bytes) }
-                if (text == null) Text(Str.workbenchBinaryPreview)
-                else {
-                    Text(Str.sessionFilesPreviewHint, style = MaterialTheme.typography.bodySmall)
-                    SelectionContainer { Text(text) }
+                AttachmentTextContent(loaded.bytes, file.name) { text ->
+                    if (text == null) Text(Str.workbenchBinaryPreview)
+                    else {
+                        Text(Str.sessionFilesPreviewHint, style = MaterialTheme.typography.bodySmall)
+                        SelectionContainer { Text(text) }
+                    }
                 }
             }
         }
@@ -163,7 +192,7 @@ private fun remoteFileError(error: Exception): String = when {
     else -> Str.sessionFilesFailed
 }
 
-private fun fileSize(bytes: Long): String = when {
+internal fun fileSize(bytes: Long): String = when {
     bytes >= 1024 * 1024 -> "${bytes / (1024 * 1024)} MB"
     bytes >= 1024 -> "${bytes / 1024} KB"
     else -> "$bytes B"

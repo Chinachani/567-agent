@@ -1,5 +1,5 @@
 import type { RuntimeHost } from "@567agent/runtime-core";
-import { isImageOnlyGroup, modelOutputKind } from "../../shared/model-output-kind.js";
+import { isImageOnlyGroup, supportsConversation } from "../../shared/model-output-kind.js";
 import { mainT } from "../i18n/messages.js";
 import { type ProviderConfig, readModelsConfigSync } from "../models/model-settings-service.js";
 
@@ -8,7 +8,7 @@ type ConversationModel = Pick<
 	NonNullable<ReturnType<ModelRuntime["readSessionCurrentModel"]>>,
 	"provider" | "id" | "headers"
 > &
-	NonNullable<Parameters<typeof modelOutputKind>[1]>;
+	NonNullable<Parameters<typeof supportsConversation>[1]>;
 
 function resolveGroupName(model: ConversationModel, provider?: ProviderConfig): string {
 	const managed = model.provider === "567api" || model.provider.startsWith("567api_");
@@ -35,10 +35,7 @@ export function conversationModelGroup(model: ConversationModel, provider?: Prov
 	const groupName = resolveGroupName(model, provider);
 	if (isImageOnlyGroup(model.provider) || isImageOnlyGroup(groupName)) return undefined;
 	const definition = provider?.models?.find((candidate) => candidate.id === model.id);
-	if (
-		modelOutputKind(model.id, model) === "image-only" ||
-		(definition && modelOutputKind(model.id, definition) === "image-only")
-	)
+	if (!supportsConversation(model.id, model) || (definition && !supportsConversation(model.id, definition)))
 		return undefined;
 	return groupName;
 }
