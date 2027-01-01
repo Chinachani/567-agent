@@ -123,12 +123,24 @@ async function collaborationFixture() {
 	return { service, dispatch, store: createCollaborationStore(fake.cwd) };
 }
 
+async function waitForCoordinator(service: ProjectCollaborationService, taskId: string) {
+	// The external result is stored before the coordinator receives its own turn.
+	await vi.waitFor(async () => {
+		const { tasks } = await service.read(fake.cwd);
+		expect(tasks.find((task) => task.id === taskId)).toMatchObject({ status: "completed", result: "reviewed" });
+		expect(tasks.find((task) => task.kind === "result" && task.parentId === taskId)).toMatchObject({
+			targetSessionId: "native",
+			status: "completed",
+			result: "Integrated",
+		});
+		expect(service.isSessionEngaged("native")).toBe(false);
+	});
+}
+
 it("skips only unstarted work, finishes a run with its saved result and never resends it after restart", async () => {
-	const { service, dispatch, store } = await collaborationFixture();
+	const { service, dispatch } = await collaborationFixture();
 	const first = await dispatch("review");
-	await vi.waitFor(async () =>
-		expect((await store.read()).tasks.some((task) => task.result === "reviewed")).toBe(true),
-	);
+	await waitForCoordinator(service, first.id);
 	fake.busy = true;
 	const skip = await dispatch("optional");
 	const last = await dispatch("more");
@@ -150,6 +162,10 @@ it("skips only unstarted work, finishes a run with its saved result and never re
 	const reopened = new ProjectCollaborationService();
 	const recovered = await reopened.read(fake.cwd);
 	expect(recovered.config.paused).toBe(true);
+	expect(recovered.tasks.find((task) => task.id === first.id)).toMatchObject({
+		status: "completed",
+		result: "reviewed",
+	});
 	expect(recovered.tasks.find((task) => task.id === other.id)?.status).toBe("interrupted");
 	fake.busy = false;
 	await reopened.control(fake.cwd, { action: "resume" });
@@ -277,9 +293,7 @@ it("discovers external members, persists stable identities, dispatches and retur
 		objective: "Review the implementation",
 		requestId: "one",
 	});
-	await vi.waitFor(async () =>
-		expect((await service.read(fake.cwd)).tasks.find((task) => task.id === admitted.id)?.status).toBe("completed"),
-	);
+	await waitForCoordinator(service, admitted.id);
 	expect(fake.run).toHaveBeenCalledWith(
 		expect.objectContaining({
 			requestId: admitted.id,

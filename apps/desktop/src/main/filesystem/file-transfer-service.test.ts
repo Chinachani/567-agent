@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -123,11 +123,10 @@ describe("file transfer service", () => {
 			conflictPolicy: "keep-both",
 		});
 
-		expect(result.items[0]).toEqual(
-			expect.objectContaining({ status: "copied", destinationPath: join(projectDirectory, "report (1).txt") }),
-		);
+		const copy = join(projectDirectory, "report (1).txt");
+		expect(result.items[0]).toMatchObject({ status: "copied", destinationPath: await realpath(copy) });
 		expect(await readFile(join(projectDirectory, "report.txt"), "utf8")).toBe("old");
-		expect(await readFile(join(projectDirectory, "report (1).txt"), "utf8")).toBe("new");
+		expect(await readFile(copy, "utf8")).toBe("new");
 	});
 
 	it("replaces or skips an existing destination according to policy", async () => {
@@ -179,11 +178,10 @@ describe("file transfer service", () => {
 			conflictPolicy: "keep-both",
 		});
 
-		expect(result.items[0]).toEqual(
-			expect.objectContaining({ status: "copied", destinationPath: join(projectDirectory, "note (1).txt") }),
-		);
+		const copy = join(projectDirectory, "note (1).txt");
+		expect(result.items[0]).toMatchObject({ status: "copied", destinationPath: await realpath(copy) });
 		expect(await readFile(source, "utf8")).toBe("body");
-		expect(await readFile(join(projectDirectory, "note (1).txt"), "utf8")).toBe("body");
+		expect(await readFile(copy, "utf8")).toBe("body");
 	});
 
 	it("skips move when the source already lives in the destination directory", async () => {
