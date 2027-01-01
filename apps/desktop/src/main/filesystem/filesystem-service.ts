@@ -25,6 +25,7 @@ import {
 	getFileRevision,
 	MAX_EDITABLE_TEXT_FILE_SIZE,
 } from "./editable-text.js";
+import { canonicalDataFile, isManagedImagePath } from "./managed-image-preview.js";
 import type { PreviewFileSource } from "./preview-file-source.js";
 import {
 	allowRemoteProjectRoot,
@@ -45,6 +46,7 @@ import {
 import { decodeProbableUtf8Prefix, decodeProbableUtf8Text } from "./text-content.js";
 
 const BINARY_EXTENSIONS = new Set([
+	"bmp",
 	"png",
 	"jpg",
 	"jpeg",
@@ -186,6 +188,13 @@ export function assertPathReadableForPreview(targetPath: string): void {
 	throw new Error("Path is outside any previewable directory");
 }
 
+/** Only desktop image consumers may read managed images outside ordinary preview roots. */
+export async function resolveDesktopPreviewPath(targetPath: string): Promise<string> {
+	if (isManagedImagePath(targetPath)) return canonicalDataFile(resolve(targetPath));
+	assertPathReadableForPreview(targetPath);
+	return targetPath;
+}
+
 export async function readFilesystemDirectory(dirPath: string): Promise<FsEntry[]> {
 	if (isSshProjectUri(dirPath)) return readRemoteDirectory(dirPath);
 	assertFilesystemPathWithinProject(dirPath);
@@ -221,7 +230,10 @@ export async function readFilesystemDirectory(dirPath: string): Promise<FsEntry[
 export function openPreviewSource(filePath: string): PreviewFileSource {
 	if (isSshProjectUri(filePath)) return openRemotePreviewSource(filePath);
 	assertPathReadableForPreview(filePath);
-	const resolved = resolve(filePath);
+	return openLocalPreviewSource(resolve(filePath));
+}
+
+function openLocalPreviewSource(resolved: string): PreviewFileSource {
 	const readRange = async (offset: number, byteCount: number) => {
 		const buffer = Buffer.allocUnsafe(byteCount);
 		const handle = await open(resolved, "r");
@@ -255,7 +267,9 @@ export function openPreviewSource(filePath: string): PreviewFileSource {
 }
 
 export async function readFilesystemFile(filePath: string): Promise<{ content: string; encoding: "utf8" | "base64" }> {
-	const source = openPreviewSource(filePath);
+	const source = isSshProjectUri(filePath)
+		? openRemotePreviewSource(filePath)
+		: openLocalPreviewSource(await resolveDesktopPreviewPath(resolve(filePath)));
 	const stats = await source.stat();
 	if (!stats) return { content: "", encoding: "utf8" };
 	if (stats.size > MAX_FILE_SIZE) throw new Error("File too large to preview (>10 MB)");

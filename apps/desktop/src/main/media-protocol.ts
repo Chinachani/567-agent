@@ -5,9 +5,10 @@ import { Readable } from "node:stream";
 import { getAgent567HomePath } from "@567agent/action-rpc";
 import { isSshProjectUri } from "@567agent/ssh-transport";
 import { isLocalResourceUrl, MEDIA_SCHEMES, MEDIA_STREAM_URL } from "../shared/resource-protocols.js";
-import { assertPathReadableForPreview } from "./filesystem/filesystem-service.js";
+import { resolveDesktopPreviewPath } from "./filesystem/filesystem-service.js";
 import { openRemoteMediaSource } from "./filesystem/remote-filesystem.js";
 import { createEphemeralMediaToken, resolveEphemeralMediaToken } from "./media-token-store.js";
+import { resolveStoredImagePreview } from "./plugins/plugin-storage-service.js";
 
 /**
  * 媒体流协议（ADR-0021）：把校验过的本地媒体路径映射为支持 Range 的流式 URL，
@@ -39,6 +40,7 @@ const MEDIA_MIME: Record<string, string> = {
 	mov: "video/quicktime",
 	ogv: "video/ogg",
 	png: "image/png",
+	bmp: "image/bmp",
 	jpg: "image/jpeg",
 	jpeg: "image/jpeg",
 	webp: "image/webp",
@@ -85,6 +87,7 @@ interface MediaSource {
 	readonly path: string;
 	readonly size: number;
 	stream(start: number, end: number): ReadableStream;
+	readonly mimeType?: string;
 	/** 调用方声明的 MIME 只对插件数据目录生效，远端文件不适用。 */
 	readonly allowsDeclaredMimeType: boolean;
 }
@@ -100,9 +103,10 @@ async function openMediaSource(rawPath: string): Promise<MediaSource | null> {
 		const remote = await openRemoteMediaSource(rawPath);
 		return remote ? { ...remote, allowsDeclaredMimeType: false } : null;
 	}
-	const filePath = resolve(rawPath);
-	// 与 fs IPC 预览读取同一道沙箱边界：防止渲染进程借本协议任意读取磁盘文件
-	assertPathReadableForPreview(filePath);
+	const path = resolve(rawPath);
+	const pluginData = isPluginDataPath(path);
+	const gallery = pluginData ? await resolveStoredImagePreview("image-gen", path) : undefined;
+	const filePath = gallery?.path ?? (await resolveDesktopPreviewPath(path));
 	let size: number;
 	try {
 		const stats = await stat(filePath);
@@ -115,7 +119,8 @@ async function openMediaSource(rawPath: string): Promise<MediaSource | null> {
 		path: filePath,
 		size,
 		stream: (start, end) => Readable.toWeb(createReadStream(filePath, { start, end })) as ReadableStream,
-		allowsDeclaredMimeType: isPluginDataPath(filePath),
+		mimeType: gallery?.mimeType,
+		allowsDeclaredMimeType: pluginData && !gallery,
 	};
 }
 
@@ -148,6 +153,7 @@ export async function handleMediaRequest(request: Request): Promise<Response> {
 			: null;
 	const ext = extname(source.path).slice(1).toLowerCase();
 	const contentType =
+		source.mimeType ??
 		declaredMimeType ??
 		(ext === "webm" && mediaKind === "video" ? "video/webm" : (MEDIA_MIME[ext] ?? "application/octet-stream"));
 	const baseHeaders: Record<string, string> = {

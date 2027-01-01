@@ -13,7 +13,7 @@ import {
 	type UserMessageClipboardReadResult,
 	type UserMessageClipboardWriteRequest,
 } from "../../shared/clipboard.js";
-import { assertPathReadableForPreview } from "../filesystem/filesystem-service.js";
+import { resolveDesktopPreviewPath } from "../filesystem/filesystem-service.js";
 import { persistImageCache } from "../image-cache/image-cache-service.js";
 
 interface NativeImageFactory {
@@ -24,14 +24,14 @@ export interface UserMessageClipboardDependencies {
 	clipboard: Pick<Clipboard, "write">;
 	nativeImage: NativeImageFactory;
 	readFile(path: string): Promise<Buffer>;
-	assertPathReadable(path: string): void;
+	resolveReadablePath(path: string): Promise<string>;
 }
 
 const DEFAULT_DEPENDENCIES: UserMessageClipboardDependencies = {
 	clipboard,
 	nativeImage,
 	readFile,
-	assertPathReadable: assertPathReadableForPreview,
+	resolveReadablePath: resolveDesktopPreviewPath,
 };
 
 const MIME_TYPE_BY_EXTENSION: Readonly<Record<string, string>> = {
@@ -91,10 +91,10 @@ async function resolveImageSource(
 	dependencies: UserMessageClipboardDependencies,
 ): Promise<{ dataUrl: string; image: NativeImage }> {
 	if (source.kind === "data-url") return decodeImageDataUrl(source.dataUrl, dependencies);
-	dependencies.assertPathReadable(source.path);
-	const mimeType = MIME_TYPE_BY_EXTENSION[extname(source.path).toLowerCase()];
+	const path = await dependencies.resolveReadablePath(source.path);
+	const mimeType = MIME_TYPE_BY_EXTENSION[extname(path).toLowerCase()];
 	if (!mimeType) throw new Error("Unsupported clipboard image path");
-	const bytes = await dependencies.readFile(source.path);
+	const bytes = await dependencies.readFile(path);
 	return decodeImageDataUrl(`data:${mimeType};base64,${bytes.toString("base64")}`, dependencies);
 }
 

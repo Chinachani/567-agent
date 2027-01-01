@@ -4,8 +4,9 @@ import { extname } from "node:path";
 import { Readable } from "node:stream";
 import { isSshProjectUri } from "@567agent/ssh-transport";
 import { localPathFromFileUrl } from "../shared/file-protocol.js";
+import { resolveDesktopPreviewPath } from "./filesystem/filesystem-service.js";
+import { isManagedImagePath } from "./filesystem/managed-image-preview.js";
 import { openRemoteMediaSource } from "./filesystem/remote-filesystem.js";
-import { assertPathReadableForPreview } from "./ipc/fs.js";
 
 /**
  * 静态文件协议（ADR-0027）：把校验过的本地文件路径映射为可直接作 iframe/img/script
@@ -27,6 +28,7 @@ const FILE_MIME: Record<string, string> = {
 	txt: "text/plain; charset=utf-8",
 	md: "text/plain; charset=utf-8",
 	svg: "image/svg+xml",
+	bmp: "image/bmp",
 	png: "image/png",
 	jpg: "image/jpeg",
 	jpeg: "image/jpeg",
@@ -52,12 +54,13 @@ export async function handleFileRequest(request: Request): Promise<Response> {
 	{
 		let filePath = localPathFromFileUrl(request.url);
 		if (!filePath) return new Response("Forbidden", { status: 403 });
+		const managedSvg = extname(filePath).toLowerCase() === ".svg" && isManagedImagePath(filePath);
 		try {
 			// 远程项目形态 "/ssh://host/..." → "ssh://host/..."：路径被放进 URL 的 pathname，
 			// 总会多一个前导斜杠，留着它就不再是一个可识别的远程路径了。
 			if (filePath.startsWith("/ssh://")) filePath = filePath.slice(1);
 			// 与 fs IPC 预览读取同一道沙箱边界：防止渲染进程借本协议任意读取磁盘文件
-			assertPathReadableForPreview(filePath);
+			filePath = await resolveDesktopPreviewPath(filePath);
 		} catch {
 			return new Response("Forbidden", { status: 403 });
 		}
@@ -94,6 +97,7 @@ export async function handleFileRequest(request: Request): Promise<Response> {
 				"Content-Type": FILE_MIME[ext] ?? "application/octet-stream",
 				"Content-Length": String(size),
 				"Access-Control-Allow-Origin": "*",
+				...(managedSvg && { "Content-Security-Policy": "sandbox; script-src 'none'" }),
 			},
 		});
 	}

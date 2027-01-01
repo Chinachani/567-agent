@@ -10,7 +10,7 @@ import { RESOURCE_PROTOCOL_PRIVILEGES, registerResourceProtocols } from "./resou
 import { listThemes } from "./themes/theme-store.js";
 
 type Handler = (request: Request) => Response | Promise<Response>;
-const { home, handlers, assertReadable } = await vi.hoisted(async () => {
+const { home, handlers, resolveReadablePath } = await vi.hoisted(async () => {
 	const { mkdtemp } = await import("node:fs/promises");
 	const { tmpdir } = await import("node:os");
 	const { join, normalize } = await import("node:path");
@@ -18,8 +18,9 @@ const { home, handlers, assertReadable } = await vi.hoisted(async () => {
 	return {
 		home,
 		handlers: new Map<string, Handler>(),
-		assertReadable(path: string) {
+		async resolveReadablePath(path: string) {
 			if (normalize(path) === join(home, "private.txt")) throw new Error("Access denied");
+			return path;
 		},
 	};
 });
@@ -38,8 +39,7 @@ vi.mock("electron", () => ({
 vi.mock("@567agent/action-rpc", () => ({ getAgent567HomePath: () => home }));
 vi.mock("./credentials/desktop-credential-vault.js", () => ({ getDesktopCredentialVault: () => ({}) }));
 vi.mock("./logger.js", () => ({ getAppLogger: () => ({ warn: vi.fn(), info: vi.fn() }) }));
-vi.mock("./ipc/fs.js", () => ({ assertPathReadableForPreview: assertReadable }));
-vi.mock("./filesystem/filesystem-service.js", () => ({ assertPathReadableForPreview: assertReadable }));
+vi.mock("./filesystem/filesystem-service.js", () => ({ resolveDesktopPreviewPath: resolveReadablePath }));
 vi.mock("./filesystem/remote-filesystem.js", () => ({
 	openRemoteMediaSource: async (path: string) => {
 		if (path !== "ssh://work/project/clip.webm") throw new Error("Invalid remote path");

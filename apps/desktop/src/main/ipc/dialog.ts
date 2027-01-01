@@ -7,9 +7,9 @@ import {
 	type PersistImageInput,
 } from "../../shared/image-cache.js";
 import { rememberOfficeSelection } from "../conversations/office-attachments.js";
+import { allowProjectRoot, resolveDesktopPreviewPath } from "../filesystem/filesystem-service.js";
 import { cleanupOldImageCaches, persistImageCache, persistImageFileCache } from "../image-cache/image-cache-service.js";
 import { getAppLogger } from "../logger.js";
-import { allowProjectRoot, assertPathReadableForPreview } from "./fs.js";
 import { selectFoldersWithLinuxPortal } from "./linux-portal-dialog.js";
 
 const log = getAppLogger("dialog");
@@ -211,10 +211,10 @@ export function registerDialogIpc(): () => void {
 			if (typeof sourcePath !== "string" || !sourcePath.trim()) {
 				throw new Error("Invalid source path");
 			}
-			assertPathReadableForPreview(sourcePath);
+			const readablePath = await resolveDesktopPreviewPath(sourcePath);
 			let sourceStat: Awaited<ReturnType<typeof stat>>;
 			try {
-				sourceStat = await stat(sourcePath);
+				sourceStat = await stat(readablePath);
 			} catch {
 				throw new Error(`Source file not found: ${sourcePath}`);
 			}
@@ -250,7 +250,7 @@ export function registerDialogIpc(): () => void {
 				filters: resolvedFilters,
 			});
 			if (result.canceled || !result.filePath) return null;
-			await copyFile(sourcePath, result.filePath);
+			await copyFile(readablePath, result.filePath);
 			return result.filePath;
 		},
 	);

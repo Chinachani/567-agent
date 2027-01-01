@@ -24,7 +24,7 @@ function dependencies(
 		clipboard: { write: vi.fn() },
 		nativeImage: { createFromDataURL: vi.fn((dataUrl) => images[dataUrl] ?? fakeImage(dataUrl)) },
 		readFile: vi.fn(async () => Buffer.from([1, 2, 3])),
-		assertPathReadable: vi.fn(),
+		resolveReadablePath: async (path) => path,
 		...overrides,
 	};
 }
@@ -78,8 +78,8 @@ describe("user message clipboard", () => {
 	it("reads allowed local image files in main and preserves their raster bytes", async () => {
 		const write = vi.fn();
 		const readFile = vi.fn(async () => Buffer.from([1, 2, 3]));
-		const assertPathReadable = vi.fn();
-		const testDependencies = dependencies({}, { clipboard: { write }, readFile, assertPathReadable });
+		const resolveReadablePath = vi.fn(async () => "D:/data/image-cache/session/copied.png");
+		const testDependencies = dependencies({}, { clipboard: { write }, readFile, resolveReadablePath });
 
 		await writeUserMessageClipboard(
 			{
@@ -89,8 +89,8 @@ describe("user message clipboard", () => {
 			testDependencies,
 		);
 
-		expect(assertPathReadable).toHaveBeenCalledWith("C:/images/copied.png");
-		expect(readFile).toHaveBeenCalledWith("C:/images/copied.png");
+		expect(resolveReadablePath).toHaveBeenCalledWith("C:/images/copied.png");
+		expect(readFile).toHaveBeenCalledWith("D:/data/image-cache/session/copied.png");
 		expect(write).toHaveBeenCalledWith({
 			text: "image",
 			html: expect.stringContaining("data:image/png;base64,AQID"),

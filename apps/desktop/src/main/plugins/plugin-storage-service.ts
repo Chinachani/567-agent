@@ -19,6 +19,7 @@ import { getAgent567HomePath } from "@567agent/action-rpc";
 import type { PluginPutBlobInput, PluginStoredBlob, PluginStoredBlobRef } from "@vetta-org/plugin-sdk";
 
 import { MEDIA_STREAM_URL } from "../../shared/resource-protocols.js";
+import { canonicalDataFile } from "../filesystem/managed-image-preview.js";
 import { previousSystemPluginIds } from "./system-plugin-identity.js";
 
 export type PluginStorageEncoding = "utf8" | "base64";
@@ -59,6 +60,8 @@ export interface PluginBlobFile {
 }
 
 const SAFE_SEGMENT = /^[a-zA-Z0-9._-]+$/;
+const IMAGE_BLOB_NAME = /^([a-z0-9._-]+)\.(?:blob|gif|jpe?g|png|webp)$/i;
+const IMAGE_BLOB_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 const storageMigrations = new Map<string, Promise<void>>();
 const storageLocks = new Map<string, Promise<void>>();
 
@@ -437,14 +440,32 @@ export async function putPluginBlobFromFile(
 	} satisfies BlobMetadata);
 	return { id, url: mediaUrl(blobPath, input.mimeType), mimeType: input.mimeType };
 }
+function storedBlobPath(pluginId: string, id: string, metadata: BlobMetadata): string {
+	return scopedPath(pluginId, metadata.path ?? `blobs/${id}.${metadata.extension ?? "blob"}`);
+}
+
+/** A media URL may refer to a saved image after a restart. Never initialize storage from a URL. */
+export async function resolveStoredImagePreview(pluginId: string, path: string) {
+	const name = relative(scopedPath(pluginId, "blobs"), path);
+	const id = IMAGE_BLOB_NAME.exec(name)?.[1];
+	if (!id || id === "." || id === "..") return;
+	const [file, metadataFile] = await Promise.all([
+		canonicalDataFile(path),
+		canonicalDataFile(scopedPath(pluginId, `blob-metadata/${id}.json`)),
+	]);
+	const metadata = JSON.parse(await readFile(metadataFile, "utf8")) as BlobMetadata;
+	if (!IMAGE_BLOB_TYPES.has(metadata.mimeType) || relative(storedBlobPath(pluginId, id, metadata), path) !== "") {
+		throw new Error("Invalid stored image reference");
+	}
+	return { path: file, mimeType: metadata.mimeType };
+}
+
 export async function readPluginBlob(pluginId: string, id: string): Promise<PluginStoredBlob | null> {
 	const metadata = await readLegacyJson<BlobMetadata>(pluginId, `blob-metadata/${id}.json`);
 	if (!metadata) return null;
 	try {
 		return {
-			data: (
-				await readFile(scopedPath(pluginId, metadata.path ?? `blobs/${id}.${metadata.extension ?? "blob"}`))
-			).toString("base64"),
+			data: await readFile(storedBlobPath(pluginId, id, metadata), "base64"),
 			mimeType: metadata.mimeType,
 		};
 	} catch (error) {
@@ -455,13 +476,13 @@ export async function readPluginBlob(pluginId: string, id: string): Promise<Plug
 export async function getPluginBlobRef(pluginId: string, id: string): Promise<PluginStoredBlobRef | null> {
 	const metadata = await readLegacyJson<BlobMetadata>(pluginId, `blob-metadata/${id}.json`);
 	if (!metadata) return null;
-	const blobPath = scopedPath(pluginId, metadata.path ?? `blobs/${id}.${metadata.extension ?? "blob"}`);
+	const blobPath = storedBlobPath(pluginId, id, metadata);
 	return { id, url: mediaUrl(blobPath, metadata.mimeType), mimeType: metadata.mimeType };
 }
 export async function getPluginBlobFile(pluginId: string, id: string): Promise<PluginBlobFile | null> {
 	const metadata = await readLegacyJson<BlobMetadata>(pluginId, `blob-metadata/${id}.json`);
 	if (!metadata) return null;
-	const path = scopedPath(pluginId, metadata.path ?? `blobs/${id}.${metadata.extension ?? "blob"}`);
+	const path = storedBlobPath(pluginId, id, metadata);
 	try {
 		const file = await stat(path);
 		return { path, mimeType: metadata.mimeType, sizeBytes: file.size };
@@ -509,7 +530,7 @@ export async function deletePluginBlob(pluginId: string, id: string): Promise<vo
 		const metadataPath = scopedPath(pluginId, `blob-metadata/${id}.json`);
 		const metadata = await readLegacyJson<BlobMetadata>(pluginId, `blob-metadata/${id}.json`);
 		if (!metadata) return;
-		const blobPath = scopedPath(pluginId, metadata.path ?? `blobs/${id}.${metadata.extension ?? "blob"}`);
+		const blobPath = storedBlobPath(pluginId, id, metadata);
 		await rm(blobPath, { force: true });
 		await rm(metadataPath, { force: true });
 	});
