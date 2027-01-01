@@ -10,9 +10,14 @@ cd my-plugin && npm install
 npm run install:567      # build → pack → install into the running Desktop
 ```
 
-The scaffold includes an `AGENTS.md` brief so a coding agent can pick the project up without any
-host-side setup. Inside a marketplace hub (a repository with `.567agent/marketplace.json`), add the new
-plugin to the index when it is ready for publication; `init` leaves the index unchanged.
+The scaffold adds an `AGENTS.md` brief and a `.gitignore` file where missing. In an existing repository,
+use `init --refresh-guide --dry-run` to review the brief before merging it with your instructions.
+Inside a marketplace hub (a repository with `.567agent/marketplace.json`), add the new plugin to the
+index when it is ready for publication.
+
+For a plugin at the root of its own GitHub repository, commit `package-lock.json` after installing dependencies.
+The generated `.github/workflows/release-plugin.yml` builds the plugin and publishes its `.567plugin` archive
+when you push a tag such as `v0.1.0` matching both manifest versions. A tag such as `v0.2.0-preview.1` creates a prerelease.
 
 ## Update an existing project
 

@@ -10,13 +10,22 @@ const testPaths = vi.hoisted(() => {
 	return { root, home: `${root}/home`, resources: `${root}/resources` };
 });
 const sendToRenderer = vi.hoisted(() => vi.fn());
+const showMessageBox = vi.hoisted(() => vi.fn());
 
 vi.mock("@567agent/action-rpc", () => ({ getAgent567HomePath: () => testPaths.home }));
 vi.mock("electron", () => ({
+	dialog: { showMessageBox },
 	app: { isPackaged: true, resourcesPath: testPaths.resources },
 	webContents: {
 		getAllWebContents: () => [{ isDestroyed: () => false, send: sendToRenderer }],
 	},
+}));
+vi.mock("../window-manager.js", () => ({ getMainWindow: () => undefined, showMainWindow: vi.fn() }));
+vi.mock("../i18n/index.js", () => ({ mainT: (key: string) => key }));
+vi.mock("../app-monitor/app-monitor-service.js", () => ({ recordAppMonitorEvent: vi.fn() }));
+vi.mock("../abilities/ability-lifecycle-log.js", () => ({
+	logAbilityInstallStarted: vi.fn(),
+	logAbilityInstallFailed: vi.fn(),
 }));
 vi.mock("../abilities/ability-ledger.js", () => ({
 	recordAbilityInstall: vi.fn(),
@@ -35,6 +44,7 @@ import {
 	installPluginFromPath,
 	listPlugins,
 } from "./plugin-catalog.js";
+import { createDesktopPluginPackageOpenService } from "./plugin-package-open.js";
 
 const PLUGIN_ID = "install-activation-demo";
 const originalResourcesPath = Object.getOwnPropertyDescriptor(process, "resourcesPath");
@@ -81,6 +91,26 @@ afterAll(async () => {
 });
 
 describe("installPluginFromArchive", () => {
+	it("installs the confirmed bytes even when the same id and version are replaced during confirmation", async () => {
+		const path = join(testPaths.root, "confirmed.567plugin");
+		const id = "confirmed-archive";
+		const original = archive("1.0.0", { id, permissions: ["storage.read"] });
+		await writeFile(path, original);
+		showMessageBox.mockImplementationOnce(async () => {
+			const replacement = new AdmZip(original);
+			replacement.updateFile("dist/mf-manifest.json", Buffer.from("replacement"));
+			await writeFile(path, replacement.toBuffer());
+			return { response: 0 };
+		});
+		const service = createDesktopPluginPackageOpenService();
+		service.markReady();
+		service.enqueue(path);
+		await service.waitForIdle();
+		const plugin = listPlugins().find((item) => item.id === id);
+		expect(plugin).toMatchObject({ enabled: true, grantedPermissions: ["storage.read"] });
+		expect(activeEntryFile(plugin!)).toBe(JSON.stringify({ version: "1.0.0" }));
+	});
+
 	it("安装完成后只通知渲染进程重载目标插件", async () => {
 		await installPluginFromArchive(archive("0.0.0"), { source: "archive" });
 

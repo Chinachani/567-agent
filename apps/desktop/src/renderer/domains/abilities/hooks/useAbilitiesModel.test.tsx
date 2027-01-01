@@ -49,6 +49,10 @@ vi.mock("@shared/store/atoms", async () => {
 		authTokenAtom: atom(null),
 		languageAtom: atom("en"),
 		pluginI18nByIdAtom: atom({}),
+		defaultConversationCwdAtom: atom("/work"),
+		pluginInputActionsAtom: atom([
+			{ pluginId: "plugin-workbench", actionId: "plugin-workbench:mode", label: "Workbench" },
+		]),
 	};
 });
 
@@ -103,6 +107,57 @@ it("keeps an installed plugin package icon visible while the marketplace is offl
 	await waitFor(() => expect(result.current.loading).toBe(false));
 
 	expect(result.current.items).toMatchObject([{ slug: "feishu", installed: true, icon: packageIcon }]);
+});
+
+it("opens a saved GitHub release source from Updates and checks it without installing", async () => {
+	const repository = "https://github.com/org/demo";
+	const inspectGitHub = vi.fn(async () => ({ repository, candidates: [] }));
+	const installGitHub = vi.fn();
+	const origin = {
+		kind: "github-repository",
+		repository,
+		repositoryId: 22,
+		releaseTag: "v2",
+		directory: "",
+		fingerprint: "a".repeat(64),
+	};
+	const catalog = { sources: [], snapshots: [], abilities: [], failedSourceIds: [] };
+	Object.defineProperty(window, "vetta", {
+		configurable: true,
+		value: {
+			abilities: {
+				getLedger: async () => ({ "plugin:addon": { version: "2.0.0", catalogId: "repository:22:plugin:addon", origin } }),
+				listLocalPresentations: async () => ({}),
+				getOpenMcpSetupStatus: async () => ({}),
+				listOpenMarketplaces: async () => catalog,
+				refreshOpenMarketplaces: async () => catalog,
+				onOpenMarketplacesUpdated: () => () => undefined,
+				inspectGitHub,
+				installGitHub,
+				discardGitHub: async () => {},
+			},
+			skills: { getMarketManifest: async () => ({}), list: async () => [] },
+			plugins: {
+				listAll: async () => [
+					{ id: "addon", name: "Addon", activeVersion: "2.0.0", source: "remote", permissions: [], declaredCommands: [] },
+				],
+			},
+			mcp: { get: async () => ({ mcpServers: {} }) },
+		},
+	});
+	initI18n();
+	await i18n.changeLanguage("en");
+	function Page() {
+		return <AbilitiesPageView model={useAbilitiesModel({ initialScope: "updates" })} />;
+	}
+	const view = render(<Page />);
+	const button = await screen.findByRole("button", { name: "Review repository updates" });
+	expect(await screen.findByText("No marketplace updates available")).toBeTruthy();
+	expect(inspectGitHub).not.toHaveBeenCalled();
+	await userEvent.click(button);
+	await waitFor(() => expect(inspectGitHub).toHaveBeenCalledWith(expect.any(String), repository + "/releases"));
+	expect(installGitHub).not.toHaveBeenCalled();
+	view.unmount();
 });
 
 it("keeps bundle-only members out of discovery while preserving their details, selection and installed management", async () => {
@@ -638,6 +693,22 @@ it("groups abilities by category by default while preserving both rows", async (
 	expect(screen.getByRole("heading", { name: "categoryb" })).toBeTruthy();
 	expect(screen.getByRole("button", { name: "View Skill A details" })).toBeTruthy();
 	expect(screen.getByRole("button", { name: "View Skill B details" })).toBeTruthy();
+	await userEvent.click(screen.getByRole("button", { name: "categoryb" }));
+	view.rerender(<AbilitiesPageView model={result.current} />);
+	expect(screen.getByRole("button", { name: "categoryb", pressed: true })).toBeTruthy();
+	expect(screen.queryByRole("button", { name: "View Skill A details" })).toBeNull();
+	await userEvent.click(screen.getByRole("button", { name: "All categories" }));
+	view.rerender(<AbilitiesPageView model={result.current} />);
+	expect(screen.getByRole("button", { name: "View Skill A details" })).toBeTruthy();
+	await userEvent.click(screen.getByRole("button", { name: "Make my plugin" }));
+	expect(await screen.findByRole("textbox", { name: /Plugin name/ })).toBeTruthy();
+	await userEvent.click(screen.getByText("How do I export and publish?"));
+	expect(screen.getByText(/Find the .567plugin file/)).toBeTruthy();
+	expect(screen.getByText(/Attach the package to a GitHub Release/)).toBeTruthy();
+	await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+	await userEvent.click(screen.getByRole("button", { name: "Add ability" }));
+	await userEvent.click(await screen.findByRole("menuitem", { name: /Install from GitHub/ }));
+	expect(await screen.findByRole("textbox", { name: "GitHub address" })).toBeTruthy();
 	view.unmount();
 });
 

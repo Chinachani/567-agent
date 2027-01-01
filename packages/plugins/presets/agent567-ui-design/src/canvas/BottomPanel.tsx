@@ -32,6 +32,7 @@ export function BottomPanel({ open, label, children }: BottomPanelProps) {
 			aria-hidden={!open}
 			inert={!open}
 			data-vetd-bottom-panel=""
+			data-vetd-wheel="panel"
 			className="pointer-events-auto absolute right-3 bottom-3 left-3 z-30 rounded-2xl border border-border/80 bg-popover shadow-lg"
 			style={{
 				height: BOTTOM_PANEL_HEIGHT,
@@ -44,7 +45,6 @@ export function BottomPanel({ open, label, children }: BottomPanelProps) {
 			onPointerDown={(event) => event.stopPropagation()}
 			onPointerMove={(event) => event.stopPropagation()}
 			onPointerUp={(event) => event.stopPropagation()}
-			onWheel={(event) => event.stopPropagation()}
 		>
 			{children}
 		</section>

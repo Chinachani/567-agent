@@ -1,4 +1,5 @@
 import type { Api, Model } from "@567agent/ai";
+import { createMcpDeferredToolController } from "@567agent/runtime-mcp";
 import { RuntimeToolProjectionPipeline, type RuntimeToolProjector } from "@567agent/runtime-tools";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -183,6 +184,42 @@ describe("Coding Agent model call and prompt runtime", () => {
 			}),
 		).rejects.toThrow("prompt binding failed");
 		expect(releaseTurnBinding).toHaveBeenCalledOnce();
+	});
+
+	it("keeps permitted pins in the admitted frame and out of the deferred index after a refresh", async () => {
+		const controller = createMcpDeferredToolController({ sessionId: "session-1", threshold: 1 });
+		const pinned = runtimeTool("mcp_docs_lookup");
+		const deferred = runtimeTool("mcp_docs_list");
+		const blocked = runtimeTool("mcp_banned_lookup");
+		const search = runtimeTool("tool_search");
+		controller.refresh({ revision: 1, tools: [{ ...pinned, pinned: true }, deferred, { ...blocked, pinned: true }] });
+		const composer = new CodingAgentModelCallFrameComposer({
+			resolveSystemPromptOptions: () => ({ cwd: "C:/workspace", scenario: "cli" }),
+			readAvailableTools: () => new Map([pinned, deferred, blocked, search].map((tool) => [tool.name, tool])),
+			readMcpPromptState: () => controller.readPromptState(),
+			bindMcpToolVisibility: () => controller.bindToolVisibility(),
+			allowsTool: (name) => name !== blocked.name,
+		});
+		const signal = new AbortController().signal;
+		const bind = (operationId: string) =>
+			composer.bindForTurn({ sessionId: "session-1", operationId, reason: "turn", signal });
+		const first = await bind("first");
+		controller.refresh({ revision: 2, tools: [pinned, deferred] });
+		const context = {
+			sessionId: "session-1",
+			turnId: "first",
+			signal,
+			messages: [],
+			frame: { instructions: [], tools: new Map([[search.name, search]]) },
+		};
+		const frame = await first.compose(context);
+		expect([...frame.tools.keys()].sort()).toEqual([pinned.name, search.name]);
+		const prompt = frame.instructions[0]?.content;
+		expect(prompt).toContain(`- ${deferred.name}:`);
+		expect(prompt).not.toContain(`- ${pinned.name}:`);
+		expect(prompt).not.toContain(blocked.name);
+		const next = await (await bind("second")).compose({ ...context, turnId: "second" });
+		expect([...next.tools.keys()]).toEqual([search.name]);
 	});
 
 	it("exposes a deferred MCP tool activated between model calls in the same Turn", async () => {

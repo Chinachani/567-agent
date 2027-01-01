@@ -16,6 +16,12 @@ export function useMarkdownLabels(context: "conversation" | "document" = "docume
 					: undefined,
 			copy: t("copyButton.label"),
 			copyTable: t("markdown.copyTable"),
+			table: {
+				expand: t("markdown.expandTable"),
+				close: t("markdown.closeTable"),
+				pin: t("markdown.pinColumn"),
+				unpin: t("markdown.unpinColumn"),
+			},
 			resources: {
 				openFile: t("markdown.resourceMenu.openFile"),
 				openUrl: t("markdown.resourceMenu.openUrl"),

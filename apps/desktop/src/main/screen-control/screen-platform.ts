@@ -6,7 +6,7 @@ import { guardScreenInput } from "../quickpanel-trigger.js";
 import { createSystemInputAdapter, type SystemInputAdapter } from "../remote-control/system-input.js";
 import { insertScreenText, inspectTextTarget } from "./linux-text.js";
 import type { ScreenInputRequest } from "./screen-control-tools.js";
-import { locateScreenElements, type ScreenElement } from "./screen-elements.js";
+import { locateScreenElements, readElementFocus } from "./screen-elements.js";
 import { openWaylandSession, type WaylandScreenSession } from "./wayland-session.js";
 
 type Action = ScreenInputRequest["action"];
@@ -39,11 +39,17 @@ function displayIdentity(): string {
 async function capture(
 	session?: WaylandScreenSession,
 	verify = false,
+	viewOnlySignal?: AbortSignal,
 ): Promise<ReturnType<typeof validateFrame> & { focus?: string }> {
 	if (process.platform === "darwin" && systemPreferences.getMediaAccessStatus("screen") !== "granted")
 		throw new Error("Screen permission required");
 	const primary = screen.getPrimaryDisplay();
 	const display = displayIdentity();
+	const focusBefore = viewOnlySignal && (await readElementFocus(!!session, viewOnlySignal));
+	async function viewFocus() {
+		if (focusBefore && viewOnlySignal && focusBefore === (await readElementFocus(!!session, viewOnlySignal)))
+			return focusBefore;
+	}
 	if (session) {
 		if (display !== session.display) throw new Error("Display changed");
 		const { jpeg, focus } = await session.capture(verify);
@@ -52,7 +58,10 @@ async function capture(
 		const scale = Math.min(1, 1600 / width, 1000 / height);
 		const thumbnail =
 			scale < 1 ? image.resize({ width: Math.round(width * scale), height: Math.round(height * scale) }) : image;
-		return { ...validateFrame(thumbnail, display, primary), focus };
+		return {
+			...validateFrame(thumbnail, display, primary, verify),
+			focus: viewOnlySignal ? await viewFocus() : focus,
+		};
 	}
 	const sources = await desktopCapturer.getSources({
 		types: ["screen"],
@@ -63,10 +72,10 @@ async function capture(
 	const source = matches.length === 1 ? matches[0] : undefined;
 	if (!source || primary.id === -1 || displayIdentity() !== display || source.thumbnail.isEmpty())
 		throw new Error("Cannot identify the primary screen");
-	return validateFrame(source.thumbnail, display, primary);
+	return { ...validateFrame(source.thumbnail, display, primary, verify), focus: await viewFocus() };
 }
 
-function validateFrame(thumbnail: Electron.NativeImage, display: string, primary: Electron.Display) {
+function validateFrame(thumbnail: Electron.NativeImage, display: string, primary: Electron.Display, verify: boolean) {
 	if (display !== displayIdentity() || thumbnail.isEmpty()) throw new Error("Invalid screen");
 	const { width, height } = thumbnail.getSize();
 	if (
@@ -79,8 +88,8 @@ function validateFrame(thumbnail: Electron.NativeImage, display: string, primary
 	const sample = thumbnail.resize({ width: SAMPLE_WIDTH, height: SAMPLE_HEIGHT, quality: "good" }).toBitmap();
 	if (sample.length !== SAMPLE_WIDTH * SAMPLE_HEIGHT * 4 || !sample.some((byte, index) => index % 4 !== 3 && byte > 8))
 		throw new Error("Empty screen");
-	const png = thumbnail.toPNG();
-	if (!png.length || png.length > 5 * 1024 * 1024) throw new Error("Invalid image size");
+	const png = verify ? undefined : thumbnail.toPNG();
+	if (!verify && (!png?.length || png.length > 5 * 1024 * 1024)) throw new Error("Invalid image size");
 	return { display, width, height, sample, png, pointerOnly: screen.getAllDisplays().length > 1 };
 }
 
@@ -171,8 +180,9 @@ export const screenPlatform = {
 	readAdapter,
 	inspectTextTarget,
 	insertScreenText,
-	async locateElements(focus: string, query: string | undefined, signal: AbortSignal): Promise<ScreenElement[]> {
+	async locateElements(focus: string, query: string | undefined, signal: AbortSignal) {
 		const primary = screen.getPrimaryDisplay();
-		return locateScreenElements(focus, wayland, primary.bounds, query, signal);
+		const bounds = process.platform === "win32" ? screen.dipToScreenRect(null, primary.bounds) : primary.bounds;
+		return locateScreenElements(focus, wayland, bounds, query, signal);
 	},
 };

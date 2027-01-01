@@ -42,7 +42,8 @@ export function useUsageLogData() {
 	const { t } = useTranslation("settings");
 	const search = useSearch({ strict: false }) as { sessionId?: string; group?: string; model?: string } | undefined;
 
-	const [rawRows, setRawRows] = useState<LocalUsageRow[]>([]);
+	const [snapshot, setSnapshot] = useState<LocalUsageSnapshot>({ rows: [], partial: false });
+	const rawRows = snapshot.rows;
 	const rows = useMemo(
 		() =>
 			rawRows.map((row) => {
@@ -56,7 +57,7 @@ export function useUsageLogData() {
 			}),
 		[rawRows, t],
 	);
-	const [isPartial, setIsPartial] = useState(false);
+
 	const [loading, setLoading] = useState(true);
 	const [refreshing, setRefreshing] = useState(false);
 	const [loadError, setLoadError] = useState<string | null>(null);
@@ -83,16 +84,15 @@ export function useUsageLogData() {
 
 	// 从真实单一数据源加载日志
 	const revision = useRef(0);
-	const loadLogs = useCallback(async () => {
+	const loadLogs = useCallback(async (refresh = false) => {
 		const request = ++revision.current;
 		try {
 			setLoadError(null);
 			const getLog = window.agent567?.api567?.getLocalUsageLog;
 			if (typeof getLog === "function") {
-				const snapshot: LocalUsageSnapshot = await getLog();
+				const result = await getLog(refresh);
 				if (request !== revision.current) return;
-				setRawRows(snapshot?.rows || []);
-				setIsPartial(Boolean(snapshot?.partial));
+				setSnapshot(result);
 			} else {
 				throw new Error("Usage log reader unavailable");
 			}
@@ -117,7 +117,7 @@ export function useUsageLogData() {
 
 	const handleRefresh = useCallback(async () => {
 		setRefreshing(true);
-		await loadLogs();
+		await loadLogs(true);
 	}, [loadLogs]);
 
 	// 可选会话列表（真实从 rows 提取）
@@ -402,13 +402,13 @@ export function useUsageLogData() {
 		return Array.from(map.entries())
 			.map(([group, data]) => ({
 				group,
-				displayName: group === UNASSIGNED_GROUP_KEY ? "未分组" : group,
+				displayName: group === UNASSIGNED_GROUP_KEY ? t("usageLog.filters.unassignedGroup") : group,
 				totalTokens: data.total,
 				calls: data.calls,
 				percentage: grandTotal > 0 ? (data.total / grandTotal) * 100 : 0,
 			}))
 			.sort((a, b) => b.totalTokens - a.totalTokens);
-	}, [filteredRecords]);
+	}, [filteredRecords, t]);
 
 	// 会话分布统计（基于持久 sessionPath）
 	const sessionBreakdown = useMemo<SessionUsageSummary[]>(() => {
@@ -511,7 +511,9 @@ export function useUsageLogData() {
 		refreshing,
 		loadError,
 		refresh: handleRefresh,
-		isPartial,
+		isPartial: snapshot.partial,
+		annualPartial: snapshot.annualPartial ?? snapshot.partial,
+		months: snapshot.months ?? [],
 		rawRowsCount: rawRows.length,
 		metrics,
 		periodTokens,

@@ -66,6 +66,7 @@ import org.agent567.android.core.model.ChatToolCall
 import org.agent567.android.core.model.ChatStreamEvent
 import org.agent567.android.core.model.LlmModel
 import org.agent567.android.core.model.CachedModelContext
+import org.agent567.android.core.model.ModelContextMetadata
 import org.agent567.android.core.model.GroupModelKind
 import org.agent567.android.core.model.catalogOutputKind
 import org.agent567.android.core.model.groupCatalogModel
@@ -704,16 +705,31 @@ internal class Agent567Api(
     private suspend fun fetchGroupModels(groupName: String?, background: Boolean, allowProvision: Boolean): List<String> {
         val version = tokenRefresher.sessionVersion
         // A session renewal may populate a previously unknown account ID.
-        val owner = preferences?.authUserId?.takeIf { it > 0 }
-        fun accept(root: kotlinx.serialization.json.JsonElement, ids: List<String>): List<String> {
-            if (version != tokenRefresher.sessionVersion || (owner != null && owner != preferences.authUserId)) {
+        var owner = preferences?.authUserId?.takeIf { it > 0 }
+        fun checkOwner() {
+            val current = preferences?.authUserId?.takeIf { it > 0 }
+            if (version != tokenRefresher.sessionVersion || (owner != null && owner != current)) {
                 throw Agent567Exception.Unauthorized()
             }
-            rememberModelContexts(root, groupName, primary = true)
-            rememberOutputKinds(root, groupName, ids.toSet())
+            owner = current
+        }
+        val catalogLock = catalogLocks.computeIfAbsent(groupName.orEmpty()) { Mutex() }
+        suspend fun accept(root: JsonElement, ids: List<String>, supplement: Boolean = false) = catalogLock.withLock {
+            checkOwner()
+            val primary = parseModelContextMetadata(root)
+            val gateway = if (supplement && ids.isNotEmpty()) {
+                supplementGroupMetadata(groupName, ids, primary, background)
+            } else null
+            // The profile can resolve account 0 while /v1/models is in flight. Commit both
+            // responses together under the resolved identity, never by copying account 0's cache.
+            currentCoroutineContext().ensureActive()
+            checkOwner()
+            rememberModelContexts(primary, groupName, gateway)
+            rememberOutputKinds(root, groupName, ids.toSet(), gateway)
+            if (gateway != null) contextMetadataRequests[contextKey(groupName)] = System.currentTimeMillis()
             // Background results are committed by the current account/route owner in the view model.
             if (!background) preferences?.setCachedGroupModels(groupName, ids, config.serverUrl)
-            return ids
+            ids
         }
         try {
             val query = groupName?.let { "?group=${java.net.URLEncoder.encode(it.ifEmpty { "default" }, "UTF-8")}" }.orEmpty()
@@ -724,9 +740,7 @@ internal class Agent567Api(
             val ids = extractModelIds(root)
             // Old compatible gateways return {data:[]} even for an unsupported management endpoint.
             if (ids.isNotEmpty() || (root as? JsonObject)?.get("success")?.jsonPrimitive?.content == "true") {
-                accept(root, ids)
-                if (ids.isNotEmpty()) supplementGroupMetadata(groupName, ids, background)
-                return ids
+                return accept(root, ids, supplement = true)
             }
         } catch (e: CancellationException) { throw e }
         catch (error: Exception) {
@@ -734,7 +748,7 @@ internal class Agent567Api(
             if (error is Agent567Exception.Unauthorized || error is Agent567Exception.Api && error.httpStatus == 429) throw error
             accountCooldown.checkReady()
         }
-        if (version != tokenRefresher.sessionVersion) throw Agent567Exception.Unauthorized()
+        checkOwner()
         suspend fun list(key: String) = accountRequest {
             bareClient.get(config.gatewayBaseUrl.trimEnd('/') + "/v1/models") {
                 header(HttpHeaders.Authorization, "Bearer $key")
@@ -762,17 +776,24 @@ internal class Agent567Api(
         return modelCatalog(modelIds, activeGroup)
     }
 
-    private suspend fun supplementGroupMetadata(group: String?, ids: List<String>, background: Boolean) {
+    private suspend fun supplementGroupMetadata(
+        group: String?, ids: List<String>, primary: Map<String, ModelContextMetadata>, background: Boolean,
+    ): JsonElement? {
         val now = System.currentTimeMillis()
         val entries = contexts(group)
-        val missingCapacity = ids.any { entries[it]?.current(now)?.capacity == null }
+        fun metadata(id: String): ModelContextMetadata? {
+            val previous = entries[id]?.current(now)
+            return primary[id]?.withGatewayDeclarations(previous) ?: previous
+        }
+        val missingCapacity = ids.any { metadata(it)?.capacity == null }
         // Some management catalogs list capacities but leave file support to the gateway.
         if (missingCapacity || ids.any { id ->
-                val metadata = entries[id]?.current(now)
-                metadata?.officeInput == null || metadata.inferenceApi == null
+                val entry = metadata(id)
+                entry?.officeInput == null || entry.inferenceApi == null
             }) {
-            refreshContextMetadata(group, existingKeyOnly = background || !missingCapacity)
+            return refreshContextMetadata(group, existingKeyOnly = background || !missingCapacity)
         }
+        return null
     }
 
     private fun modelCatalog(modelIds: List<String>, activeGroup: String?): ModelsCatalog {
@@ -804,16 +825,24 @@ internal class Agent567Api(
     internal fun cachedGroupModels(group: String) =
         catalogModels(preferences?.getCachedGroupModels(group, config.serverUrl).orEmpty(), group)
 
-    private fun rememberOutputKinds(root: JsonElement, group: String?, ids: Set<String>? = null) {
+    private fun rememberOutputKinds(root: JsonElement, group: String?, ids: Set<String>, gateway: JsonElement?) {
         val previous = outputKinds(group)
-        val next = previous.filterKeys { ids == null || it in ids }.toMutableMap()
+        val next = previous.filterKeys { it in ids }.toMutableMap()
+        mergeOutputKinds(root, next, primary = true)
+        if (gateway != null) mergeOutputKinds(gateway, next, primary = false)
+        if (previous == next) return
+        if (preferences != null) preferences.cacheOutputKinds(group, config.serverUrl, next)
+        else transientOutputKinds[group.orEmpty()] = next
+    }
+
+    private fun mergeOutputKinds(root: JsonElement, next: MutableMap<String, GroupModelKind>, primary: Boolean) {
         for (entry in catalogEntries(root).orEmpty()) {
             val item = entry as? JsonObject ?: continue
             val id = catalogId(item) ?: continue
             val kind = item.catalogOutputKind(id)
             // Secondary metadata can be sparse. Preserve the declared purpose until a route is remapped.
             val mapped = (item["modelId"] ?: item["model_id"]) as? JsonPrimitive
-            val remapped = ids != null && mapped?.isString == true && mapped.content.isNotBlank() && mapped.content != id
+            val remapped = primary && mapped?.isString == true && mapped.content.isNotBlank() && mapped.content != id
             when {
                 kind == GroupModelKind.Retrieval -> next[id] = kind
                 remapped && kind == GroupModelKind.Conversation -> next.remove(id)
@@ -823,9 +852,6 @@ internal class Agent567Api(
                 kind == GroupModelKind.ConversationAndImage && id !in next -> next[id] = kind
             }
         }
-        if (previous == next) return
-        if (preferences != null) preferences.cacheOutputKinds(group, config.serverUrl, next)
-        else transientOutputKinds[group.orEmpty()] = next
     }
 
     private fun requireGenerationModel(model: String, group: String?): LlmModel =
@@ -853,15 +879,17 @@ internal class Agent567Api(
         preferences?.getCachedModelContexts(group, config.serverUrl).orEmpty()
     }
 
-    private fun rememberModelContexts(root: JsonElement, group: String?, primary: Boolean = false) {
-        val metadata = parseModelContextMetadata(root)
-        if (metadata.isEmpty()) return
+    private fun rememberModelContexts(primary: Map<String, ModelContextMetadata>, group: String?, gateway: JsonElement?) {
+        val supplemental = gateway?.let(::parseModelContextMetadata).orEmpty()
+        if (primary.isEmpty() && supplemental.isEmpty()) return
         val now = System.currentTimeMillis()
         contextMetadata.compute(contextKey(group)) { _, previous ->
             val cached = (previous ?: preferences?.getCachedModelContexts(group, config.serverUrl).orEmpty()).filterValues { it.isFresh(now) }
-            val merged = metadata.mapValues { (id, item) ->
-                val original = cached[id]?.current(now)
-                if (primary) item.withGatewayDeclarations(original) else item.asGatewaySupplement(original, now)
+            val merged = primary.mapValuesTo(mutableMapOf()) { (id, item) ->
+                item.withGatewayDeclarations(cached[id]?.current(now))
+            }
+            for ((id, item) in supplemental) {
+                merged[id] = item.asGatewaySupplement(merged[id] ?: cached[id]?.current(now), now)
             }
             preferences?.setCachedModelContexts(group, merged, config.serverUrl)
             cached + merged.mapValues { CachedModelContext(it.value, now) }
@@ -869,21 +897,16 @@ internal class Agent567Api(
     }
 
     private val contextMetadata = ConcurrentHashMap<Pair<Long?, String?>, Map<String, CachedModelContext>>()
+    private val catalogLocks = ConcurrentHashMap<String, Mutex>()
     private val contextMetadataRequests = ConcurrentHashMap<Pair<Long?, String?>, Long>()
 
-    private suspend fun refreshContextMetadata(group: String?, existingKeyOnly: Boolean) {
-        val version = tokenRefresher.sessionVersion
-        val owner = contextKey(group)
+    private suspend fun refreshContextMetadata(group: String?, existingKeyOnly: Boolean): JsonElement? {
         val now = System.currentTimeMillis()
-        var shouldRequest = false
-        contextMetadataRequests.compute(owner) { _, previous ->
-            if (previous != null && now >= previous && now - previous < MODEL_CONTEXT_CACHE_TTL_MS) previous
-            else now.also { shouldRequest = true }
-        }
-        if (!shouldRequest) return
+        val previous = contextMetadataRequests[contextKey(group)]
+        if (previous != null && now >= previous && now - previous < MODEL_CONTEXT_CACHE_TTL_MS) return null
         try {
             val apiKey = if (existingKeyOnly) groupCredentials.existing(group) else ensureApiKeyForGroup(group)
-            if (apiKey.isNullOrBlank()) { contextMetadataRequests.remove(owner, now); return }
+            if (apiKey.isNullOrBlank()) return null
             val response = accountRequest {
                 bareClient.get(config.gatewayBaseUrl.trimEnd('/') + "/v1/models") {
                     header(HttpHeaders.Authorization, "Bearer $apiKey")
@@ -891,17 +914,11 @@ internal class Agent567Api(
                     timeout { requestTimeoutMillis = 8_000; connectTimeoutMillis = 5_000 }
                 }
             }
-            if (response.status.isSuccess()) {
-                val root = Agent567Json.parseToJsonElement(response.bodyAsTextSafe())
-                if (version != tokenRefresher.sessionVersion || owner != contextKey(group)) return
-                rememberModelContexts(root, group)
-                rememberOutputKinds(root, group)
-            }
+            return if (response.status.isSuccess()) Agent567Json.parseToJsonElement(response.bodyAsTextSafe()) else null
         } catch (error: CancellationException) {
-            contextMetadataRequests.remove(owner, now)
             throw error
         } catch (_: Exception) {
-            contextMetadataRequests.remove(owner, now)
+            return null
         }
     }
 

@@ -212,8 +212,10 @@ async function connect(
 						void scheduleReconnect(key, runGeneration);
 				}, 8_000);
 			}
+			const previous = aggregateState();
 			targetStates.set(key, event.state);
-			options.onStateChange?.(aggregateState());
+			const current = aggregateState();
+			if (current !== previous) options.onStateChange?.(current);
 		}
 		if (event.type === "state" && event.state === "online") {
 			const current = active.get(key);

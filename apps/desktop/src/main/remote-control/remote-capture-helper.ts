@@ -39,6 +39,7 @@ export function runRemoteCaptureHelper(): void {
 		},
 		setCaptureTarget(target) {
 			channel.event("capture-target", target ?? null);
+			return true;
 		},
 		onGrantedChange(listener) {
 			listeners.add(listener);

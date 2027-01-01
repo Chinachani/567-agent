@@ -1,3 +1,8 @@
+import {
+	conversationColumnClass,
+	useConversationWorkbench,
+	WorkbenchLayoutProvider,
+} from "@domains/activity-panel/hooks/useWorkbenchLayout";
 import { useState } from "react";
 import { NewSessionQuickStart } from "./NewSessionQuickStart";
 import { ExpertTaskPreparation } from "./ExpertTaskPreparation";
@@ -85,6 +90,7 @@ export function NewSessionPageView({
 	const panelOpen = commandPanelExpanded || atPanelOpen;
 	const panelShift = commandPanelShift || atPanelOpen;
 	const activeRuntimeIds = useActiveSessionRuntimeIds();
+	const layout = useConversationWorkbench(null);
 	const ThemedNewSessionBackground = useThemeComponent("chat.newSessionBackground", EmptyNewSessionBackground);
 	const { t } = useTranslation("chat");
 	const preparingLabel = t("newSession.projectSelector.preparing");
@@ -110,90 +116,103 @@ export function NewSessionPageView({
 	);
 
 	return (
-		<div className="flex h-full min-w-0 flex-1">
-			<NewSessionPageLayoutView
-				isShort={isShort}
-				background={null}
-				themedBackground={<ThemedNewSessionBackground />}
-				dropZone={(children) => (
-					<div className={cn("relative flex h-full min-w-0 flex-1 flex-col overflow-hidden bg-background", className)}>
-						{children}
-					</div>
-				)}
-				hero={
-					// 命令区展开时让出标题区域，避免覆盖上方内容。
-					<motion.div
-						animate={{ opacity: panelOpen ? 0 : 1 }}
-						transition={heroTransition}
-						// 提前建立淡出图层，避免命令区展开时反复重绘标题。
-						style={{ willChange: "opacity" }}
-						className={cn(
-							// 横向 padding 必须与 InputBarView 根节点的 `px-2 sm:px-4` 一致：
-							// 两边都是「全宽容器 + 内层 mx-auto max-w-2xl」，窗口宽到放得下 2xl 时
-							// 两者自然对齐，窄到内层被压缩时只有这层 padding 决定左缘，缺了就会
-							// 出现 hero/选项行比输入框卡片更靠左的错位。
-							"relative z-20 flex w-full flex-col items-center px-2 sm:px-4",
-							panelOpen && "pointer-events-none",
-						)}
-					>
-						<NewSessionHero
-							avatarAutoplay={avatarAutoplay}
-							greetingTitle={greetingTitle}
-							identity={heroIdentity}
-							mounted={mounted}
-							subtitle={subtitle}
-						/>
-					</motion.div>
-				}
-				inputBar={
-					<motion.div className="relative" animate={{ y: panelShift ? (isShort ? SHORT_PANEL_SHIFT_Y : PANEL_SHIFT_Y) : 0 }} transition={shiftTransition}>
-						{/* Drop target is the input card; cwdOverride enables drop before a session exists. */}
-						<DefaultInputBarConnector
-							contextToolsPlacement="bottom"
-							onSend={onSend}
-							onAbort={onAbort}
-							cwdOverride={cwd}
-							onExpandedChange={onCommandPanelExpandedChange}
-							onAtOpenChange={setAtPanelOpen}
-							sendPending={preparingProject ? { label: preparingLabel } : undefined}
+		<div className="relative flex h-full min-w-0 flex-1">
+			<div className={cn("min-h-0 min-w-0", conversationColumnClass(layout.view))}>
+				<NewSessionPageLayoutView
+					isShort={isShort}
+					background={null}
+					themedBackground={<ThemedNewSessionBackground />}
+					dropZone={(children) => (
+						<div
+							className={cn(
+								"relative flex h-full min-w-0 flex-1 flex-col overflow-hidden bg-background",
+								className,
+							)}
 						>
-							{sessionOptions}
-						</DefaultInputBarConnector>
-
-						<div className={cn("mx-auto w-full max-w-2xl px-2 sm:px-4", panelOpen && "invisible")}>
-							<ExpertTaskPreparation targetKey={targetKey} />
-							<NewSessionQuickStart onOpenExperts={() => setTargetPicker({ open: true })} />
-							<GuideBadgeSwiper mounted={mounted} />
+							{children}
 						</div>
-					</motion.div>
-				}
-				landing={
-					/* 没有贡献上屏时连槽位都不给：空着也占一份下边距，输入栏会跟着挪一下。 */
-					contextBlock.contexts.length === 0 ? undefined : (
-						/* 插件上下文区走布局的落地槽：它跟着内容长高，留在输入栏那一格里会把
+					)}
+					hero={
+						// 命令区展开时让出标题区域，避免覆盖上方内容。
+						<motion.div
+							animate={{ opacity: panelOpen ? 0 : 1 }}
+							transition={heroTransition}
+							// 提前建立淡出图层，避免命令区展开时反复重绘标题。
+							style={{ willChange: "opacity" }}
+							className={cn(
+								// 横向 padding 必须与 InputBarView 根节点的 `px-2 sm:px-4` 一致：
+								// 两边都是「全宽容器 + 内层 mx-auto max-w-2xl」，窗口宽到放得下 2xl 时
+								// 两者自然对齐，窄到内层被压缩时只有这层 padding 决定左缘，缺了就会
+								// 出现 hero/选项行比输入框卡片更靠左的错位。
+								"relative z-20 flex w-full flex-col items-center px-2 sm:px-4",
+								panelOpen && "pointer-events-none",
+							)}
+						>
+							<NewSessionHero
+								avatarAutoplay={avatarAutoplay}
+								greetingTitle={greetingTitle}
+								identity={heroIdentity}
+								mounted={mounted}
+								subtitle={subtitle}
+							/>
+						</motion.div>
+					}
+					inputBar={
+						<motion.div
+							className="relative"
+							animate={{ y: panelShift ? (isShort ? SHORT_PANEL_SHIFT_Y : PANEL_SHIFT_Y) : 0 }}
+							transition={shiftTransition}
+						>
+							{/* Drop target is the input card; cwdOverride enables drop before a session exists. */}
+							<DefaultInputBarConnector
+								contextToolsPlacement="bottom"
+								onSend={onSend}
+								onAbort={onAbort}
+								cwdOverride={cwd}
+								onExpandedChange={onCommandPanelExpandedChange}
+								onAtOpenChange={setAtPanelOpen}
+								sendPending={preparingProject ? { label: preparingLabel } : undefined}
+							>
+								{sessionOptions}
+							</DefaultInputBarConnector>
+
+							<div className={cn("mx-auto w-full max-w-2xl px-2 sm:px-4", panelOpen && "invisible")}>
+								<ExpertTaskPreparation targetKey={targetKey} />
+								<NewSessionQuickStart onOpenExperts={() => setTargetPicker({ open: true })} />
+								<GuideBadgeSwiper mounted={mounted} />
+							</div>
+						</motion.div>
+					}
+					landing={
+						/* 没有贡献上屏时连槽位都不给：空着也占一份下边距，输入栏会跟着挪一下。 */
+						contextBlock.contexts.length === 0 ? undefined : (
+							/* 插件上下文区走布局的落地槽：它跟着内容长高，留在输入栏那一格里会把
 					   输入框整体往上顶。窄屏下的项目选择器仍在输入栏那格，所以它天然排在
 					   「选项目」之后，不会把这一步挤到内容底下。
 					   命令区展开时整块让位：那是打断式交互。 */
-						<div className="px-2 sm:px-4">
-							{/* 宽度由当前选中的那个贡献决定，交给上下文区自己算：这一层看不到选中态。 */}
-							<NewSessionContextBlock
-								contexts={contextBlock.contexts}
-								renderContext={contextBlock.renderContext}
-								hidden={panelOpen}
-							/>
-						</div>
-					)
-				}
-			/>
-			{/* 会话尚未创建：选中项目时活动面板按项目根取上下文；「对话」与待创建项目没有
+							<div className="px-2 sm:px-4">
+								{/* 宽度由当前选中的那个贡献决定，交给上下文区自己算：这一层看不到选中态。 */}
+								<NewSessionContextBlock
+									contexts={contextBlock.contexts}
+									renderContext={contextBlock.renderContext}
+									hidden={panelOpen}
+								/>
+							</div>
+						)
+					}
+				/>
+			</div>
+			<WorkbenchLayoutProvider value={layout}>
+				{/* 会话尚未创建：选中项目时活动面板按项目根取上下文；「对话」与待创建项目没有
 			    可浏览目录，传 null 走空态（conversation 根是所有会话工作区的父目录，不展示）。 */}
-			<CurrentScenarioActivityPanel
-				workspace={createActivityWorkspace(
-					activityPanelCwd ?? "new-session:unbound",
-					activityPanelCwd,
-					activeRuntimeIds,
-				)}
-			/>
+				<CurrentScenarioActivityPanel
+					workspace={createActivityWorkspace(
+						activityPanelCwd ?? "new-session:unbound",
+						activityPanelCwd,
+						activeRuntimeIds,
+					)}
+				/>
+			</WorkbenchLayoutProvider>
 		</div>
 	);
 }

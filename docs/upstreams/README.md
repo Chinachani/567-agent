@@ -22,6 +22,25 @@ RustDesk 的初始审查基线为 `669cb8ac`。审查优先关注 Android 软键
 
 FreeFall 的初始审查基线为 `4ddb9ab5`。FreeFall 的 Windows 和 Linux 客户端仍属于预览支持，567 Agent 只参考其公开的屏幕流、UI 元素定位、鼠标键盘控制、观察与执行分层、用户输入中断、紧急停止和高风险操作确认边界。567 Agent 继续使用自己的 Electron、TypeScript、WebRTC 和权限模型，不复制 FreeFall 的代码、素材或服务。 [FreeFall 基线](https://github.com/walidboulanouar/freefall/tree/4ddb9ab5ba59b7576f63ae4d8a7423344bd25bee)
 
+## 2027-01-01 增量复核
+
+本轮按 2.0.2 发布后记录的提交逐库比较。下表的文件数按两个提交的目录树差异计算。Kettu 的主分支包含重新整理的历史，功能复核同时比对与两端目录树一致的开发分支提交。采用项已进入 2.0.3 开发版。
+
+| 上游与复核点 | 变动文件 | 567 Agent 的处理 |
+| --- | ---: | --- |
+| [OpenVetta d967c83f](https://github.com/openvetta/open-vetta/compare/1c5552d7ed6f5c100fe39db92009cb59df5ec97d...d967c83facc77d5e6457dd2883b8fc462252ed31) | 562 | 工作台分栏和独立布局、标签排序、文件树拖放和撤销、画布滚动、会话摘要缓存、服务商复制、GitHub 来源安装与更新、插件制作和发布、停用保存、工具参数校验。沿用 567 的能力市场、插件权限和品牌配置。 |
+| [ZCode 82a618d4](https://github.com/zai-org/ZCode/tree/82a618d43999f50b22115cfba5d602ec2c6b9e8b) | 0 | 已对照上次审查提交，分支指向相同。 |
+| [Kettu 6073550c](https://github.com/KettuAI/Kettu/compare/3dcbb083bb747ccd4ef57eda92e5eb0f00c2a66b...6073550c93e2ba4f1b87ed13b4b4338a9f74642b) | 1,442 | 独立会话窗口、逐题回答、长回复分批显示、表格与内联图、协作步骤和结果卡片、停止与重启恢复、SQLite 忙锁隔离、远程控制快慢请求分离。协作操作沿用项目授权和外部会话回执。 |
+| [Magpie f7f7387e](https://github.com/yetone/magpie/compare/04e9d538c56d51efde0cff4a4111a3719db81776...f7f7387efef31755507354011a6c0d541d3f25a4) | 1,359 | DSH 增量会话列表、Codex 本地登录配置变化时失效目录缓存、日志与年度回顾、MCP 工具固定、目录条件请求、签名链接脱敏、OpenAI 工具格式转换和缓存计数。账号池调度与计费策略由服务端管理。 |
+| [RustDesk 0e8cfbf5](https://github.com/rustdesk/rustdesk/compare/3d0d3fe01808a65e66735f472365967d047827c7...0e8cfbf58014652b21589ca1d21eb95dd99fd469) | 10 | 复查默认重点路径外的改动，改进 Wayland 符号组合键、X11 缩放坐标和 RandR 不可用时的屏幕核对。 |
+| [FreeFall fa158a33](https://github.com/walidboulanouar/freefall/compare/97f98bf46f8c0a16b076d06df7ee9cda64954deb...fa158a33c32015ba89e0bc81e23e38678ca09824) | 359 | 屏幕工具等待控件出现或消失、输入目标与结果核对、重复操作拦截和观察结果复用。继续逐次确认输入，执行时复核当前授权。 |
+
+本轮按 567 的客户端协议和工作流实现。第三方赞助目录、专用中继部署、账号自动轮换及依赖其他宿主 API 的界面扩展不适用于当前发行版。侧栏跟随会话定位项目，SSH 项目显示主机和目录。文件树区分外部复制和内部移动，撤销限能复核身份的本地文件和目录。独立只读窗口只接收绑定会话的快照和订阅，插件安装确认绑定包内容，MCP 授权完成后合并最新固定设置。
+
+验证使用临时项目、模拟协议、隔离的 Electron 窗口和 Android 主机测试。实际多机控制、不同键盘布局、外部服务及付费模型仍需单独联调。
+
+复查时 Magpie 又增加 4 个提交，涉及 249 个文件。桌面和 Android 的诊断输出补充私钥块、预共享密钥和 VPN 配置脱敏。其余改动为 Go 性能测试、macOS 窗口测试以及 Bun 插件进程专用的请求体分帧。567 插件网络接口直接传 JSON 和表单，沿用现有传输协议。 [Magpie 追加复核至 ff6094cf](https://github.com/yetone/magpie/compare/f7f7387efef31755507354011a6c0d541d3f25a4...ff6094cf53cab5c681cae19eea56d701cefbd6c3)
+
 ## FreeFall 屏幕控制审查
 
 FreeFall 的可迁移设计包括屏幕变化检测、截图与观察编号绑定、过期坐标拒绝、目标窗口或进程绑定、敏感字段清理、用户输入中断、双击 Escape 紧急停止，以及将发送、删除、支付和密码输入列为需要额外确认的操作。它在 Windows 使用 UI Automation，在 Linux 覆盖 X11、Wayland Portal 和 AT-SPI。567 Agent 已接入主屏单次截图、观察编号、前台窗口与画面复核、输入逐次确认、双击 Esc 停止，以及绑定当前前台窗口的 `screen_locate` 元素查询。Linux 元素查询依赖系统的 Python GObject Introspection 与 AT-SPI 运行时，依赖缺失、图形会话缺失或 D-Bus 不可用时安全返回空结果。 [本机屏幕控制边界](../adr/0173-screen-observation-and-control.md)

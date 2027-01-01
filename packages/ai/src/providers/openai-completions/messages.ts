@@ -17,6 +17,7 @@ import type {
 	ToolCall,
 	ToolResultMessage,
 } from "../../types.js";
+import { functionTool } from "../../utils/function-tool.js";
 import { sanitizeSurrogates } from "../../utils/sanitize-unicode.js";
 import { transformMessages } from "../transform-messages.js";
 import { sanitizeToolParameters } from "./tool-schema.js";
@@ -199,15 +200,18 @@ export function convertTools(
 	tools: Tool[],
 	compat: Required<OpenAICompletionsCompat>,
 ): OpenAI.Chat.Completions.ChatCompletionTool[] {
-	return tools.map((tool) => ({
-		type: "function",
-		function: {
-			name: tool.name,
-			description: tool.description,
-			parameters: sanitizeToolParameters(tool.name, tool.parameters) as OpenAI.FunctionParameters,
-			...(compat.supportsStrictMode !== false && { strict: false }),
-		},
-	}));
+	return tools.map((value) => {
+		const tool = functionTool(value);
+		return {
+			type: "function",
+			function: {
+				name: tool.name,
+				description: tool.description,
+				parameters: sanitizeToolParameters(tool.name, tool.parameters) as OpenAI.FunctionParameters,
+				...(compat.supportsStrictMode !== false && { strict: false }),
+			},
+		};
+	});
 }
 
 function normalizeMistralToolId(id: string): string {

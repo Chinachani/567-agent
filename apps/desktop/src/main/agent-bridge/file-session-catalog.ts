@@ -1,7 +1,7 @@
 import * as zlib from "node:zlib";
 import type { AgentCatalogSession, AgentHistoryMessage, AgentSessionHistory } from "@567agent/agent-bridge";
 import { dshTurnOutcome, readClaudeHistory } from "@567agent/agent-bridge";
-import { isMissing, type SessionFileEntry, type SessionFiles } from "./session-files.js";
+import { isMissing, type SessionFileEntry, type SessionFileIdentity, type SessionFiles } from "./session-files.js";
 
 const HEADER_BYTES = 16 * 1024;
 const COMPRESSED_PREFIX_BYTES = 256 * 1024;
@@ -252,6 +252,115 @@ async function children(files: SessionFiles, dir: string, kind: "directory" | "f
 	return (await files.list(dir)).filter((entry) => entry.kind === kind && safeName(entry.name));
 }
 
+interface DshLocation {
+	readonly file: string;
+	readonly entry: SessionFileEntry;
+	readonly id: string;
+	readonly identity?: SessionFileIdentity;
+}
+
+interface DshCache {
+	readonly directories: Map<string, { stamp: string; entries: SessionFileEntry[] }>;
+	readonly sessions: Map<string, { stamp: string; session: FileCatalogSession }>;
+}
+
+// Scope by adapter (and therefore host). SSH lacks reliable change times and
+// continues to use the server's current listing on every request.
+const dshCaches = new WeakMap<SessionFiles, DshCache>();
+const DSH_CACHE_LIMIT = 4096;
+const LIST_BATCH = 12;
+
+function remember<T>(cache: Map<string, T>, key: string, value: T) {
+	cache.delete(key);
+	cache.set(key, value);
+	if (cache.size > DSH_CACHE_LIMIT) cache.delete(cache.keys().next().value!);
+}
+
+function stable(identity: SessionFileIdentity) {
+	// A second write may have the same timestamps on a coarse filesystem.
+	return Date.now() - Math.max(identity.modifiedAt, identity.changedAt) > 2000;
+}
+
+async function dshChildren(files: SessionFiles, cache: DshCache, path: string, kind: "directory" | "file") {
+	if (!files.identity) return children(files, path, kind);
+	const before = await files.identity(path);
+	if (before?.kind !== "directory") return [];
+	const reusable = stable(before);
+	const cached = cache.directories.get(path);
+	if (reusable && cached?.stamp === before.stamp) return cached.entries;
+	cache.directories.delete(path);
+	const entries = await children(files, path, kind);
+	if (reusable && entries.length <= DSH_CACHE_LIMIT && (await files.identity(path))?.stamp === before.stamp) {
+		remember(cache.directories, path, { stamp: before.stamp, entries });
+	}
+	return entries;
+}
+
+async function latestDshLog(
+	files: SessionFiles,
+	cache: DshCache,
+	projectDir: string,
+	id: string,
+): Promise<DshLocation | undefined> {
+	const dir = files.join(projectDir, id);
+	let latest: DshLocation | undefined;
+	let generation = -1;
+	for (const entry of await dshChildren(files, cache, dir, "file")) {
+		const match = DSH_LOG.exec(entry.name);
+		if (!match) continue;
+		const version = Number(match[1] ?? 0);
+		if (version < generation) continue;
+		// Directory metadata tracks membership only. An append can change which
+		// of the plain and compressed logs wins without touching the directory.
+		const file = files.join(dir, entry.name);
+		const identity = await files.identity?.(file);
+		if (files.identity && identity?.kind !== "file") continue;
+		const modifiedAt = identity?.modifiedAt ?? entry.modifiedAt;
+		if (version === generation && (modifiedAt ?? 0) <= (latest?.entry.modifiedAt ?? 0)) continue;
+		latest = { file, id, entry: { ...entry, modifiedAt }, identity };
+		generation = version;
+	}
+	return latest;
+}
+
+async function listedDshSession(files: SessionFiles, cache: DshCache, cwd: string, location: DshLocation) {
+	const { file, id, entry, identity } = location;
+	const reusable = identity !== undefined && stable(identity);
+	const previous = cache.sessions.get(file);
+	if (reusable && previous?.stamp === identity.stamp && previous.session.cwd === cwd) {
+		const resolved = await safeRoot(files, file);
+		return resolved && files.samePath(resolved, file) ? { ...previous.session } : undefined;
+	}
+	cache.sessions.delete(file);
+	const session = await readSession(files, "dsh", cwd, file, id, entry);
+	if (!session || !reusable) return session;
+	const after = await files.identity?.(file);
+	if (after?.stamp !== identity.stamp) return;
+	if ((session.model?.length ?? 0) + (session.modelProvider?.length ?? 0) <= 1024) {
+		remember(cache.sessions, file, { stamp: identity.stamp, session: { ...session } });
+	}
+	return session;
+}
+
+async function listDshSessions(files: SessionFiles, projectDir: string, cwd: string, ids?: ReadonlySet<string>) {
+	const current = dshCaches.get(files) ?? { directories: new Map(), sessions: new Map() };
+	dshCaches.set(files, current);
+	const folders = (await dshChildren(files, current, projectDir, "directory")).filter(
+		(entry) => !ids || ids.has(entry.name),
+	);
+	const sessions: FileCatalogSession[] = [];
+	for (let index = 0; index < folders.length; index += LIST_BATCH) {
+		const batch = await Promise.all(
+			folders.slice(index, index + LIST_BATCH).map(async ({ name }) => {
+				const location = await latestDshLog(files, current, projectDir, name);
+				if (location) return listedDshSession(files, current, cwd, location);
+			}),
+		);
+		for (const session of batch) if (session) sessions.push(session);
+	}
+	return sessions;
+}
+
 async function readSession(
 	files: SessionFiles,
 	client: "pi" | "dsh" | "claude",
@@ -315,8 +424,7 @@ async function readSession(
 		return undefined;
 	let id = expectedId;
 	if (client === "dsh") {
-		if (header.origin === "subagent" || header.parentSession || Number(header.delegationDepth ?? 0) > 0)
-			return undefined;
+		if (isDshChild(header)) return undefined;
 		id = header.id;
 		const segment = dshSegment(id);
 		if (segment !== expectedId || !id || id.length > 256) return undefined;
@@ -348,12 +456,10 @@ async function readSession(
 			const row = metadata(line);
 			if (!row) continue;
 			const found = eventModel(row);
-			model ??= found.model;
-			modelProvider ??= found.modelProvider;
 			if (found.model) model = found.model;
 			if (found.modelProvider) modelProvider = found.modelProvider;
 		}
-		if (!model || !modelProvider) {
+		if ((!model || !modelProvider) && bytes.length >= (compressed ? COMPRESSED_PREFIX_BYTES : HEADER_BYTES)) {
 			const fullBytes = await files.head(file, MAX_DSH_HISTORY_BYTES);
 			if (fullBytes && fullBytes.length > bytes.length) {
 				const fullSource = compressed
@@ -380,16 +486,30 @@ async function readSession(
 	};
 }
 
+function isDshChild(header: Record<string, unknown>) {
+	return header.origin === "subagent" || Boolean(header.parentSession) || Number(header.delegationDepth ?? 0) > 0;
+}
+
 async function readDshLog(
 	files: SessionFiles,
 	session: FileCatalogSession,
-): Promise<{ source: string; truncated: boolean }> {
+): Promise<{ source: string; truncated: boolean } | undefined> {
 	const bytes = await files.head(session.file, MAX_DSH_HISTORY_BYTES + 1);
-	if (!bytes) return { source: "", truncated: false };
+	if (!bytes) return;
 	const compressed = session.file.endsWith(".zstd");
 	const limit = MAX_DSH_HISTORY_TEXT * 8;
 	const input = bytes.subarray(0, MAX_DSH_HISTORY_BYTES);
 	const source = compressed ? decodeZstdFramesSync(input, limit) : input.toString("utf8");
+	// Recheck the bytes used for history and delivery evidence, even on a catalog hit.
+	const header = metadata(source.split("\n", 1)[0] ?? "");
+	if (
+		header?.type !== "session" ||
+		header.id !== session.externalSessionId ||
+		isDshChild(header) ||
+		typeof header.cwd !== "string" ||
+		!files.samePath(header.cwd, session.cwd)
+	)
+		return;
 	return {
 		source,
 		truncated:
@@ -400,9 +520,9 @@ async function readDshLog(
 export async function readDshTurn(files: SessionFiles, cwd: string, externalSessionId: string, messageId: string) {
 	const [session] = await listFileSessions(files, "dsh", cwd, new Set([externalSessionId]));
 	if (!session) return;
-	const { source } = await readDshLog(files, session);
-	const lines = source.split("\n").slice(0, -1);
-	if (metadata(lines[0] ?? "")?.id !== externalSessionId) return;
+	const log = await readDshLog(files, session);
+	if (!log) return;
+	const lines = log.source.split("\n").slice(0, -1);
 	let turn: number | undefined;
 	let matched = false;
 	let reply: string | undefined;
@@ -441,7 +561,9 @@ export async function readDshHistory(
 	if (!current || current.externalSessionId !== session.externalSessionId) {
 		throw new Error("DSH session is no longer available in this project");
 	}
-	const { source, truncated } = await readDshLog(files, session);
+	const log = await readDshLog(files, current);
+	if (!log) throw new Error("DSH session is no longer available in this project");
+	const { source, truncated } = log;
 	const messages: AgentHistoryMessage[] = [];
 	let model = current.model;
 	let modelProvider = current.modelProvider;
@@ -577,6 +699,7 @@ export async function listFileSessions(
 	const root = await rootPath(files, agentDir, home);
 	const sessionRoot = root && (await safeRoot(files, files.join(root, "sessions")));
 	const locations: { file: string; entry: SessionFileEntry; id: string }[] = [];
+	let sessions: FileCatalogSession[] = [];
 	if (client === "pi") {
 		const settingsBytes = root ? await files.head(files.join(root, "settings.json"), 64 * 1024) : undefined;
 		const setting = settingsBytes ? metadata(settingsBytes.toString("utf8"))?.sessionDir : undefined;
@@ -594,18 +717,7 @@ export async function listFileSessions(
 	} else if (client === "dsh" && sessionRoot) {
 		const slug = dshSegment(cwd.replace(/[/\\:]+/gu, "-")).replace(/^-+/u, "") || "root";
 		const projectDir = files.join(sessionRoot, `--${slug.slice(0, 251)}--`);
-		for (const session of await children(files, projectDir, "directory")) {
-			if (ids && !ids.has(session.name)) continue;
-			const dir = files.join(projectDir, session.name);
-			const logs = (await children(files, dir, "file")).flatMap((entry) => {
-				const match = DSH_LOG.exec(entry.name);
-				return match ? [{ entry, version: Number(match[1] ?? 0) }] : [];
-			});
-			const latest = logs.sort(
-				(a, b) => b.version - a.version || (b.entry.modifiedAt ?? 0) - (a.entry.modifiedAt ?? 0),
-			)[0]?.entry;
-			if (latest) locations.push({ file: files.join(dir, latest.name), entry: latest, id: session.name });
-		}
+		sessions = await listDshSessions(files, projectDir, cwd, ids);
 	} else if (client === "claude") {
 		const projectRoot = root && (await safeRoot(files, files.join(root, "projects")));
 		const withoutLeadingSlash = cwd.replace(/^[/\\]+/u, "");
@@ -620,20 +732,22 @@ export async function listFileSessions(
 			}
 		}
 	}
-	const discovered = new Map<string, FileCatalogSession | undefined>();
+
 	const visited = new Set<string>();
-	for (let index = 0; index < locations.length; index += 12) {
+	for (let index = 0; index < locations.length; index += LIST_BATCH) {
 		const batch = await Promise.all(
-			locations.slice(index, index + 12).map(async ({ file, entry, id }) => {
+			locations.slice(index, index + LIST_BATCH).map(async ({ file, entry, id }) => {
 				if (visited.has(file)) return undefined;
 				visited.add(file);
 				return readSession(files, client, cwd, file, id, entry);
 			}),
 		);
-		for (const session of batch) {
-			if (session && (!requestedIds || requestedIds.has(session.externalSessionId)))
-				discovered.set(session.externalSessionId, discovered.has(session.externalSessionId) ? undefined : session);
-		}
+		for (const session of batch) if (session) sessions.push(session);
+	}
+	const discovered = new Map<string, FileCatalogSession | undefined>();
+	for (const session of sessions) {
+		if (!requestedIds || requestedIds.has(session.externalSessionId))
+			discovered.set(session.externalSessionId, discovered.has(session.externalSessionId) ? undefined : session);
 	}
 	return [...discovered.values()]
 		.flatMap((session) => (session ? [session] : []))

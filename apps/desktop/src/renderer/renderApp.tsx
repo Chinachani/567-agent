@@ -1,5 +1,5 @@
 import { RouterProvider } from "@tanstack/react-router";
-import { ThemeHostProvider } from "@vetta-org/theme-sdk";
+import { DEFAULT_THEME_MODULE, ThemeHostProvider, ThemeProvider } from "@vetta-org/theme-sdk";
 import { StrictMode } from "react";
 import type { Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
@@ -13,8 +13,22 @@ import { ThemeController } from "./shared/theme/ThemeController";
 import { initializeProductAnalytics } from "./telemetry/product-analytics";
 
 export function renderApp(root: Root): void {
-	initializeProductAnalytics();
 	initI18n();
+	if (window.agent567.window.isSessionViewer) {
+		root.render(
+			<StrictMode>
+				<I18nextProvider i18n={i18n}>
+					<ThemeHostProvider host={desktopThemeHost}>
+						<ThemeProvider theme={DEFAULT_THEME_MODULE}>
+							<RouterProvider router={router} />
+						</ThemeProvider>
+					</ThemeHostProvider>
+				</I18nextProvider>
+			</StrictMode>,
+		);
+		return;
+	}
+	initializeProductAnalytics();
 	initializeHostedRoutes();
 
 	root.render(

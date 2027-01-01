@@ -1,8 +1,8 @@
-import { Button } from "@vetta-org/ui";
+import { Button } from "@shared/components/ui/button";
 
 import { ThemeSurface } from "@vetta-org/theme-ui/appearance";
-import { AnimatePresence, motion } from "motion/react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { motion } from "motion/react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { QuestionItem, QuestionPanelViewProps } from "./types";
 
 interface QState {
@@ -11,14 +11,10 @@ interface QState {
 	otherActive: boolean;
 }
 
-function emptyState(): QState {
-	return { selected: [], otherText: "", otherActive: false };
-}
-
 function answersOf(state: QState): string[] {
 	const out = [...state.selected];
 	const other = state.otherText.trim();
-	if (state.otherActive && other) out.push(other);
+	if (state.otherActive && other && !out.includes(other)) out.push(other);
 	return out;
 }
 
@@ -41,54 +37,64 @@ export function QuestionPanelView({
 	onCancel,
 }: QuestionPanelViewProps): JSX.Element {
 	const questions = pending.questions;
-	const [states, setStates] = useState<QState[]>(() => questions.map(() => emptyState()));
+	const [states, setStates] = useState<QState[]>(() =>
+		questions.map((q) => ({ selected: [], otherText: "", otherActive: !q.options.length })),
+	);
 	const [active, setActive] = useState(0);
 	const [focused, setFocused] = useState(0);
 	const [submitting, setSubmitting] = useState(false);
 	const containerRef = useRef<HTMLDivElement>(null);
 
-	const allAnswered = useMemo(() => states.every(isAnswered), [states]);
+	const [failed, setFailed] = useState(false);
+	const firstMissing = states.findIndex((state) => !isAnswered(state));
+	const allAnswered = firstMissing < 0;
 	const activeIndex = Math.min(active, questions.length - 1);
 	const activeQuestion = questions[activeIndex];
 	const otherIndex = activeQuestion.options.length;
 	const isLastQuestion = activeIndex >= questions.length - 1;
 	const currentAnswered = isAnswered(states[activeIndex]);
-	/** 多题未到最后一题：主按钮是「下一步」；单题或最后一题：主按钮是「提交」。 */
-	const showNext = questions.length > 1 && !isLastQuestion;
+	/** 最后一题已回答但前面有漏答时，先定位到第一道未答题。 */
+	const showNext = !isLastQuestion || (!allAnswered && currentAnswered);
 
 	useEffect(() => {
-		containerRef.current?.focus();
+		if (!containerRef.current?.contains(document.activeElement)) containerRef.current?.focus();
 	}, []);
 
-	const submit = useCallback(() => {
-		if (!allAnswered || submitting) return;
-		setSubmitting(true);
-		onSubmitAnswers(questions.map((q, i) => ({ question: q.question, answers: answersOf(states[i]) })));
-	}, [allAnswered, submitting, questions, states, onSubmitAnswers]);
-
-	const cancel = useCallback(() => {
-		if (submitting) return;
-		setSubmitting(true);
-		onCancel();
-	}, [submitting, onCancel]);
+	const respond = useCallback(
+		async (cancelled: boolean) => {
+			if (submitting || (!cancelled && !allAnswered)) return;
+			setSubmitting(true);
+			setFailed(false);
+			try {
+				if (cancelled) await onCancel();
+				else
+					await onSubmitAnswers(
+						questions.map((q, i) => ({ question: q.question, answers: answersOf(states[i]) })),
+					);
+			} catch {
+				setSubmitting(false);
+				setFailed(true);
+			}
+		},
+		[submitting, allAnswered, onCancel, onSubmitAnswers, questions, states],
+	);
 
 	const goTab = useCallback(
 		(next: number) => {
+			if (submitting) return;
 			setActive(clamp(next, 0, questions.length - 1));
 			setFocused(0);
+			containerRef.current?.focus();
 		},
-		[questions.length],
+		[submitting, questions.length],
 	);
 
-	const goNext = useCallback(() => {
-		if (submitting || isLastQuestion || !currentAnswered) return;
-		goTab(activeIndex + 1);
-	}, [submitting, isLastQuestion, currentAnswered, activeIndex, goTab]);
-
 	const advance = useCallback(() => {
-		if (!isLastQuestion) goNext();
-		else submit();
-	}, [isLastQuestion, goNext, submit]);
+		if (submitting || !currentAnswered) return;
+		if (!isLastQuestion) goTab(activeIndex + 1);
+		else if (!allAnswered) goTab(firstMissing);
+		else void respond(false);
+	}, [submitting, currentAnswered, isLastQuestion, goTab, activeIndex, allAnswered, firstMissing, respond]);
 
 	const toggleOption = useCallback((qIndex: number, label: string, multiSelect: boolean) => {
 		setStates((prev) =>
@@ -128,14 +134,11 @@ export function QuestionPanelView({
 		(e: React.KeyboardEvent<HTMLDivElement>) => {
 			if (submitting || e.nativeEvent.isComposing) return;
 			const inInput = (e.target as HTMLElement).tagName === "INPUT";
+			if ((e.key === "Enter" || e.key === " ") && (e.target as HTMLElement).closest("button")) return;
 			switch (e.key) {
 				case "Enter":
 					e.preventDefault();
 					advance();
-					break;
-				case "Tab":
-					e.preventDefault();
-					goTab(activeIndex + (e.shiftKey ? -1 : 1));
 					break;
 				case "ArrowRight":
 					if (inInput) return;
@@ -198,8 +201,8 @@ export function QuestionPanelView({
 						<span className="icon-[solar--question-circle-linear] size-4 text-primary" />
 						<span className="text-sm font-medium text-foreground">{labels.title}</span>
 						{!single && (
-							<span className="text-xs text-muted-foreground">
-								{states.filter(isAnswered).length}/{questions.length}
+							<span role="status" className="text-xs text-muted-foreground">
+								{labels.progress(activeIndex + 1, questions.length, states.filter(isAnswered).length)}
 							</span>
 						)}
 					</div>
@@ -213,7 +216,8 @@ export function QuestionPanelView({
 									<button
 										key={i}
 										type="button"
-										tabIndex={-1}
+										aria-current={isActive ? "step" : undefined}
+										disabled={submitting}
 										onClick={() => goTab(i)}
 										className={`relative flex shrink-0 items-center gap-1 rounded-t-md px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
 											isActive ? "text-foreground" : "text-muted-foreground/70 hover:text-foreground/80"
@@ -222,7 +226,9 @@ export function QuestionPanelView({
 										<span className="max-w-[120px] truncate">
 											{q.header || labels.questionTabLabel(i + 1)}
 										</span>
-										{answered && <span className="icon-[solar--check-circle-bold] size-3 shrink-0 text-primary" />}
+										{answered && (
+											<span className="icon-[solar--check-circle-bold] size-3 shrink-0 text-primary" />
+										)}
 										{isActive && (
 											<motion.span
 												layoutId={`askq-panel-underline-${pending.requestId}`}
@@ -237,58 +243,60 @@ export function QuestionPanelView({
 					)}
 
 					<div
+						key={activeIndex}
 						className={["relative max-h-[46vh] overflow-x-hidden overflow-y-auto", classNames?.body]
 							.filter(Boolean)
 							.join(" ")}
 					>
-						<AnimatePresence mode="wait" initial={false}>
-							<motion.div
-								key={activeIndex}
-								initial={{ opacity: 0, x: single ? 0 : 10 }}
-								animate={{ opacity: 1, x: 0 }}
-								exit={{ opacity: 0, x: single ? 0 : -10 }}
-								transition={SWITCH}
-							>
-								<QuestionBody
-									question={activeQuestion}
-									state={states[activeIndex]}
-									focused={focused}
-									showHeader={single}
-									multiSelectHint={labels.multiSelectHint}
-									otherOption={labels.otherOption}
-									otherPlaceholder={labels.otherPlaceholder}
-									onToggleOption={(label) =>
-										toggleOption(activeIndex, label, activeQuestion.multiSelect ?? false)
-									}
-									onFocusOption={setFocused}
-									onActivateOther={() => activateOther(activeIndex, activeQuestion.multiSelect ?? false)}
-									onOtherText={(text) => setOtherText(activeIndex, text)}
-								/>
-							</motion.div>
-						</AnimatePresence>
+						<fieldset disabled={submitting} className="min-w-0">
+							<QuestionBody
+								question={activeQuestion}
+								state={states[activeIndex]}
+								focused={focused}
+								showHeader={single}
+								multiSelectHint={labels.multiSelectHint}
+								otherOption={labels.otherOption}
+								otherPlaceholder={labels.otherPlaceholder}
+								onToggleOption={(label) =>
+									toggleOption(activeIndex, label, activeQuestion.multiSelect ?? false)
+								}
+								onFocusOption={setFocused}
+								onActivateOther={() => activateOther(activeIndex, activeQuestion.multiSelect ?? false)}
+								onOtherText={(text) => setOtherText(activeIndex, text)}
+							/>
+						</fieldset>
 					</div>
 
 					<div
-						className={["mt-3 flex items-center justify-between gap-2", classNames?.footer]
+						className={["mt-3 flex flex-wrap items-center justify-between gap-2", classNames?.footer]
 							.filter(Boolean)
 							.join(" ")}
 					>
+						{failed && (
+							<span role="alert" className="w-full text-[13px] text-destructive">
+								{labels.responseFailed}
+							</span>
+						)}
 						<span className="hidden px-1 text-[11px] text-muted-foreground/70 sm:inline">
 							{labels.keyboardHint}
 						</span>
-						<div className="flex items-center gap-2">
-							<Button variant="ghost" size="sm" onClick={cancel} disabled={submitting}>
+						<div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+							<Button variant="ghost" size="sm" onClick={() => void respond(true)} disabled={submitting}>
 								{labels.cancel}
 							</Button>
-							{showNext ? (
-								<Button size="sm" onClick={goNext} disabled={!currentAnswered || submitting}>
-									{labels.next}
-								</Button>
-							) : (
-								<Button size="sm" onClick={submit} disabled={!allAnswered || submitting}>
-									{labels.submit}
+							{activeIndex > 0 && (
+								<Button
+									variant="outline"
+									size="sm"
+									disabled={submitting}
+									onClick={() => goTab(activeIndex - 1)}
+								>
+									{labels.previous}
 								</Button>
 							)}
+							<Button size="sm" onClick={advance} disabled={!currentAnswered || submitting}>
+								{showNext ? (isLastQuestion ? labels.unanswered : labels.next) : labels.submit}
+							</Button>
 						</div>
 					</div>
 				</div>
@@ -347,7 +355,7 @@ function QuestionBody({
 						<button
 							key={opt.label}
 							type="button"
-							tabIndex={-1}
+							aria-pressed={selected}
 							onClick={() => {
 								onFocusOption(i);
 								onToggleOption(opt.label);
@@ -397,7 +405,7 @@ function QuestionBody({
 				>
 					<button
 						type="button"
-						tabIndex={-1}
+						aria-pressed={state.otherActive}
 						onClick={() => {
 							onFocusOption(otherIndex);
 							onActivateOther();
@@ -414,6 +422,7 @@ function QuestionBody({
 							autoFocus
 							value={state.otherText}
 							onChange={(e) => onOtherText(e.target.value)}
+							aria-label={otherPlaceholder}
 							placeholder={otherPlaceholder}
 							className="h-8 w-full min-w-0 rounded-lg border border-border/60 bg-transparent px-2.5 py-1 text-sm outline-none focus-visible:border-ring/60"
 						/>

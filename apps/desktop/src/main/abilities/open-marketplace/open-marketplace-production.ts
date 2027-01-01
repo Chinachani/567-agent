@@ -1,5 +1,4 @@
 import { basename, join } from "node:path";
-import { getAgent567HomePath } from "@567agent/action-rpc";
 import type {
 	GitHubMarketplaceOrigin,
 	OpenMarketplaceMcpConnection,
@@ -9,13 +8,6 @@ import { recordAppMonitorEvent } from "../../app-monitor/app-monitor-service.js"
 import { mainT } from "../../i18n/index.js";
 import { pluginArchiveKind } from "../../plugins/plugin-archive-format.js";
 import { installPluginFromArchive } from "../../plugins/plugin-catalog.js";
-import {
-	assertSkillNameNotRetired,
-	getSkillBaseDir,
-	readSkillsManifest,
-	recordSkillResourceEvent,
-	writeSkillsManifest,
-} from "../../skills/skill-service.js";
 import { recordAbilityInstall } from "../ability-ledger.js";
 import {
 	type AbilityLifecycleLogContext,
@@ -24,10 +16,7 @@ import {
 } from "../ability-lifecycle-log.js";
 import { fetchVerifiedMarketplacePluginArtifact } from "./marketplace-plugin-artifact.js";
 import type { MarketplaceAbilityManifest } from "./marketplace-schema.js";
-import {
-	installOpenMarketplaceAbility,
-	type OpenMarketplaceInstallerDependencies,
-} from "./open-marketplace-installer.js";
+import { installOpenMarketplaceAbility } from "./open-marketplace-installer.js";
 import { readOpenMarketplaceMcpPackage } from "./open-marketplace-mcp.js";
 import {
 	getRecordedOpenMarketplaceMcpSetupStatus,
@@ -36,16 +25,7 @@ import {
 	stopOpenMarketplaceManagedMcpRuntime,
 } from "./open-marketplace-mcp-runtime-host.js";
 import { createOpenMarketplacePluginArchive, validateOpenMarketplacePlugin } from "./open-marketplace-plugin.js";
-
-const dependencies: OpenMarketplaceInstallerDependencies = {
-	assertInstallableName: assertSkillNameNotRetired,
-	getBaseDir: getSkillBaseDir,
-	tmpBaseDir: join(getAgent567HomePath(), "tmp"),
-	readManifest: readSkillsManifest,
-	writeManifest: writeSkillsManifest,
-	recordInstall: (type, slug, version, metadata) => recordAbilityInstall(type, slug, version, metadata),
-	recordEvent: (input) => recordSkillResourceEvent(input),
-};
+import { skillInstallerDependencies } from "./skill-installer-dependencies.js";
 
 function marketplaceInstallContext(
 	ability: Exclude<MarketplaceAbilityManifest, { type: "bundle" }>,
@@ -182,7 +162,7 @@ export async function installOpenMarketplaceAbilityInDesktop(
 			}
 			return;
 		}
-		await installOpenMarketplaceAbility(snapshotRoot, ability, origin, dependencies);
+		await installOpenMarketplaceAbility(snapshotRoot, ability, origin, skillInstallerDependencies);
 	} catch (error) {
 		logAbilityInstallFailed({ abilityType: ability.type, abilityId: ability.slug, ...logContext }, error);
 		throw error;

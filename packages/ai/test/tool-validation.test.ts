@@ -3,6 +3,45 @@ import { describe, expect, it } from "vitest";
 import { ToolArgumentsValidationError, validateToolArguments } from "../src/utils/validation.js";
 
 describe("tool argument validation", () => {
+	it("preserves exact union members even when a sibling requires numeric coercion", () => {
+		const tool = {
+			name: "configure",
+			description: "Set options",
+			parameters: Type.Object({
+				flag: Type.Union([Type.Null(), Type.Boolean()]),
+				offset: Type.Union([Type.Null(), Type.Integer()]),
+				label: Type.Union([Type.Null(), Type.String()]),
+				rows: Type.Array(Type.Union([Type.String(), Type.Number()])),
+				"page/size~": Type.Integer(),
+			}),
+		};
+		const input = { flag: false, offset: 0, label: "", rows: [3, "5"], "page/size~": "7" };
+		const call = { type: "toolCall" as const, id: "one", name: tool.name, arguments: input };
+		expect(validateToolArguments(tool, call)).toEqual({ ...input, "page/size~": 7 });
+		expect(input["page/size~"]).toBe("7");
+	});
+
+	it("keeps referenced nullable unions intact on repeated calls and rejects invalid inputs", () => {
+		const tool = {
+			name: "append",
+			description: "Append row",
+			parameters: Type.Object({
+				value: Type.Unsafe({
+					anyOf: [
+						{ type: "string", nullable: true },
+						{ type: "number", $id: "urn:test:amount" },
+					],
+				}),
+			}),
+		};
+		function validate(value: unknown) {
+			return validateToolArguments(tool, { type: "toolCall", id: "two", name: tool.name, arguments: { value } });
+		}
+		expect(validate(42)).toEqual({ value: 42 });
+		expect(validate(null)).toEqual({ value: null });
+		expect(() => validate({})).toThrow(ToolArgumentsValidationError);
+	});
+
 	it("reports only the selected discriminated operation branch", () => {
 		const tool = {
 			name: "edit",

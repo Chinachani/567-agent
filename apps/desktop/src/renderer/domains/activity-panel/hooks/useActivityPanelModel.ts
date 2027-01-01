@@ -5,6 +5,7 @@ import { type ActivityTabKey, useProjectProfile } from "@shared/lib/project-prof
 import {
 	ACTIVITY_PANEL_MIN_CHAT_AREA,
 	ACTIVITY_PANEL_MIN_WIDTH,
+	ACTIVITY_PANEL_PREVIEW_MIN_WIDTH,
 	activityPanelMaxWidth,
 	activityPanelOpenAtom,
 	activityPanelResizingAtom,
@@ -13,6 +14,7 @@ import {
 	activityPanelWidthModeAtom,
 	activityTabOrderAtom,
 	attachedPluginTabsAtom,
+	explicitInlinePreviewAtom,
 	type FloatingActivityTabPlacement,
 	hiddenActivityTabsAtom,
 	resolveActivityPanelWidth,
@@ -29,6 +31,7 @@ import type { ActivityTabDefinition, ActivityTabId, ActivityTabMeta, ResolvedAct
 import { mergeDockedTabOrder } from "../services/floating-activity-tab";
 import { useActivityTabResidency } from "./useActivityTabResidency";
 import { useFloatingActivityTabs } from "./useFloatingActivityTabs";
+import { useWorkbenchLayout } from "./useWorkbenchLayout";
 
 const NON_HIDEABLE_TABS = new Set<string>(["file", "knowledge-history"]);
 const EMPTY_FLOATING_TABS: readonly FloatingActivityTabPlacement[] = [];
@@ -60,9 +63,12 @@ export function useActivityPanelModel({
 	knowledgeHistory = false,
 }: UseActivityPanelModelInput): { actions: ActivityPanelActions; model: ActivityPanelModel } {
 	const [isOpen, setOpen] = useAtom(activityPanelOpenAtom);
-	const narrow = useNarrowScreen();
+	const layout = useWorkbenchLayout();
+	const standalone = layout != null && layout.view !== "split";
+	const narrow = useNarrowScreen() && !standalone;
 	const [attachedPluginTabsMap, setAttachedPluginTabsMap] = useAtom(attachedPluginTabsAtom);
-	const [width, setWidth] = useAtom(activityPanelWidthAtom);
+	const [splitWidth, setWidth] = useAtom(activityPanelWidthAtom);
+	const explicitPreview = useAtomValue(explicitInlinePreviewAtom);
 	const [isResizing, setIsResizing] = useAtom(activityPanelResizingAtom);
 	const syncPreviewAvailability = useSetAtom(syncActivityPanelPreviewAvailabilityAtom);
 	const syncWidthToWindow = useSetAtom(syncActivityPanelWidthToWindowAtom);
@@ -73,6 +79,11 @@ export function useActivityPanelModel({
 	const sidebarWidth = useAtomValue(sidebarWidthAtom);
 	const maxWidth = activityPanelMaxWidth(windowWidth);
 	const [sidebarCollapsed, setSidebarCollapsed] = useAtom(sidebarCollapsedAtom);
+	const availableWidth = windowWidth - (sidebarCollapsed || narrow ? 0 : sidebarWidth) - ACTIVITY_PANEL_MIN_CHAT_AREA;
+	const width =
+		explicitPreview && !standalone && splitWidth < ACTIVITY_PANEL_PREVIEW_MIN_WIDTH
+			? Math.max(splitWidth, Math.min(availableWidth, ACTIVITY_PANEL_PREVIEW_MIN_WIDTH + 160))
+			: splitWidth;
 	const widthCollapsedSidebarRef = useRef<boolean | null>(null);
 	const prevSidebarCollapsedRef = useRef(sidebarCollapsed);
 	const liveWidthRef = useRef(width);
@@ -129,13 +140,14 @@ export function useActivityPanelModel({
 	}, [definitions]);
 	const onTabChange = useCallback(
 		(next: ActivityTabKey) => {
+			if (layout?.view === "chat") layout.select("panel");
 			setTabByProject((previous) => {
 				const map = new Map(previous);
 				map.set(workspaceId, next);
 				return map;
 			});
 		},
-		[workspaceId, setTabByProject],
+		[workspaceId, setTabByProject, layout],
 	);
 	const onTabOrderChange = useCallback(
 		(keys: ActivityTabKey[]) => {
@@ -231,7 +243,7 @@ export function useActivityPanelModel({
 	 * effect 异步写回，窗口刚变宽的那一轮里它还是旧值，用旧宽度会误判成「面板不再过宽」而
 	 * 展开侧边栏，下一轮又把面板压回 openLimit——拉满态会因此被打回固定宽度。
 	 */
-	const effectiveWidth = resolveActivityPanelWidth(widthMode, windowWidth);
+	const effectiveWidth = standalone || narrow ? 0 : resolveActivityPanelWidth(widthMode, windowWidth);
 
 	useEffect(() => {
 		const openLimit = Math.max(ACTIVITY_PANEL_MIN_WIDTH, windowWidth - sidebarWidth - ACTIVITY_PANEL_MIN_CHAT_AREA);

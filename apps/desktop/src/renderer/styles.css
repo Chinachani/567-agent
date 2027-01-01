@@ -1099,3 +1099,25 @@ a {
 		animation: none;
 	}
 }
+
+/* The bundled Git tab shares its available space with the chat. Let the branch
+   switcher and sync group wrap independently at compact dock widths. */
+[data-agent567-plugin-activity-tab="git:changes"] {
+	container-type: inline-size;
+	container-name: git-activity;
+}
+
+@container git-activity (max-width: 440px) {
+	[data-agent567-plugin-activity-tab="git:changes"] .h-9:has(> .ml-auto) {
+		height: auto;
+		min-height: 2.25rem;
+		flex-wrap: wrap;
+		padding-block: 0.25rem;
+	}
+
+	[data-agent567-plugin-activity-tab="git:changes"] .h-9 > .ml-auto,
+	[data-agent567-plugin-activity-tab="git:changes"] .h-9 > .ml-auto .flex {
+		max-width: 100%;
+		flex-wrap: wrap;
+	}
+}

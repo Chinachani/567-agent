@@ -1,3 +1,5 @@
+import { isSshProjectUri } from "@567agent/ssh-transport/project-uri";
+import { useProjectLocationLabel } from "../../../../hooks/useProjectLocationLabel";
 import { ProjectGroup } from "../ProjectGroup";
 import type { ProjectsPanelModel } from "./types";
 
@@ -10,12 +12,14 @@ export function ProjectGroupsSection({
 	model,
 	scrollParent,
 }: ProjectGroupsSectionProps): JSX.Element {
+	const locationLabel = useProjectLocationLabel(model.filteredProjects.some((project) => isSshProjectUri(project.cwd)));
 	return (
 		<>
 			{model.filteredProjects.map((project) => (
 				<ProjectGroup
 					key={project.cwd}
 					project={project}
+					locationLabel={locationLabel(project.cwd)}
 					scrollParent={scrollParent}
 					sessions={model.projectSessions(project.cwd)}
 					isExpanded={model.expandedProjects.has(project.cwd)}

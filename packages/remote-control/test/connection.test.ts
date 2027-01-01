@@ -39,6 +39,35 @@ async function connectClient(
 }
 
 describe("RemoteConnection", () => {
+	it("accepts work only from a handshaken route and clears its peer identity on disconnect", async () => {
+		const attempts: RemoteTransportHandlers[] = [];
+		const connection = new RemoteConnection(
+			{
+				async connect(handlers) {
+					attempts.push(handlers);
+				},
+				async send() {},
+				async close() {},
+			},
+			{ role: "desktop", deviceId: "host", deviceName: "Host", connectionId: "route", capabilities },
+		);
+		const received: string[] = [];
+		connection.onEvent((event) => {
+			if (event.type === "remote-request") received.push(event.request.requestId);
+		});
+		await connection.connect();
+		const request = { type: "request", method: "session.list", requestId: "early" } as const;
+		attempts[0].onFrame(request);
+		attempts[0].onFrame({ type: "hello_ack", protocolVersion: 1, connectionId: "route", peerDeviceId: "phone" });
+		attempts[0].onFrame({ ...request, requestId: "live" });
+		attempts[0].onClose();
+		expect(connection.getSnapshot().peerDeviceId).toBeUndefined();
+		await connection.connect();
+		attempts[1].onFrame(request);
+		expect(received).toEqual(["live"]);
+		await connection.close();
+	});
+
 	it("releases the transport after a failed hello so the next connection can open", async () => {
 		let opened = false;
 		let failHello = true;

@@ -4,12 +4,14 @@ import { join } from "node:path";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { initializeMainMessages } from "../i18n/messages.js";
 import { ProjectCollaborationService } from "./service.js";
+import { createCollaborationStore } from "./store.js";
 
 const fake = vi.hoisted(() => ({
 	cwd: "",
 	enabled: true,
 	projectHostId: null as string | null,
 	nativeListFails: false,
+	busy: false,
 	run: vi.fn(async () => ({ status: "completed", text: "reviewed", updatedAt: 1 })),
 	catalog: vi.fn(),
 	status: vi.fn<() => Promise<{ status: string; text?: string } | null>>(async () => null),
@@ -21,7 +23,7 @@ vi.mock("../config/desktop-config-store.js", () => ({
 vi.mock("../runtime.js", () => ({
 	getSharedRuntime: () => ({
 		getSessionPath: () => join(fake.cwd, "native.jsonl"),
-		getState: () => ({ isStreaming: false }),
+		getState: () => ({ isStreaming: fake.busy }),
 		getQueueState: () => ({ entries: [] }),
 		resolveSessionAccess: async () => ({ readHistory: true, resume: true }),
 		subscribe: () => () => {},
@@ -76,6 +78,155 @@ afterEach(async () => {
 	fake.enabled = true;
 	fake.projectHostId = null;
 	fake.nativeListFails = false;
+	fake.busy = false;
+});
+
+async function collaborationFixture() {
+	fake.cwd = await mkdtemp(join(tmpdir(), "567-collaboration-controls-"));
+	vi.stubEnv("AGENT567_HOME", fake.cwd);
+	fake.catalog.mockImplementation(async (scope) => ({
+		sessions:
+			scope.client === "codex"
+				? [
+						{
+							targetId: "target",
+							selectionId: "selection",
+							displayId: "review",
+							title: "Review",
+							sendable: true,
+						},
+					]
+				: [],
+	}));
+	const service = new ProjectCollaborationService();
+	await service.registerSession({
+		sessionId: "native",
+		sessionPath: join(fake.cwd, "native.jsonl"),
+		cwd: fake.cwd,
+		listCwd: fake.cwd,
+		source: "interactive",
+	});
+	await service.update(fake.cwd, {
+		revision: 0,
+		enabled: true,
+		members: [
+			{ sessionId: "native", responsibility: "Coordinate", access: "write" },
+			{ sessionId: "external:target", responsibility: "Review", access: "read" },
+		],
+	});
+	const dispatch = (requestId: string, turn = "work") =>
+		service.dispatch("native", turn, {
+			target: "external:target",
+			objective: requestId,
+			requestId,
+		});
+	return { service, dispatch, store: createCollaborationStore(fake.cwd) };
+}
+
+it("skips only unstarted work, finishes a run with its saved result and never resends it after restart", async () => {
+	const { service, dispatch, store } = await collaborationFixture();
+	const first = await dispatch("review");
+	await vi.waitFor(async () =>
+		expect((await store.read()).tasks.some((task) => task.result === "reviewed")).toBe(true),
+	);
+	fake.busy = true;
+	const skip = await dispatch("optional");
+	const last = await dispatch("more");
+	const other = await dispatch("independent", "other");
+	await expect(service.control(fake.cwd, { action: "skip", taskId: skip.id })).rejects.toThrow();
+	await expect(service.control(fake.cwd, { action: "skip", taskId: first.id }, "desktop")).rejects.toThrow();
+	await service.control(fake.cwd, { action: "skip", taskId: skip.id }, "desktop");
+	expect((await dispatch("optional")).status).toBe("cancelled");
+	await expect(service.control(fake.cwd, { action: "continue", taskId: skip.id })).rejects.toThrow();
+	await expect(service.control(fake.cwd, { action: "finish" }, "desktop")).rejects.toThrow();
+	await expect(service.control(fake.cwd, { action: "finish", taskId: other.id }, "desktop")).rejects.toThrow();
+	const ended = await service.control(fake.cwd, { action: "finish", taskId: last.id }, "desktop");
+	expect(ended.tasks.find((task) => task.id === first.id)).toMatchObject({ status: "completed", result: "reviewed" });
+	expect(ended.tasks.find((task) => task.id === skip.id)).toMatchObject({ status: "cancelled", endReason: "skip" });
+	expect(ended.tasks.find((task) => task.id === last.id)).toMatchObject({ status: "cancelled", endReason: "finish" });
+	expect(ended.tasks.find((task) => task.id === other.id)?.status).toBe("queued");
+	await expect(dispatch("late")).rejects.toThrow();
+	await service.unregisterSession("native");
+	const reopened = new ProjectCollaborationService();
+	const recovered = await reopened.read(fake.cwd);
+	expect(recovered.config.paused).toBe(true);
+	expect(recovered.tasks.find((task) => task.id === other.id)?.status).toBe("interrupted");
+	fake.busy = false;
+	await reopened.control(fake.cwd, { action: "resume" });
+	await expect(reopened.control(fake.cwd, { action: "continue", taskId: last.id })).rejects.toThrow();
+	expect(fake.run).toHaveBeenCalledTimes(1);
+});
+
+it("persists the entire waiting chain in the desktop skip response without waking a model", async () => {
+	const { service, dispatch, store } = await collaborationFixture();
+	fake.busy = true;
+	const leaf = await dispatch("leaf");
+	await store.update((current) => ({
+		...current,
+		tasks: [
+			{ ...leaf, id: "root", requestKey: "root", status: "waiting", result: "draft" },
+			{ ...leaf, id: "middle", requestKey: "middle", status: "waiting", parentId: "root" },
+			{ ...leaf, parentId: "middle" },
+		],
+	}));
+	await service.refreshStoredProject(fake.cwd);
+	const skipped = await service.control(fake.cwd, { action: "skip", taskId: leaf.id }, "desktop");
+	expect(skipped.tasks).toMatchObject([
+		{ status: "interrupted", result: "draft" },
+		{ status: "interrupted" },
+		{ status: "cancelled", endReason: "skip" },
+	]);
+	expect((await store.read()).tasks).toEqual(skipped.tasks);
+	expect(fake.run).not.toHaveBeenCalled();
+	await service.unregisterSession("native");
+});
+
+it("stops a single run, rejects late dispatch from the same turn and allows explicit continuation", async () => {
+	const { service, dispatch } = await collaborationFixture();
+	fake.busy = true;
+	const first = await dispatch("first");
+	await dispatch("second");
+	await dispatch("separate", "another turn");
+	const stopped = await service.control(fake.cwd, { action: "stop", taskId: first.rootId }, "desktop");
+	expect(stopped.config.paused).toBe(false);
+	expect(stopped.tasks.map((task) => task.status)).toEqual(["cancelled", "cancelled", "queued"]);
+	await expect(dispatch("late")).rejects.toThrow();
+	const resumed = await service.control(fake.cwd, { action: "continue", taskId: first.id }, "desktop");
+	expect(resumed.tasks.map((task) => task.status)).toEqual(["queued", "cancelled", "queued"]);
+	expect(resumed.tasks[0].endReason).toBeUndefined();
+	expect(fake.run).not.toHaveBeenCalled();
+	await service.unregisterSession("native");
+});
+
+it("stores stop intent before abort, waits for exit and suppresses late results across restart", async () => {
+	const { service, dispatch, store } = await collaborationFixture();
+	let release!: () => void;
+	const gate = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	fake.run.mockImplementationOnce(async () => {
+		await gate;
+		return { status: "completed", text: "late", updatedAt: 2 };
+	});
+	const task = await dispatch("slow");
+	await vi.waitFor(() => expect(fake.run).toHaveBeenCalledOnce());
+	const signal = (fake.run.mock.calls[0] as unknown as [unknown, unknown, AbortSignal])[2];
+	let settled = false;
+	const stopping = service.control(fake.cwd, { action: "stop", taskId: task.id }).then(() => {
+		settled = true;
+	});
+	try {
+		await vi.waitFor(() => expect(signal.aborted).toBe(true));
+		expect(settled).toBe(false);
+		expect((await store.read()).tasks[0]).toMatchObject({ status: "running", endReason: "stop" });
+		const recovered = await new ProjectCollaborationService().read(fake.cwd);
+		expect(recovered.tasks[0]).toMatchObject({ status: "cancelled", endReason: "stop" });
+	} finally {
+		release();
+		await stopping;
+	}
+	expect((await store.read()).tasks).toMatchObject([{ status: "cancelled" }]);
+	await service.unregisterSession("native");
 });
 
 it("discovers external members, persists stable identities, dispatches and returns the result to the coordinator", async () => {
@@ -151,6 +302,9 @@ it("discovers external members, persists stable identities, dispatches and retur
 	await vi.waitFor(async () =>
 		expect((await service.read(fake.cwd)).tasks.find((task) => task.id === interrupted.id)?.status).toBe("attention"),
 	);
+	expect((await service.read(fake.cwd)).tasks.filter((task) => task.rootId === interrupted.rootId)).toHaveLength(1);
+	fake.status.mockResolvedValueOnce(null);
+	await expect(service.control(fake.cwd, { action: "continue", taskId: interrupted.id })).rejects.toThrow();
 	fake.status.mockResolvedValueOnce({ status: "unconfirmed" });
 	await expect(service.control(fake.cwd, { action: "continue", taskId: interrupted.id })).rejects.toThrow();
 	expect(fake.run).toHaveBeenCalledTimes(2);
@@ -160,6 +314,7 @@ it("discovers external members, persists stable identities, dispatches and retur
 		status: "completed",
 		result: "Recovered result",
 	});
+	expect((await service.read(fake.cwd)).tasks.find((task) => task.id === interrupted.id)?.error).toBeUndefined();
 	expect(fake.run).toHaveBeenCalledTimes(2);
 	fake.enabled = false;
 	await expect(

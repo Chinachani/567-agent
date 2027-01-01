@@ -1,6 +1,7 @@
 package org.agent567.android.core.chat
 
 import kotlinx.serialization.json.*
+import org.agent567.android.core.api.reportedCacheRead
 import org.agent567.android.core.error.Agent567Exception
 import org.agent567.android.core.model.*
 import org.agent567.android.core.net.Agent567Json
@@ -246,7 +247,13 @@ class ResponsesSseStreamParser {
     }
 
     private fun parseUsage(response: JsonObject?): TokenUsage? = (response?.get("usage") as? JsonObject)?.let {
-        TokenUsage(it.int("input_tokens"), it.int("output_tokens"), it.int("total_tokens"))
+        val input = it.int("input_tokens")
+        TokenUsage(
+            promptTokens = input,
+            completionTokens = it.int("output_tokens"),
+            totalTokens = it.int("total_tokens"),
+            cachedTokens = reportedCacheRead(input, it["input_tokens_details"], it["cached_tokens"], it["prompt_cache_hit_tokens"]),
+        )
     }
 
     private fun validToolBudgets(tools: Collection<JsonObject>): Boolean = tools.all { it.string("arguments").orEmpty().length <= 1_000_000 } &&

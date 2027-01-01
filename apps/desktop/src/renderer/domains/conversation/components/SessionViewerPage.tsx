@@ -20,7 +20,8 @@ export function SessionViewerPage(): JSX.Element {
 	const navigate = useNavigate();
 	const search = useSearch({ strict: false });
 	const isSubagent = search.origin === "subagent";
-	const teamSession = search.origin === "team" ? search.teamSession : undefined;
+	const isViewerWindow = window.agent567?.window?.isSessionViewer === true;
+	const teamSession = !isViewerWindow && search.origin === "team" ? search.teamSession : undefined;
 	const [stoppingTeam, setStoppingTeam] = useState<string | null>(null);
 	const [teamStopError, setTeamStopError] = useState<string | null>(null);
 	const [stoppedTeam, setStoppedTeam] = useState<string | null>(null);
@@ -137,9 +138,10 @@ export function SessionViewerPage(): JSX.Element {
 	);
 
 	useEffect(() => {
+		if (isViewerWindow) return;
 		setHeaderRight(header);
 		return () => setHeaderRight(null);
-	}, [header, setHeaderRight]);
+	}, [header, isViewerWindow, setHeaderRight]);
 
 	return (
 		<SessionViewerPageView
@@ -169,7 +171,7 @@ export function SessionViewerPage(): JSX.Element {
 				/>
 			}
 			activityPanel={
-				model.isKnowledge ? (
+				isViewerWindow ? null : model.isKnowledge ? (
 					<ActivityPanel workspace={workspace} enablePluginTabs={false} knowledgeHistory />
 				) : (
 					<ActivityPanel workspace={workspace} enablePluginTabs={false} deliveryIndex={model.deliveryIndex} />

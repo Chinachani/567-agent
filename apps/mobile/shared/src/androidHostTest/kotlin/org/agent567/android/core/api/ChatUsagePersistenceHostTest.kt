@@ -29,7 +29,7 @@ class ChatUsagePersistenceHostTest {
         Dispatchers.setMain(uiDispatcher)
         var mode = "tail"
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        val usage = """{"prompt_tokens":11,"completion_tokens":22,"total_tokens":33}"""
+        val usage = """{"prompt_tokens":11,"completion_tokens":22,"total_tokens":33,"prompt_cache_hit_tokens":5}"""
         server.createContext("/") { request ->
             val chat = request.requestURI.path == "/v1/chat/completions"
             val body = when {
@@ -74,12 +74,14 @@ class ChatUsagePersistenceHostTest {
                 }.messages.last { it.role == ChatRole.Assistant }
                 assertEquals("Answer", response.content)
                 assertEquals(33, response.usage?.totalTokens, variant)
+                assertEquals(45, response.usage?.cacheHitPercent, variant)
                 vm.openChat(null)
                 vm.openChat(session.id)
                 val reopened = withTimeout(20_000) { vm.state.first { it.currentSessionId == session.id && it.messages.any { msg -> msg.id == response.id && msg.status == MessageStatus.Complete } } }
                 assertEquals(33, reopened.messages.single { it.id == response.id }.usage?.totalTokens, variant)
                 val reloaded = SettingsSessionStore(settings, Dispatchers.IO).getMessages(session.id).last()
                 assertEquals(33, reloaded.usage?.totalTokens, variant)
+                assertEquals(5, reloaded.usage?.cachedTokens, variant)
             }
         } finally {
             // Child finally blocks can resume on Main; finish them before resetting it.

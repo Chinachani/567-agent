@@ -39,6 +39,7 @@ import {
 	type FrameWheel,
 	type SelectedElementPayload,
 } from "./bridge-client";
+import { bindCanvasWheel } from "./canvas-wheel";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { CanvasDotGlow } from "./CanvasDotGlow";
 import { ControlBar, type CanvasTool } from "./ControlBar";
@@ -979,12 +980,7 @@ export function DesignCanvas({
 	useEffect(() => {
 		const container = containerRef.current;
 		if (!container) return;
-		const onWheel = (event: WheelEvent): void => {
-			event.preventDefault();
-			view.applyWheel(event);
-		};
-		container.addEventListener("wheel", onWheel, { passive: false });
-		return () => container.removeEventListener("wheel", onWheel);
+		return bindCanvasWheel(container, view.applyWheel);
 	}, [view.applyWheel]);
 
 	/**

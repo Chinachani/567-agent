@@ -5,6 +5,9 @@ import { onIpcEvent, onIpcVoidEvent } from "./helper.js";
 export function createAbilitiesApi(ipc: IpcRenderer): Pick<DesktopApi, "abilities"> {
 	return {
 		abilities: {
+			inspectGitHub: (id, address) => ipc.invoke("vetta:abilities:inspect-github", id, address),
+			installGitHub: (id, key) => ipc.invoke("vetta:abilities:install-github", id, key),
+			discardGitHub: (id) => ipc.invoke("vetta:abilities:discard-github", id),
 			getLedger: () => ipc.invoke("vetta:abilities:get-ledger"),
 			listLocalPresentations: () => ipc.invoke("vetta:abilities:list-local-presentations"),
 			recordMcpInstall: (runtimeName, version, metadata) =>

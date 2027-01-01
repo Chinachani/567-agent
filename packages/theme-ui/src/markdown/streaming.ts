@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { HastElement, HastRoot, HastText } from "./nodes";
 import { planReveal, STREAMING_SETTLE_MS, STREAMING_STALL_FLUSH_MS, splitStreamingSegments } from "./streaming-reveal";
 
+// Long replies and large deltas bypass phrase replay, including when reopening a live session.
+export const BATCHED_REPLY_LENGTH = 1024;
 const WHITESPACE_ONLY = /^\s+$/;
 
 /** 把流式尾块的正文按短语包成 `.streaming-chunk`，新 mount 的片段由 CSS 淡入。 */
@@ -59,6 +61,8 @@ function clearTimeoutRef(ref: { current: number | null }): void {
  * 从未作为尾块流式过的实例（历史消息、产品故事等由宿主自己驱动逐字的场景）直接镜像 `text`。
  */
 export function useStreamingDisplayText(text: string, active: boolean): StreamingDisplayState {
+	const batched = text.length >= BATCHED_REPLY_LENGTH;
+	active = active && !batched;
 	const [displayText, setDisplayText] = useState(() => (active ? "" : text));
 	const [animateChunks, setAnimateChunks] = useState(active);
 	const displayRef = useRef(active ? "" : text);
@@ -121,7 +125,7 @@ export function useStreamingDisplayText(text: string, active: boolean): Streamin
 		if (active) streamedRef.current = true;
 
 		const shown = displayRef.current;
-		if (!streamedRef.current || !text.startsWith(shown)) {
+		if (batched || !streamedRef.current || !text.startsWith(shown)) {
 			// 从未流式过，或宿主改写了已显示内容（不是追加）：直接对齐，不做节奏。
 			clearTimeoutRef(revealTimerRef);
 			clearTimeoutRef(stallTimerRef);
@@ -146,7 +150,8 @@ export function useStreamingDisplayText(text: string, active: boolean): Streamin
 			}, STREAMING_STALL_FLUSH_MS);
 		}
 		scheduleReveal();
-	}, [text, active, scheduleReveal]);
+	}, [text, active, scheduleReveal, batched]);
 
+	if (batched || !text.startsWith(displayText)) return { displayText: text, animateChunks: false };
 	return { displayText, animateChunks };
 }

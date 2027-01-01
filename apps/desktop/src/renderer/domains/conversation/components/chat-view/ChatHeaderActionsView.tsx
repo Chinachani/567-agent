@@ -1,6 +1,9 @@
 import type { OpenTerminalEntry } from "@domains/bottom-panel/hooks/useOpenTerminal";
 import type { BottomPanelToggle } from "@domains/bottom-panel/hooks/useBottomPanelToggle";
 import { ConversationHeaderActions } from "@domains/header-actions/ConversationHeaderActions";
+import { openSessionWindow } from "@shared/lib/open-session-window";
+import { activeSessionAtom } from "@shared/store/atoms";
+import { useStore } from "jotai";
 import { useNavigate } from "@tanstack/react-router";
 import { ChatHeaderActions, type HeaderActionBarItem } from "@vetta-org/theme-ui/chat";
 import { ExpertHandoffDialog } from "./ExpertHandoffDialog";
@@ -28,6 +31,7 @@ export function ChatHeaderActionsView({
 	const { t } = useTranslation("chat");
 	const { t: expertT } = useTranslation("agent-teams");
 	const navigate = useNavigate();
+	const store = useStore();
 	const [handoff, setHandoff] = useState(false);
 	const builtins = useMemo(() => {
 		const items: HeaderActionBarItem[] = [];
@@ -65,6 +69,18 @@ export function ChatHeaderActionsView({
 		});
 		if (sessionId) {
 			items.push({
+				key: "builtin:session-window",
+				title: t("workbenchLayout.popOut"),
+				icon: <span className="icon-[solar--window-frame-linear] size-4" />,
+				behavior: {
+					type: "click",
+					onClick: () => {
+						const session = store.get(activeSessionAtom);
+						if (session?.sessionPath === sessionId) void openSessionWindow(session.listCwd ?? session.cwd, sessionId);
+					},
+				},
+			});
+			items.push({
 				key: "builtin:usage-log",
 				title: t("header.usageLog", "会话使用日志"),
 				icon: <span className="icon-[solar--chart-square-linear] size-4" />,
@@ -83,7 +99,7 @@ export function ChatHeaderActionsView({
 			behavior: { type: "click", onClick: () => setHandoff(true) },
 		});
 		return items;
-	}, [actions, model, sessionId, terminal, bottomPanel, t, expertT, navigate]);
+	}, [actions, model, sessionId, terminal, bottomPanel, t, expertT, navigate, store]);
 	return (
 		<>
 			{handoff && <ExpertHandoffDialog onClose={() => setHandoff(false)} />}

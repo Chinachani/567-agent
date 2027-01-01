@@ -4,6 +4,7 @@ import { ResourceMenu } from "./ResourceMenu";
 import { ArtifactFiles, artifactFiles } from "./ArtifactFiles";
 import { MarkdownHostProvider } from "./host";
 import type { MarkdownHost } from "./host";
+import { rehypeMarkdownLayout, tableColumn } from "./layout";
 import { MarkdownImage } from "./MarkdownImage";
 import { createContext, memo, useContext, useMemo, useRef } from "react";
 import type { JSX } from "react";
@@ -29,7 +30,7 @@ import { SkillTypeIcon } from "../skills/skill-icon";
 import { InlineTokenChip } from "./InlineTokenChip";
 import { WebsiteIcon } from "./WebsiteIcon";
 import { chatUrlTransform, classifyMarkdownLink, normalizeLocalFileLinksInMarkdown } from "./markdown-link";
-import { useStreamingDisplayText, rehypeStreamingChunks } from "./streaming";
+import { BATCHED_REPLY_LENGTH, useStreamingDisplayText, rehypeStreamingChunks } from "./streaming";
 import {
 	INLINE_TOKEN_TAG,
 	rehypeInlineTokens,
@@ -104,6 +105,7 @@ const MarkdownDocument = memo(function MarkdownDocument({
 	const hasStructuredAnnotations = inlineTokens?.annotations !== undefined;
 	const rehypePlugins = useMemo(() => {
 		const plugins: NonNullable<Options["rehypePlugins"]> = [...(definition.rehypePlugins ?? [])];
+		plugins.push(rehypeMarkdownLayout);
 		if (animateChunks) plugins.push(rehypeStreamingChunks);
 		if (inlineTokens && !hasStructuredAnnotations) plugins.push(() => rehypeInlineTokens(inlineTokens.parse));
 		return plugins.length > 0 ? plugins : undefined;
@@ -172,30 +174,25 @@ export const MarkdownContent = memo(function MarkdownContent({
 	const definition = definitionOverride ?? inheritedDefinition;
 	const definitionRef = useRef(definition);
 	definitionRef.current = definition;
+	// Coalesce before scanning task wrappers, splitting documents or starting rich renderers.
+	const batched = !inlineTokens && text.length >= BATCHED_REPLY_LENGTH;
+	const batch = useRenderSnapshot(
+		text,
+		true,
+		isStreamingTail && batched,
+		text.length >= 50_000 ? 320 : text.length >= 4096 ? 120 : 80,
+	);
+	// A replacement belongs on screen immediately, even if an append is still queued.
+	const snapshot = text.startsWith(batch) ? batch : text;
 	const notificationLabel = labels.backgroundTask;
 	const projectedText = useMemo(
-		() => (!inlineTokens && notificationLabel ? projectTaskNotifications(text, notificationLabel) : text),
-		[text, inlineTokens, notificationLabel],
+		() => (!inlineTokens && notificationLabel ? projectTaskNotifications(snapshot, notificationLabel) : snapshot),
+		[snapshot, inlineTokens, notificationLabel],
 	);
 	const { displayText, animateChunks } = useStreamingDisplayText(projectedText, isStreamingTail);
 	const frozenBlocksRef = useRef(false);
 	if (isStreamingTail && !inlineTokens) frozenBlocksRef.current = true;
-	const splitDocuments = frozenBlocksRef.current && !inlineTokens;
-	const candidateSplit = useMemo(
-		() => (splitDocuments ? splitStableMarkdownBlocks(displayText) : null),
-		[displayText, splitDocuments],
-	);
-	const tailLength = (candidateSplit?.tail ?? displayText).length;
-	const renderInterval = tailLength >= 50_000 ? 400 : tailLength >= 12_000 ? 200 : 0;
-	const previousText = useRef(displayText);
-	const replaced = !displayText.startsWith(previousText.current);
-	previousText.current = displayText;
-	const renderText = useRenderSnapshot(
-		displayText,
-		true,
-		isStreamingTail && renderInterval > 0 && !replaced,
-		renderInterval,
-	);
+	const splitDocuments = (frozenBlocksRef.current || batched) && !inlineTokens;
 
 	const labelsRef = useRef(labels);
 	const getFileIconClassRef = useRef(getFileIconClass);
@@ -240,7 +237,16 @@ export const MarkdownContent = memo(function MarkdownContent({
 				</ol>
 			),
 			li: ({ children }) => <li>{children}</li>,
-			img: ({ src, alt, title }) => <MarkdownImage src={src} alt={alt} title={title} labels={labelsRef.current} />,
+			img: ({ src, alt, title, node }) => (
+				<MarkdownImage
+					inline={node?.properties.dataInlineImage === true}
+					linked={node?.properties.dataLinked === true}
+					src={src}
+					alt={alt}
+					title={title}
+					labels={labelsRef.current}
+				/>
+			),
 			code: function MarkdownCode({ className: codeClassName, children }) {
 				const live = useContext(MarkdownCodeLiveContext);
 				const raw = String(children);
@@ -272,6 +278,7 @@ export const MarkdownContent = memo(function MarkdownContent({
 			table: ({ children }) => (
 				<MarkdownTable
 					labels={{
+						...labelsRef.current.table,
 						copy: labelsRef.current.copyTable ?? labelsRef.current.copy,
 						copied: labelsRef.current.copied,
 					}}
@@ -283,8 +290,16 @@ export const MarkdownContent = memo(function MarkdownContent({
 			tbody: ({ children }) => <MarkdownTableBody>{children}</MarkdownTableBody>,
 			tr: ({ children }) => <MarkdownTableRow>{children}</MarkdownTableRow>,
 			// style 透传：remark-gfm 把 GFM 的列对齐（`|---:|`）写在这里。
-			th: ({ children, style }) => <MarkdownTableHeaderCell style={style}>{children}</MarkdownTableHeaderCell>,
-			td: ({ children, style }) => <MarkdownTableCell style={style}>{children}</MarkdownTableCell>,
+			th: ({ children, style, node }) => (
+				<MarkdownTableHeaderCell column={tableColumn(node?.properties.dataColumn)} style={style}>
+					{children}
+				</MarkdownTableHeaderCell>
+			),
+			td: ({ children, style, node }) => (
+				<MarkdownTableCell column={tableColumn(node?.properties.dataColumn)} style={style}>
+					{children}
+				</MarkdownTableCell>
+			),
 			hr: () => <hr className="my-3 border-border" />,
 			a: ({ href, children }) => {
 				const kind = classifyMarkdownLink(href);
@@ -396,7 +411,12 @@ export const MarkdownContent = memo(function MarkdownContent({
 					if (!member) return <>{`@${handle}`}</>;
 					return (
 						<InlineTokenChip
-							iconNode={<span aria-hidden="true" className="icon-[solar--user-rounded-linear] h-3 w-3 rounded-full bg-muted text-foreground" />}
+							iconNode={
+								<span
+									aria-hidden="true"
+									className="icon-[solar--user-rounded-linear] h-3 w-3 rounded-full bg-muted text-foreground"
+								/>
+							}
 							label={`@${member.label || handle}`}
 							title={member.meta ? `${member.label || handle} · ${member.meta}` : handle}
 							tone="member"
@@ -431,14 +451,13 @@ export const MarkdownContent = memo(function MarkdownContent({
 
 	// 切块一旦启用就保持到实例卸载：流式结束时 `animateChunks` 要等 settle 才关，若此刻把
 	// 已冻结块并回单一文档，已上屏的节点会整段重挂并再包成 `.streaming-chunk` 重放淡入。
-	// 稳定块只按已闭合的顶层围栏切分，分块与整篇渲染结果一致，因此结束后不需要再合并。
+	// 遇到跨块脚注时保留整篇解析，保证编号和引用一致。
 	const split = useMemo(
-		() =>
-			renderText === displayText ? candidateSplit : splitDocuments ? splitStableMarkdownBlocks(renderText) : null,
-		[renderText, displayText, candidateSplit, splitDocuments],
+		() => (splitDocuments ? splitStableMarkdownBlocks(displayText) : null),
+		[displayText, splitDocuments],
 	);
 	const committed = split?.committed ?? [];
-	const tail = split ? split.tail : renderText;
+	const tail = split ? split.tail : displayText;
 	const showTail = !split || tail.length > 0 || committed.length === 0;
 
 	return (

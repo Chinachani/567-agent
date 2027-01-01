@@ -10,10 +10,11 @@ class ResponsesSseParserTest {
         val parser = ResponsesSseStreamParser()
         assertTrue(parser.event("""{"type":"response.function_call_arguments.delta","delta":"partial"}""").isEmpty())
         assertTrue(parser.event("""{"type":"response.output_item.done","output_index":0,"item":$tool}""").isEmpty())
-        val events = parser.event("""{"type":"response.completed","response":{"status":"completed","output":[$tool],"usage":{"input_tokens":20,"output_tokens":4,"total_tokens":24}}}""")
+        val events = parser.event("""{"type":"response.completed","response":{"status":"completed","output":[$tool],"usage":{"input_tokens":20,"output_tokens":4,"total_tokens":24,"cached_tokens":5}}}""")
         assertEquals(1, events.filterIsInstance<ChatStreamEvent.Tool>().size)
         assertEquals("call-1", events.filterIsInstance<ChatStreamEvent.Tool>().single().toolCallId)
         assertEquals(24, events.filterIsInstance<ChatStreamEvent.Finished>().single().usage?.totalTokens)
+        assertEquals(25, events.filterIsInstance<ChatStreamEvent.Finished>().single().usage?.cacheHitPercent)
         assertEquals(ChatStreamEvent.Done, events.last())
         assertTrue(parser.event("""{"type":"response.completed","response":{"status":"completed","output":[$tool]}}""").isEmpty())
     }

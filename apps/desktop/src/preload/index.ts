@@ -34,12 +34,15 @@ import { createThemesApi } from "./apis/themes.js";
 import { createUiZoomApi } from "./apis/ui-zoom.js";
 import { createWebhookApi } from "./apis/webhook.js";
 import { createHostAccessGate } from "./host-access.js";
+import { sessionViewerApi } from "./session-viewer-api.js";
 import { createUserActivityReporter, USER_ACTIVITY_CHANNEL } from "./user-activity.js";
 
 const reportUserActivity = createUserActivityReporter(() => ipcRenderer.send(USER_ACTIVITY_CHANNEL)).report;
 
-for (const eventName of ["keydown", "mousedown", "mousemove", "touchstart", "wheel"] as const) {
-	window.addEventListener(eventName, reportUserActivity, { capture: true, passive: true });
+if (!process.argv.includes("--agent567-session-viewer")) {
+	for (const eventName of ["keydown", "mousedown", "mousemove", "touchstart", "wheel"] as const) {
+		window.addEventListener(eventName, reportUserActivity, { capture: true, passive: true });
+	}
 }
 
 const rawApi: Omit<DesktopApi, "hostAccess"> = {
@@ -77,8 +80,8 @@ const rawApi: Omit<DesktopApi, "hostAccess"> = {
 	...create567Api(ipcRenderer),
 };
 
-const hostGate = createHostAccessGate(rawApi);
-const api: DesktopApi = {
+const hostGate = createHostAccessGate(rawApi.window.isSessionViewer ? sessionViewerApi(rawApi) : rawApi);
+const api = {
 	hostAccess: hostGate.hostAccess,
 	...hostGate.api,
 };

@@ -1,7 +1,6 @@
 import { resolveReasoning } from "@shared/components/ModelSelect/resolveReasoning";
-import { type ModelOption, useModelOptions } from "@shared/components/ModelSelect/useModelOptions";
+import type { ModelOption } from "@shared/components/ModelSelect/useModelOptions";
 import { isValidReasoningLevel, useModelPickerModel } from "@shared/components/ModelSelect/useModelPickerModel";
-import { isNonChatModelKey } from "@shared/lib/chat-model";
 import {
 	activeSessionAtom,
 	modelSupportsImagesAtom,
@@ -56,9 +55,6 @@ export function useModelSelectorModel({
 	const selectedModel = scope ? scope.modelKey : globalSelectedModel;
 	const activeSession = useAtomValue(activeSessionAtom);
 	const setModelSupportsImages = useSetAtom(modelSupportsImagesAtom);
-	const { config, nonChatKeys } = useModelOptions();
-	const selectedIsNonChat =
-		selectedModel !== null && (nonChatKeys.has(selectedModel) || isNonChatModelKey(selectedModel, config));
 
 	const handleModelSelect = useCallback(
 		(key: string | null, option: ModelOption | null) => {
@@ -90,12 +86,12 @@ export function useModelSelectorModel({
 	);
 
 	const picker = useModelPickerModel({
-		value: selectedIsNonChat ? null : selectedModel,
+		value: selectedModel,
 		onChange: handleModelSelect,
 		reasoning,
 		filterModel: isChatModel,
 	});
-	const { options, globalDefaultKey, catalogOption, resolvedReasoning } = picker;
+	const { options, globalDefaultKey, catalogOption, resolvedReasoning, nonChatSelection: selectedIsNonChat } = picker;
 
 	// Auto-apply the configured default model when nothing is selected yet.
 	useEffect(() => {

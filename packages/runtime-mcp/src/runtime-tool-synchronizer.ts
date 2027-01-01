@@ -4,6 +4,7 @@ import { MCP_RUNTIME_OBSERVATION } from "./observations.js";
 
 export interface McpRuntimeToolBinding {
 	readonly tool: RuntimeToolDefinition;
+	readonly pinned?: boolean;
 	/** Source-owned server identity; absent legacy bindings cannot satisfy an explicit server allow list. */
 	readonly serverName?: string;
 	/** 标识该工具当前实现绑定；相同名称但绑定变化时必须替换 Registry entry。 */
@@ -36,6 +37,7 @@ export interface McpRuntimeToolRegistry {
 
 export interface McpRuntimeToolDescriptor {
 	readonly name: string;
+	readonly pinned?: boolean;
 	readonly description: string;
 	readonly serverName?: string;
 }
@@ -155,9 +157,10 @@ export class McpRuntimeToolSynchronizer {
 		}
 		this.currentView = Object.freeze({ tools: Object.freeze([...view.tools]) });
 
-		const descriptors = view.tools.map(({ tool, serverName }) =>
+		const descriptors = view.tools.map(({ tool, serverName, pinned }) =>
 			Object.freeze({
 				name: tool.name,
+				...(pinned ? { pinned: true } : {}),
 				description: tool.description,
 				...(serverName === undefined ? {} : { serverName }),
 			}),
@@ -189,6 +192,7 @@ function sameDescriptors(
 		current.every(
 			(tool, index) =>
 				tool.name === next[index]?.name &&
+				tool.pinned === next[index]?.pinned &&
 				tool.description === next[index]?.description &&
 				tool.serverName === next[index]?.serverName,
 		)

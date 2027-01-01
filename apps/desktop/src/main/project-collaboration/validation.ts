@@ -46,6 +46,7 @@ const TASK_KEYS = new Set([
 	"access",
 	"objective",
 	"status",
+	"endReason",
 	"createdAt",
 	"startedAt",
 	"finishedAt",
@@ -159,6 +160,18 @@ function validateTask(value: unknown): ProjectCollaborationTask {
 	if (!STATUS_VALUES.has(value.status as CollaborationTaskStatus)) {
 		throw new Error("Invalid project collaboration task status");
 	}
+	const reason = value.endReason;
+	if (reason !== undefined) {
+		if (reason !== "stop" && reason !== "skip" && reason !== "finish") throw new Error("Invalid task end reason");
+		if (reason === "skip" && (value.startedAt !== undefined || value.status !== "cancelled"))
+			throw new Error("Invalid skipped task");
+		if (
+			value.status !== "running" &&
+			value.status !== "cancelled" &&
+			!(reason === "finish" && value.status === "completed")
+		)
+			throw new Error("Invalid ended task status");
+	}
 	for (const field of ["createdAt", "startedAt", "finishedAt", "reviewRound"] as const) {
 		if (!Object.hasOwn(value, field) && field !== "createdAt" && field !== "reviewRound") continue;
 		const candidate = value[field];
@@ -190,6 +203,7 @@ function validateTask(value: unknown): ProjectCollaborationTask {
 		access: value.access as CollaborationAccess,
 		objective: value.objective,
 		status: value.status as CollaborationTaskStatus,
+		...(reason === undefined ? {} : { endReason: reason }),
 		createdAt: value.createdAt as number,
 		...(value.startedAt === undefined ? {} : { startedAt: value.startedAt as number }),
 		...(value.finishedAt === undefined ? {} : { finishedAt: value.finishedAt as number }),

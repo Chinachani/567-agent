@@ -43,10 +43,15 @@ function mapBrowserError(error: unknown): never {
 	throw new CapabilityError(code, error.message, { cause: error });
 }
 
-async function executeBrowser<Output>(operation: () => Promise<Output>, signal: AbortSignal): Promise<Output> {
+async function executeBrowser<Output>(
+	operation: () => Promise<Output>,
+	signal: AbortSignal,
+	onDiscard?: (output: Output) => Promise<void>,
+): Promise<Output> {
 	assertNotAborted(signal);
 	try {
 		const output = await operation();
+		if (signal.aborted) await onDiscard?.(output);
 		assertNotAborted(signal);
 		return output;
 	} catch (error) {
@@ -74,7 +79,15 @@ export function registerDesktopBrowserProvider(
 		}),
 		bindCapability(FOUNDATION_BROWSER_CAPABILITIES.SESSION_CREATE, {
 			execute: async (input, context) =>
-				executeBrowser(() => service.createSession(input, context.signal), context.signal),
+				executeBrowser(
+					() => service.createSession(input, context.signal),
+					context.signal,
+					async (session) => {
+						// An aborted create never reaches the adapter. Persistent profiles may have another owner.
+						if (session.profile.type === "ephemeral")
+							await service.closeSession({ namespace: input.namespace, sessionId: session.id });
+					},
+				),
 		}),
 		bindCapability(FOUNDATION_BROWSER_CAPABILITIES.SESSION_GET, {
 			execute: async (input, context) =>

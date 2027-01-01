@@ -6,6 +6,8 @@ import {
 	activityPanelResizingAtom,
 	activityPanelWidthAtom,
 	activityPanelWidthModeAtom,
+	closeInlineFilePreviewAtom,
+	openInlineFilePreviewAtom,
 	setActivityPanelWidthAtom,
 	sidebarCollapsedAtom,
 } from "@shared/store/atoms";
@@ -152,4 +154,36 @@ it("面板拖动期间只同步离散阈值，结束时才提交并持久化最�
 	expect(store.get(activityPanelWidthAtom)).toBe(540);
 	expect(store.get(activityPanelResizingAtom)).toBe(false);
 	expect(localStorage.getItem("agent567-activity-panel-width")).toBe("540");
+});
+
+it("borrows space for explicit previews without hiding the sidebar or persisting the borrowed width", () => {
+	const store = createStore();
+	store.set(activityPanelOpenAtom, true);
+	store.set(activityPanelWidthAtom, 360);
+	const widths: number[] = [];
+	function Probe() {
+		const { model } = useActivityPanelModel({
+			cwd: null,
+			workspaceId: "preview",
+			definitions: [],
+			metaById: new Map(),
+		});
+		widths.push(model.width);
+		return null;
+	}
+	act(() => {
+		root = createRoot(container as HTMLDivElement);
+		root.render(createElement(Provider, { store }, createElement(Probe)));
+	});
+	act(() => store.set(openInlineFilePreviewAtom, { name: "a.md", path: "/a.md" }));
+	expect(widths.at(-1)).toBeGreaterThanOrEqual(520);
+	act(() => {
+		setWindowWidth(1024);
+		window.dispatchEvent(new Event("resize"));
+	});
+	expect(widths.at(-1)).toBe(1024 - 220 - 384);
+	expect(store.get(sidebarCollapsedAtom)).toBe(false);
+	act(() => store.set(closeInlineFilePreviewAtom));
+	expect(widths.at(-1)).toBe(360);
+	expect(localStorage.getItem("agent567-activity-panel-width")).toBe("360");
 });

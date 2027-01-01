@@ -17,6 +17,7 @@ import { useAtom, useAtomValue, useSetAtom } from "jotai";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useProjectCollaborationModel } from "./useProjectCollaborationModel";
+import { useProjectLocationLabel } from "./useProjectLocationLabel";
 
 type SaveStatus = "idle" | "saving" | "saved" | "error";
 
@@ -151,7 +152,10 @@ export function useProjectDetailPageModel(): ProjectDetailPageModel {
 		return () => setHeaderTitleHidden(false);
 	}, [setHeaderTitleHidden]);
 
-	const displayName = project?.name ?? pathBasename(decodedCwd);
+	const locationLabel = useProjectLocationLabel(isRemote);
+	const location = locationLabel(decodedCwd);
+	const name = project?.name && project.name !== decodedCwd ? project.name : pathBasename(decodedCwd);
+	const displayName = isRemote ? t("detail.remoteTitle", { name, location }) : name;
 	const isBatch = !!batchProject;
 	const projectTypeKey = getProjectTypeKey(project);
 	const projectTypeLabel = projectTypeKey ? t(projectTypeKey) : null;
@@ -212,7 +216,7 @@ export function useProjectDetailPageModel(): ProjectDetailPageModel {
 		},
 		content,
 		createdAtLabel: createdAt ? formatDate(createdAt, dateLocale) : null,
-		cwd: decodedCwd,
+		cwd: location,
 		decodedCwd,
 		displayName,
 		editorFocused,

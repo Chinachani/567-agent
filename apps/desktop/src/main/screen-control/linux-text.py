@@ -1,6 +1,7 @@
 """Inspect one focused field or insert one approved string. Never read its contents."""
 import hashlib
 import json
+import re
 import sys
 import time
 
@@ -53,6 +54,8 @@ def focused_field(window):
         state = node.get_state_set()
         if state.contains(Atspi.StateType.DEFUNCT):
             continue
+        if node.get_role() == Atspi.Role.PASSWORD_TEXT:
+            continue
         if state.contains(Atspi.StateType.FOCUSED):
             if field is not None:
                 return None
@@ -72,6 +75,9 @@ def inspect_field(field):
     if role not in (Atspi.Role.TEXT, Atspi.Role.ENTRY):
         return 'blocked'
     if not all(states.contains(getattr(Atspi.StateType, name)) for name in required):
+        return 'blocked'
+    label = f'{field.get_name()} {field.get_description()}'
+    if re.search(r'password|passcode|passphrase|secret|token|api[ _-]?key|one[ _-]?time|\b(otp|pin|cvv|cvc)\b|card[ _-]?number|密码|口令|验证码|密钥|银行卡|安全码', label, re.I):
         return 'blocked'
     if 'Text' not in field.get_interfaces() or field.get_n_selections() != 0:
         return 'blocked'
@@ -95,7 +101,9 @@ def process(request):
         native = x11_window()
         if not native or not native.get_pid() or native.get_pid() != window.get_process_id():
             return 'blocked'
-        window_id += '/' + str(native.get_xid())
+        if request['focus'] != str(native.get_xid()):
+            return 'blocked'
+        window_id += '/' + request['focus']
     field = focused_field(window)
     if field is None:
         return 'blocked'
@@ -104,7 +112,11 @@ def process(request):
         return metrics
     caret, length = metrics
     editable = 'EditableText' in field.get_interfaces()
-    marker = f'{window_id}/{identity(field)}/{caret}/{length}'
+    # Undo only the expected caret and length advance when checking physical typing.
+    inserted = request.get('inserted', 0)
+    if not 0 <= inserted <= caret:
+        return 'blocked'
+    marker = f'{window_id}/{identity(field)}/{caret - inserted}/{length - inserted}'
     token = hashlib.sha256(marker.encode()).hexdigest()
     if not editable:
         return 'blocked' if 'text' in request else 'latin:' + token

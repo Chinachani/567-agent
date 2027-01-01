@@ -1,3 +1,5 @@
+import { Button } from "@shared/components/ui/button";
+import { useWorkbenchLayout } from "../../hooks/useWorkbenchLayout";
 import { TabBar } from "@shared/components/ui/tab-bar";
 import type { ActivityTabKey } from "@shared/lib/project-profile";
 import { ActivityPanel as ActivityPanelPrimitive } from "@vetta-org/theme-ui/activity";
@@ -22,6 +24,13 @@ export function ActivityPanelView({
 }: ActivityPanelViewProps): JSX.Element {
 	const { t } = useTranslation("project");
 	const removeLabel = t("tabPicker.hideTab");
+	const { t: chatT } = useTranslation("chat");
+	const layout = useWorkbenchLayout();
+	const standalone = layout != null && layout.view !== "split";
+	const chatActive = layout?.view === "chat";
+	const floating = layout?.view === "floating";
+	const layoutLabel = standalone ? chatT("workbenchLayout.split") : chatT("workbenchLayout.expand");
+	const floatLabel = floating ? chatT("workbenchLayout.hide") : chatT("workbenchLayout.float");
 	// A closed docked panel must not keep its measurement-heavy visual tree alive.
 	// Floating tabs are independent windows and remain mounted below.
 	const renderDockedPanel = model.isOpen;
@@ -33,7 +42,7 @@ export function ActivityPanelView({
 					items={model.tabItems}
 					activateOnFileDragHover
 					listRef={model.mainTabListRef}
-					value={model.activeTab}
+					value={chatActive ? null : model.activeTab}
 					onChange={actions.onTabChange}
 					onTabDragStart={model.narrowSheet ? undefined : actions.onTabDragStart}
 					onTabDragMove={model.narrowSheet ? undefined : actions.onTabDragMove}
@@ -60,13 +69,50 @@ export function ActivityPanelView({
 
 	const panelBody = renderDockedPanel ? (
 		<>
-			{tabBar || tabPicker ? (
-				<ActivityPanelPrimitive.Header>
+			{tabBar || tabPicker || layout ? (
+				<ActivityPanelPrimitive.Header className={standalone ? "no-drag h-10 items-center" : "no-drag"}>
+					{layout && standalone && (
+						<Button
+							size="sm"
+							variant="ghost"
+							aria-pressed={chatActive}
+							className="shrink-0 gap-1 aria-pressed:bg-accent"
+							onClick={() => layout.select("chat")}
+						>
+							<span className="icon-[solar--chat-round-line-linear] size-4" />
+							{chatT("workbenchLayout.chat")}
+						</Button>
+					)}
 					{tabBar}
 					{tabPicker}
+					{layout && standalone && !chatActive && (
+						<Button
+							variant="ghost"
+							size="icon-sm"
+							title={floatLabel}
+							aria-label={floatLabel}
+							aria-pressed={floating}
+							className="shrink-0 aria-pressed:bg-accent"
+							onClick={() => layout.select(floating ? "panel" : "floating")}
+						>
+							<span className="icon-[solar--chat-square-linear] size-4" />
+						</Button>
+					)}
+					{layout && (
+						<Button
+							variant="ghost"
+							size="icon-sm"
+							className="shrink-0"
+							title={layoutLabel}
+							aria-label={layoutLabel}
+							onClick={() => layout.select(standalone ? "split" : "panel")}
+						>
+							<span className={standalone ? "icon-[solar--sidebar-minimalistic-linear] size-4" : "icon-[solar--full-screen-linear] size-4"} />
+						</Button>
+					)}
 				</ActivityPanelPrimitive.Header>
 			) : null}
-			<Frame>
+			<Frame className={chatActive ? "hidden" : undefined}>
 				<ActivityPanelPrimitive.Body ref={model.panelRef}>
 					<div ref={registerDockedOutlet} className="flex min-h-0 flex-1 flex-col" />
 				</ActivityPanelPrimitive.Body>
@@ -89,9 +135,9 @@ export function ActivityPanelView({
 				onResize={actions.onResize}
 				onResizeEnd={actions.onResizeEnd}
 			>
-				<ActivityPanelPrimitive.Desktop present={!model.narrowSheet}>
-					<ActivityPanelPrimitive.Surface>{panelBody}</ActivityPanelPrimitive.Surface>
-					<ActivityPanelPrimitive.ResizeHandle />
+				<ActivityPanelPrimitive.Desktop present={!model.narrowSheet} style={standalone ? { width: "100%" } : undefined}>
+					<ActivityPanelPrimitive.Surface style={standalone ? { width: "100%" } : undefined}>{panelBody}</ActivityPanelPrimitive.Surface>
+					{!standalone && <ActivityPanelPrimitive.ResizeHandle />}
 				</ActivityPanelPrimitive.Desktop>
 				<ActivityPanelPrimitive.Sheet present={model.bottomSheet}>
 					{panelBody}
@@ -119,7 +165,7 @@ export function ActivityPanelView({
 						dockedOutlet={dockedOutlet}
 						Frame={Frame}
 						floating={floating}
-						isActiveDocked={floating === null && tab.id === model.activeTab}
+						isActiveDocked={!chatActive && floating === null && tab.id === model.activeTab}
 						removeLabel={removeLabel}
 						tab={tab}
 					/>

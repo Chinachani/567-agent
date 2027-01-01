@@ -21,6 +21,7 @@ import type { PluginFsApi } from "@vetta-org/plugin-sdk";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { NotesDrawer } from "../src/canvas/NotesDrawer";
+import { bindCanvasWheel } from "../src/canvas/canvas-wheel";
 import { NotesStore } from "../src/notes/notes-store";
 import type { DesignSession } from "../src/vetd/design-session";
 
@@ -75,6 +76,26 @@ function clickByLabel(label: string): void {
 	if (!element) throw new Error(`no element labelled ${label}`);
 	act(() => element.click());
 }
+
+it("keeps note scrolling and size selection independent from canvas gestures", () => {
+	const pan = vi.fn();
+	const detach = bindCanvasWheel(host, pan);
+	render();
+	const notes = host.querySelector<HTMLElement>(".vetd-note-scroll");
+	if (!notes) throw new Error("Missing notes panel");
+	const wheel = () => new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 48 });
+	expect(notes.dispatchEvent(wheel())).toBe(true);
+	const row = document.createElement("div");
+	row.dataset.vetdWheel = "horizontal";
+	host.appendChild(row);
+	expect(row.dispatchEvent(wheel())).toBe(false);
+	expect(row.scrollLeft).toBe(48);
+	expect(pan).not.toHaveBeenCalled();
+	expect(host.dispatchEvent(wheel())).toBe(false);
+	expect(pan).toHaveBeenCalledOnce();
+	detach();
+	expect(host.dispatchEvent(wheel())).toBe(true);
+});
 
 it("closing the panel is a single callback — it owns no visibility state of its own", () => {
 	let closed = 0;

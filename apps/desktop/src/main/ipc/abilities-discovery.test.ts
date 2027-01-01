@@ -26,6 +26,9 @@ vi.mock("../abilities/open-marketplace/open-marketplace-manager.js", () => ({
 		getDiscoveryDetail: state.detail,
 	}),
 }));
+vi.mock("../abilities/github-install/github-install-production.js", () => ({
+	gitHubInstallHost: { installed: () => new Map() },
+}));
 vi.mock("../abilities/ability-ledger.js", () => ({ readAbilityLedger: vi.fn(), recordAbilityInstall: vi.fn() }));
 vi.mock("../abilities/presentation/local-ability-presentations.js", () => ({ listLocalAbilityPresentations: vi.fn() }));
 vi.mock("../app-monitor/app-monitor-service.js", () => ({ recordAppMonitorEvent: vi.fn() }));
@@ -73,6 +76,11 @@ it("bridges the public preload contract with trusted source/frame checks and str
 		expect(await api.searchDiscovery("query-1", "official", discoveryQuerySchema.parse({ keyword: "cad" }))).toEqual(
 			result("query-1"),
 		);
+		await expect(api.inspectGitHub("github1", "https://example.org/org/repo")).rejects.toThrow(
+			"github-install:address",
+		);
+		await expect(api.installGitHub("github1", "skill:demo")).rejects.toThrow("github-install:expired");
+		await api.discardGitHub("github1");
 		const reference = {
 			revision: "a".repeat(40),
 			category: "cad-3d" as const,
@@ -86,6 +94,9 @@ it("bridges the public preload contract with trusted source/frame checks and str
 			{ sender: window, senderFrame: null },
 		]) {
 			for (const [channel, args] of [
+				["vetta:abilities:inspect-github", ["q", "owner/repo"]],
+				["vetta:abilities:install-github", ["q", "plugin:demo"]],
+				["vetta:abilities:discard-github", ["q"]],
 				["vetta:abilities:search-discovery", ["q", "official", {}]],
 				["vetta:abilities:cancel-discovery-search", ["q"]],
 				["vetta:abilities:get-discovery-detail", ["official", "cad", "v2", reference]],

@@ -22,7 +22,7 @@ import type {
 	FsSaveEditableTextResult,
 	FsTextPreviewResult,
 } from "../../preload/fs-types.js";
-import { FS_READ_TEXT_PREVIEW_CHANNEL } from "../../preload/fs-types.js";
+import { FS_READ_TEXT_PREVIEW_CHANNEL, TREE_MOVE_CHANNELS } from "../../preload/fs-types.js";
 import { normalizeGitHubUpdateProxyUrl } from "../../shared/github-download-source.js";
 import { isRemoteMcpServer } from "../../shared/mcp-server-kind.js";
 import { findAnyShortcutBindingConflict, normalizeShortcutBindings } from "../../shared/shortcuts.js";
@@ -58,6 +58,8 @@ import {
 	updateDesktopConfig,
 	writeDesktopConfig,
 } from "../config/desktop-config-store.js";
+import { FileTreeMoves } from "../filesystem/file-tree-moves.js";
+import { resolveTreeScope } from "../filesystem/file-tree-scope.js";
 import {
 	allowProjectRoot,
 	createFilesystemDirectory,
@@ -83,8 +85,9 @@ import { getDesktopModelSettingsService, onDesktopModelSettingsChanged } from ".
 import type { ModelsConfig } from "../models/model-settings-service.js";
 import { probeModelProvider } from "../models/probe.js";
 import { getLinuxSandboxCapability, getSandboxCapability, type SandboxCapability } from "../sandbox/capability.js";
+import { sessionWindowTarget } from "../session-window-target.js";
 import { getDesktopShortcutService } from "../shortcuts/shortcut-service.js";
-import { assertTrustedMainRenderer } from "./trusted-renderer.js";
+import { assertSessionRenderer, assertTrustedMainRenderer } from "./trusted-renderer.js";
 
 export interface LinuxSandboxConfigState {
 	status: "unknown" | "available" | "unavailable";
@@ -157,11 +160,14 @@ const CHANNELS = {
 	CONFIG_SET: "vetta:config:set",
 	MODELS_GET: "vetta:models:get",
 	MODELS_SET: "vetta:models:set",
+	MODELS_DUPLICATE_PROVIDER: "vetta:models:duplicate-provider",
 	MODELS_COPY_API_KEY: "vetta:models:copy-api-key",
 	MODELS_PROBE: "vetta:models:probe",
 	MODELS_FETCH_PROVIDER_MODELS: "vetta:models:fetch-provider-models",
 	MCP_GET: "vetta:mcp:get",
+	MCP_EDIT: "vetta:mcp:edit",
 	MCP_LIST_TOOLS: "vetta:mcp:list-tools",
+	MCP_SET_TOOL_PINNED: "vetta:mcp:set-tool-pinned",
 	MCP_SET: "vetta:mcp:set",
 	MCP_LOGIN: "vetta:mcp:login",
 	MCP_LOGOUT: "vetta:mcp:logout",
@@ -183,6 +189,13 @@ export { allowProjectRoot, assertPathReadableForPreview } from "../filesystem/fi
 
 export function registerFsIpc(owner: WebContents): () => void {
 	const guard = (event: IpcMainInvokeEvent): void => assertTrustedMainRenderer(event, owner);
+	const guardRead = async (event: IpcMainInvokeEvent, path: string): Promise<void> => {
+		assertSessionRenderer(event, owner);
+		if (event.sender === owner) return;
+		const target = sessionWindowTarget(event.sender);
+		const authorize = await resolveTreeScope(target.workspaceCwd ?? target.cwd);
+		await authorize(path);
+	};
 	const mcp = getDesktopMcpSettingsService();
 	const mcpOAuth = getDesktopMcpOAuthService();
 	const models = getDesktopModelSettingsService();
@@ -200,29 +213,29 @@ export function registerFsIpc(owner: WebContents): () => void {
 		apiKeyClipboardClearTimer = undefined;
 	};
 	ipcMain.handle(CHANNELS.READ_DIR, async (event, dirPath: unknown): Promise<FsEntry[]> => {
-		guard(event);
 		assertNonEmptyString(dirPath, "dirPath");
+		await guardRead(event, dirPath);
 		return readFilesystemDirectory(dirPath);
 	});
 
 	ipcMain.handle(
 		CHANNELS.READ_FILE,
 		async (event, filePath: unknown): Promise<{ content: string; encoding: "utf8" | "base64" }> => {
-			guard(event);
 			assertNonEmptyString(filePath, "filePath");
+			await guardRead(event, filePath);
 			return readFilesystemFile(filePath);
 		},
 	);
 
 	ipcMain.handle(FS_READ_TEXT_PREVIEW_CHANNEL, async (event, filePath: unknown): Promise<FsTextPreviewResult> => {
-		guard(event);
 		assertNonEmptyString(filePath, "filePath");
+		await guardRead(event, filePath);
 		return readTextPreviewFile(filePath);
 	});
 
 	ipcMain.handle(CHANNELS.READ_EDITABLE_TEXT, async (event, filePath: unknown): Promise<FsEditableTextSnapshot> => {
-		guard(event);
 		assertNonEmptyString(filePath, "filePath");
+		await guardRead(event, filePath);
 		return readEditableTextFile(filePath);
 	});
 
@@ -259,8 +272,8 @@ export function registerFsIpc(owner: WebContents): () => void {
 	ipcMain.handle(
 		CHANNELS.STAT,
 		async (event, filePath: unknown): Promise<{ size: number; modifiedAt: number; createdAt: number } | null> => {
-			guard(event);
 			assertNonEmptyString(filePath, "filePath");
+			await guardRead(event, filePath);
 			return statFilesystemPath(filePath);
 		},
 	);
@@ -276,6 +289,21 @@ export function registerFsIpc(owner: WebContents): () => void {
 		guard(event);
 		assertNonEmptyString(targetPath, "targetPath");
 		await deleteFilesystemPath(targetPath);
+	});
+
+	const treeMoves = new FileTreeMoves();
+	ipcMain.handle(TREE_MOVE_CHANNELS.move, (event, root: unknown, sources: unknown, destination: unknown) => {
+		guard(event);
+		assertNonEmptyString(root, "root");
+		assertNonEmptyString(destination, "destination");
+		if (!Array.isArray(sources) || !sources.length || sources.length > 100) throw new Error("Invalid sources");
+		for (const path of sources) assertNonEmptyString(path, "sourcePath");
+		return treeMoves.move(event.sender.id, root, sources, destination);
+	});
+	ipcMain.handle(TREE_MOVE_CHANNELS.undo, (event, id: unknown) => {
+		guard(event);
+		assertNonEmptyString(id, "undoId");
+		return treeMoves.undo(event.sender.id, id);
 	});
 
 	ipcMain.handle(CHANNELS.MOVE, async (event, sourcePath: unknown, destDir: unknown) => {
@@ -310,8 +338,8 @@ export function registerFsIpc(owner: WebContents): () => void {
 	});
 
 	ipcMain.handle(CHANNELS.LIST_FILES_RECURSIVE, async (event, rootPath: unknown): Promise<FsFileRef[]> => {
-		guard(event);
 		assertNonEmptyString(rootPath, "rootPath");
+		await guardRead(event, rootPath);
 		return listFilesystemFilesRecursive(rootPath);
 	});
 
@@ -414,7 +442,7 @@ export function registerFsIpc(owner: WebContents): () => void {
 	});
 
 	ipcMain.handle(CHANNELS.CONFIG_GET, async (event): Promise<DesktopConfigSnapshot> => {
-		guard(event);
+		assertSessionRenderer(event, owner);
 		const config = await readDesktopConfig();
 		// Ensure all known paths are authorized for file operations
 		for (const p of config.projects) allowProjectRoot(p.path);
@@ -535,7 +563,7 @@ export function registerFsIpc(owner: WebContents): () => void {
 	});
 
 	ipcMain.handle(CHANNELS.MODELS_GET, async (event): Promise<ModelsConfig> => {
-		guard(event);
+		assertSessionRenderer(event, owner);
 		return models.getRendererConfig();
 	});
 
@@ -543,6 +571,12 @@ export function registerFsIpc(owner: WebContents): () => void {
 		guard(event);
 		if (typeof config !== "object" || config === null) throw new Error("Invalid models config");
 		await models.replaceConfig(config as ModelsConfig);
+	});
+
+	ipcMain.handle(CHANNELS.MODELS_DUPLICATE_PROVIDER, async (event, providerId: unknown) => {
+		guard(event);
+		assertNonEmptyString(providerId, "providerId");
+		return models.duplicateProvider(providerId);
 	});
 
 	ipcMain.handle(CHANNELS.MODELS_COPY_API_KEY, async (event, providerId: unknown): Promise<boolean> => {
@@ -575,11 +609,25 @@ export function registerFsIpc(owner: WebContents): () => void {
 		assertNonEmptyString(serverName, "serverName");
 		return getDesktopMcpToolsService().list(serverName.trim());
 	});
+	ipcMain.handle(
+		CHANNELS.MCP_SET_TOOL_PINNED,
+		async (event, serverName: unknown, toolName: unknown, pinned: unknown) => {
+			guard(event);
+			assertNonEmptyString(serverName, "serverName");
+			assertNonEmptyString(toolName, "toolName");
+			if (typeof pinned !== "boolean") throw new Error("Invalid pinned state");
+			return mcp.setToolPinned(serverName, toolName, pinned);
+		},
+	);
 	ipcMain.handle(CHANNELS.MCP_GET, async (event): Promise<McpConfig> => {
 		guard(event);
 		return mcp.getConfig();
 	});
 
+	ipcMain.handle(CHANNELS.MCP_EDIT, (event, edit: unknown) => {
+		guard(event);
+		return mcp.applyEdit(edit, mcpOAuth);
+	});
 	ipcMain.handle(CHANNELS.MCP_SET, async (event, config: unknown) => {
 		guard(event);
 		await mcp.replaceConfig(config);
@@ -709,6 +757,8 @@ export function registerFsIpc(owner: WebContents): () => void {
 		ipcMain.removeHandler(CHANNELS.STAT);
 		ipcMain.removeHandler(CHANNELS.RENAME);
 		ipcMain.removeHandler(CHANNELS.DELETE);
+		ipcMain.removeHandler(TREE_MOVE_CHANNELS.move);
+		ipcMain.removeHandler(TREE_MOVE_CHANNELS.undo);
 		ipcMain.removeHandler(CHANNELS.MOVE);
 		ipcMain.removeHandler(CHANNELS.CREATE_ENTRY);
 		ipcMain.removeHandler(CHANNELS.READ_DIR);
@@ -721,11 +771,14 @@ export function registerFsIpc(owner: WebContents): () => void {
 		ipcMain.removeHandler(CHANNELS.CONFIG_SET);
 		ipcMain.removeHandler(CHANNELS.MODELS_GET);
 		ipcMain.removeHandler(CHANNELS.MODELS_SET);
+		ipcMain.removeHandler(CHANNELS.MODELS_DUPLICATE_PROVIDER);
 		ipcMain.removeHandler(CHANNELS.MODELS_COPY_API_KEY);
 		ipcMain.removeHandler(CHANNELS.MODELS_PROBE);
 		ipcMain.removeHandler(CHANNELS.MODELS_FETCH_PROVIDER_MODELS);
 		ipcMain.removeHandler(CHANNELS.MCP_GET);
+		ipcMain.removeHandler(CHANNELS.MCP_EDIT);
 		ipcMain.removeHandler(CHANNELS.MCP_LIST_TOOLS);
+		ipcMain.removeHandler(CHANNELS.MCP_SET_TOOL_PINNED);
 		ipcMain.removeHandler(CHANNELS.MCP_SET);
 		ipcMain.removeHandler(CHANNELS.MCP_LOGIN);
 		ipcMain.removeHandler(CHANNELS.MCP_LOGOUT);

@@ -63,6 +63,20 @@ async function createNpmFixture(archive: string): Promise<string> {
 }
 
 describe("createVettaPluginPackage", () => {
+	it("ships root README translations without including private notes or directories", async () => {
+		const rootDir = await createFederationFixture({ id: "readme-test", version: "0.1.0" });
+		await writeFile(join(rootDir, "README.md"), "Hello");
+		await writeFile(join(rootDir, "README.zh-CN.md"), "使用说明");
+		await writeFile(join(rootDir, "README.private.md"), "Private");
+		await mkdir(join(rootDir, "README.en.md"));
+		const result = await createVettaPluginPackage({ rootDir });
+		const archive = unzipSync(await readFile(result.outputPath));
+		expect(new TextDecoder().decode(archive["README.md"])).toBe("Hello");
+		expect(new TextDecoder().decode(archive["README.zh-CN.md"])).toBe("使用说明");
+		expect(archive).not.toHaveProperty(["README.private.md"]);
+		expect(archive).not.toHaveProperty(["README.en.md"]);
+	});
+
 	it("ships a generated agent CLI which executes from the extracted installation", async () => {
 		const rootDir = await createFederationFixture({ id: "cli-companion-test", version: "0.1.0" });
 		await mkdir(join(rootDir, "agent", "cli"), { recursive: true });

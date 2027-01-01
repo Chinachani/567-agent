@@ -107,6 +107,7 @@ export interface PresetError {
 }
 
 export interface PresetModelsResult {
+	unchanged?: boolean;
 	models: NonNullable<ModelsConfigData["providers"][string]["models"]>;
 	error?: PresetError;
 }
@@ -114,6 +115,7 @@ export interface PresetModelsResult {
 export interface DesktopModelsApi {
 	get(): Promise<ModelsConfigData>;
 	set(config: ModelsConfigData): Promise<void>;
+	duplicateProvider(providerId: string): Promise<string>;
 	setReasoning(providerId: string, modelId: string, settings: ModelReasoningOverride | null): Promise<void>;
 	setContextWindow(providerId: string, modelId: string, capacity: number | null): Promise<void>;
 	setInferenceApi(

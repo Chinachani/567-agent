@@ -1,5 +1,6 @@
 import type { RuntimeToolDefinition } from "@567agent/runtime-core/kernel";
 import type { McpAppExecutionHost } from "../apps/index.js";
+import type { McpClientHandle } from "../client/index.js";
 import { isMcpAppToolVisibleToModel } from "../protocol/index.js";
 import type { McpRuntimeToolBinding, McpRuntimeToolSource, McpRuntimeToolView } from "../runtime-tool-synchronizer.js";
 import type { McpServerBinding } from "../server/index.js";
@@ -31,6 +32,9 @@ export interface McpServerRuntimeToolSourceOptions {
 
 /** Publishes ready Supervisor bindings directly as Runtime tools, without an AgentTool round-trip. */
 export class McpServerRuntimeToolSource implements McpRuntimeToolSource {
+	private readonly clientIds = new WeakMap<McpClientHandle, number>();
+	private nextClientId = 0;
+
 	constructor(
 		private readonly servers: McpServerRuntimePort,
 		private readonly options: McpServerRuntimeToolSourceOptions = {},
@@ -45,7 +49,10 @@ export class McpServerRuntimeToolSource implements McpRuntimeToolSource {
 		const tools: McpRuntimeToolBinding[] = [];
 		for (const binding of bindings) {
 			const client = binding.client;
-			if (!client) continue;
+			if (!client || binding.view.config.disabled) continue;
+			// Reconnection can replace the client within the same clock tick.
+			if (!this.clientIds.has(client)) this.clientIds.set(client, ++this.nextClientId);
+			const pinnedTools = new Set(binding.view.config.pinnedTools);
 			for (const mcpTool of binding.view.tools) {
 				if (!isMcpAppToolVisibleToModel(mcpTool)) continue;
 				const createTool = (boundClient: typeof client): RuntimeToolDefinition => {
@@ -79,11 +86,13 @@ export class McpServerRuntimeToolSource implements McpRuntimeToolSource {
 				tools.push(
 					Object.freeze({
 						tool,
+						...(pinnedTools.has(mcpTool.name) ? { pinned: true } : {}),
 						serverName: binding.view.name,
 						fingerprint: JSON.stringify({
 							server: binding.view.name,
 							status: binding.view.status,
 							startedAt: binding.view.startedAt,
+							clientId: this.clientIds.get(client),
 							tool: mcpTool,
 						}),
 					}),

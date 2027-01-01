@@ -5,6 +5,7 @@ import type {
 	McpDiscoveryQuery,
 	McpDiscoveryReference,
 } from "../../shared/mcp-discovery.js";
+import type { GitHubInspection, GitHubRepositoryOrigin } from "./github-install.js";
 import type { McpServerConfigData } from "./mcp.js";
 
 /**
@@ -26,7 +27,7 @@ export interface GitHubMarketplaceOrigin {
 	ref?: string;
 }
 
-export type AbilityInstallOrigin = { kind: "server" } | GitHubMarketplaceOrigin;
+export type AbilityInstallOrigin = { kind: "server" } | GitHubMarketplaceOrigin | GitHubRepositoryOrigin;
 
 export interface AbilityLedgerEntry {
 	/** 已安装到本地的版本；与市场版本比对即得「是否可更新」。 */
@@ -333,6 +334,9 @@ export interface OpenMarketplaceMcpRuntimeProgress {
 }
 
 export interface DesktopAbilitiesApi {
+	inspectGitHub(requestId: string, address: string): Promise<GitHubInspection>;
+	installGitHub(requestId: string, key: string): Promise<void>;
+	discardGitHub(requestId: string): Promise<void>;
 	/** 一次性读取全量台账；读取时会剔除实际已不存在的漂移条目。 */
 	getLedger(): Promise<AbilityLedger>;
 	/** 读取内置与已安装包的呈现信息，键为 `<type>:<slug>`。 */

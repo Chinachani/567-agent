@@ -37,6 +37,24 @@ beforeEach(async () => {
 });
 afterEach(cleanup);
 
+it("duplicates from the local provider row and exposes the new connection after saving", async () => {
+	const user = userEvent.setup();
+	const initial = await window.agent567.models.get();
+	const duplicate = vi.fn(async (name: string) => {
+		const copy = `${name}-copy`;
+		initial.providers[copy] = structuredClone(initial.providers[name]);
+		return copy;
+	});
+	window.agent567.models.get = async () => structuredClone(initial);
+	window.agent567.models.duplicateProvider = duplicate;
+	render(<Page />);
+	await user.click(await screen.findByRole("button", { name: "复制服务商 Alpha" }));
+	expect(await screen.findByText("Alpha-copy")).toBeTruthy();
+	expect(screen.getByText("vision-pro")).toBeTruthy();
+	expect(duplicate).toHaveBeenCalledWith("Alpha");
+	expect(window.agent567.models.set).not.toHaveBeenCalled();
+});
+
 it("filters providers by their models, clears no results and retains an in-progress provider edit", async () => {
 	const user = userEvent.setup();
 	render(<Page />);

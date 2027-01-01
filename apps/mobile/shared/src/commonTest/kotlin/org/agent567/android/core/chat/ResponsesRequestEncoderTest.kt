@@ -5,6 +5,27 @@ import org.agent567.android.core.model.*
 import kotlin.test.*
 
 class ResponsesRequestEncoderTest {
+    @Test
+    fun flattensChatToolsAndForcedChoiceAndPrefersAnExplicitFlatName() {
+        val request = Json.parseToJsonElement(
+            """{
+                "model": "test",
+                "tools": [
+                    {"type":"function", "function":{"name":"read", "parameters":{"type":"object"}}},
+                    {"type":"function", "name":"write", "description":"save", "function":{"name":"ignored"}}
+                ],
+                "tool_choice":{"type":"function", "function":{"name":"read"}}
+            }""",
+        ).jsonObject
+        val encoded = ResponsesRequestEncoder.encode(request, emptyList())
+        val tools = encoded.getValue("tools").jsonArray.map { it.jsonObject }
+        assertEquals(listOf("read", "write"), tools.map { it.getValue("name").jsonPrimitive.content })
+        assertTrue(tools.all { "function" !in it && it["strict"] == JsonPrimitive(false) })
+        assertEquals(JsonPrimitive("save"), tools.last()["description"])
+        assertEquals(JsonPrimitive("object"), tools.first().getValue("parameters").jsonObject["type"])
+        assertEquals(Json.parseToJsonElement("""{"type":"function","name":"read"}"""), encoded["tool_choice"])
+    }
+
     @Test fun preservesRolesAndImagesInManualHistoryWithoutChatOnlyFields() {
         val messages = listOf(ChatMessage(ChatRole.System, "rules"), ChatMessage(ChatRole.User, "draw"),
             ChatMessage(ChatRole.Assistant, listOf(ChatContentPart.Text("generated"), ChatContentPart.Image("image/png", "eA=="))), ChatMessage(ChatRole.User, "edit it"))

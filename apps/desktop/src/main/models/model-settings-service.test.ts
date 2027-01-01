@@ -37,6 +37,56 @@ function createCredentialStore(initial: Record<string, string> = {}): ModelCrede
 }
 
 describe("ModelSettingsService", () => {
+	it("duplicates local providers with independent vault entries and serializes colliding names", async () => {
+		let config = createConfig();
+		config.providers.openai.modelOverrides = { "gpt-5": { contextWindow: 64000 } };
+		config.providers["OpenAI-copy"] = { models: [{ id: "existing" }] };
+		const credentials = createCredentialStore({ "openai-credential": "original-secret" });
+		const service = new ModelSettingsService({
+			readConfig: async () => config,
+			writeConfig: async (next) => {
+				config = next;
+			},
+			refreshRegistry: async () => {},
+			credentials,
+		});
+		const [first, second] = await Promise.all([
+			service.duplicateProvider("openai"),
+			service.duplicateProvider("openai"),
+		]);
+		expect([first, second]).toEqual(["openai-copy-2", "openai-copy-3"]);
+		expect(config.providers["OpenAI-copy"].models).toEqual([{ id: "existing" }]);
+		expect(config.defaultModel).toBe("openai/gpt-5");
+		const copied = config.providers[first];
+		expect(copied.models).toEqual(config.providers.openai.models);
+		expect(copied.modelOverrides).toEqual(config.providers.openai.modelOverrides);
+		expect(copied.headers).toEqual(config.providers.openai.headers);
+		expect(copied.credentialRef).not.toBe(config.providers.openai.credentialRef);
+		expect((await service.getRendererConfig()).providers[first].apiKey).toBe("***");
+		await service.removeProvider(first);
+		expect(await service.getProviderApiKey(second)).toBe("original-secret");
+		expect(await service.getProviderApiKey("openai")).toBe("original-secret");
+		expect(credentials.values.size).toBe(2);
+	});
+
+	it("rolls back copied credentials when saving fails and rejects missing or preset providers", async () => {
+		const config = createConfig();
+		config.providers.preset = { source: "template" };
+		const credentials = createCredentialStore({ "openai-credential": "original-secret" });
+		const service = new ModelSettingsService({
+			readConfig: async () => config,
+			writeConfig: async () => {
+				throw new Error("read only");
+			},
+			refreshRegistry: async () => {},
+			credentials,
+		});
+		await expect(service.duplicateProvider("openai")).rejects.toThrow("read only");
+		await expect(service.duplicateProvider("preset")).rejects.toThrow(/local/);
+		await expect(service.duplicateProvider("missing")).rejects.toThrow(/Unknown/);
+		expect([...credentials.values]).toEqual([["openai-credential", "original-secret"]]);
+	});
+
 	it("persists manual reasoning across refresh and restart, then restores metadata without reviving stale overrides", async () => {
 		let config = createConfig();
 		config.providers.openai.models = [{ id: "gpt-5", reasoning: false }];
@@ -548,6 +598,43 @@ it("keeps the saved default while paused but rejects new selection, then restore
 	await service.replaceConfig(active);
 	expect(await service.list()).toMatchObject({ defaultModel: "openai/gpt-5", providers: [{ id: "openai" }] });
 	await expect(service.setDefault("openai/gpt-5")).resolves.toEqual({ defaultModel: "openai/gpt-5" });
+});
+
+it("skips unchanged and stale Magpie lists while preserving local overrides on a fresh update", async () => {
+	const overrides = { chat: { contextWindow: 64000 } };
+	let config: ModelsConfig = {
+		providers: {
+			magpie: {
+				source: "template",
+				templateId: "magpie",
+				baseUrl: "http://127.0.0.1:3425/v1",
+				credentialRef: "local-key",
+				models: [{ id: "chat" }],
+				modelOverrides: overrides,
+			},
+		},
+	};
+	const writeConfig = vi.fn(async (next: ModelsConfig) => {
+		config = next;
+	});
+	const refreshRegistry = vi.fn(async () => {});
+	const service = new ModelSettingsService({
+		readConfig: async () => config,
+		writeConfig,
+		refreshRegistry,
+		credentials: createCredentialStore({ "local-key": "local-proxy" }),
+	});
+	const snapshot = await service.getConfig();
+	await service.applyPresetModelLists(snapshot, [{ id: "magpie", models: [{ id: "chat" }] }]);
+	config.providers.magpie.models = [{ id: "chat", api: "openai-responses" }];
+	const update = [{ id: "magpie", models: [{ id: "chat", api: "openai-responses" }, { id: "new" }] }];
+	await service.applyPresetModelLists(snapshot, update);
+	expect(writeConfig).not.toHaveBeenCalled();
+	expect(refreshRegistry).not.toHaveBeenCalled();
+	await service.applyPresetModelLists(await service.getConfig(), update);
+	expect(writeConfig).toHaveBeenCalledOnce();
+	expect(refreshRegistry).toHaveBeenCalledOnce();
+	expect(config.providers.magpie).toMatchObject({ models: update[0].models, modelOverrides: overrides });
 });
 
 it("refreshes only matching enabled presets and preserves concurrent settings and credentials", async () => {

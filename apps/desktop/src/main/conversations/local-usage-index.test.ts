@@ -11,7 +11,7 @@ import {
 } from "@567agent/runtime-node/conversation";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MAX_USAGE_SESSION_BYTES, projectLocalUsageCallDetail } from "./local-usage-detail.js";
-import { collectLocalUsage, type LocalUsageIndex, readIncompleteUsageDetail } from "./local-usage-index.js";
+import { collectLocalUsage, type LocalUsageIndex, readJournalUsageDetail } from "./local-usage-index.js";
 import { MAX_USAGE_ROWS, summarizeUsageHistory } from "./local-usage-summary.js";
 
 const sessionId = "用量-session";
@@ -142,10 +142,10 @@ describe("local usage index", () => {
 		await truncate(path, originalSize);
 		await appendFile(path, suffix.subarray(0, cut));
 		const torn = await refresh(first.index);
-		expect(torn.snapshot).toEqual({ rows: first.snapshot.rows, partial: true });
+		expect(torn.snapshot).toEqual({ ...first.snapshot, partial: true, annualPartial: true });
 		expect(await refresh(torn.index)).toEqual(torn);
 		expect((await refresh()).snapshot).toEqual(torn.snapshot);
-		expect(await readIncompleteUsageDetail(path, torn.snapshot.rows[0])).toMatchObject({ reply: { text: "older" } });
+		expect(await readJournalUsageDetail(path, torn.snapshot.rows[0])).toMatchObject({ reply: { text: "older" } });
 		await appendFile(path, suffix.subarray(cut));
 		const complete = await refresh(torn.index);
 		expect(complete.snapshot.partial).toBe(false);
@@ -271,7 +271,37 @@ describe("local usage index", () => {
 		expect(read).toHaveBeenCalledExactlyOnceWith(targetPath);
 	});
 
-	it("preserves file and row caps and per-session newest-first output, even when cached", async () => {
+	it("streams long native sessions, appends across years once and still opens recent call details", async () => {
+		const firstYear = new Date(2024, 11, 31, 23, 59).getTime();
+		const nextYear = new Date(2025, 0, 1).getTime();
+		const priced = assistant("priced", firstYear);
+		priced.usage.cost.total = 0.5;
+		await repository.append(sessionId, 0, [
+			messageEvent(priced),
+			messageEvent({ role: "user", content: "next question", timestamp: nextYear }),
+		]);
+		// Legal whitespace keeps the fixture inexpensive to construct while splitting the second record across chunks.
+		const lines = (await readFile(path, "utf8")).split("\n");
+		lines[1] += " ".repeat(MAX_USAGE_SESSION_BYTES - 8192);
+		lines[2] += " ".repeat(8192);
+		await writeFile(path, lines.join("\n"));
+		const before = await refresh();
+		expect(before.snapshot.months).toMatchObject([{ year: 2024, month: 11, calls: 1, estimatedCostUsd: 0.5 }]);
+		await repository.append(sessionId, 2, [messageEvent(assistant("new reply", nextYear))]);
+		const after = await refresh(structuredClone(before.index));
+		expect(after.snapshot.partial).toBe(false);
+		expect(after.snapshot.months).toMatchObject([
+			{ year: 2024, calls: 1, estimatedCalls: 1 },
+			{ year: 2025, month: 0, calls: 1, estimatedCalls: 0, tokens: 27 },
+		]);
+		expect(await readJournalUsageDetail(path, after.snapshot.rows[0])).toMatchObject({
+			userMessage: { text: "next question" },
+			reply: { text: "new reply" },
+		});
+		expect((await refresh()).snapshot).toEqual(after.snapshot);
+	}, 20000);
+
+	it("keeps the newest requests across sessions while counting older calls in the annual review", async () => {
 		const overLimit = join(root, "large.jsonl");
 		const oldest = join(root, "oldest.jsonl");
 		const latest = join(root, "latest.jsonl");
@@ -295,10 +325,11 @@ describe("local usage index", () => {
 		expect(first.snapshot.partial).toBe(true);
 		expect(first.snapshot.rows).toHaveLength(MAX_USAGE_ROWS);
 		expect(first.snapshot.rows.slice(0, 3).map(({ sessionName, timestamp }) => [sessionName, timestamp])).toEqual([
-			["Latest", 1],
-			["Latest", 0],
 			["Oldest", MAX_USAGE_ROWS - 1],
+			["Oldest", MAX_USAGE_ROWS - 2],
+			["Oldest", MAX_USAGE_ROWS - 3],
 		]);
+		expect(first.snapshot.months?.reduce((sum, month) => sum + month.calls, 0)).toBe(MAX_USAGE_ROWS + 2);
 		expect(read.mock.calls.flat()).toEqual([latest, oldest]);
 		expect(await collectLocalUsage(sessions, first.index, reader)).toEqual(first);
 	});

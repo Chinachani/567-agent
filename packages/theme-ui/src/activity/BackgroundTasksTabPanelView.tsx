@@ -110,11 +110,11 @@ function WorkCardHeader({
 	action?: ReactNode;
 }): JSX.Element {
 	return (
-		<div className="flex min-w-0 items-center gap-2">
+		<div className="flex min-w-0 flex-wrap items-center gap-2">
 			<span className={`${statusIcon} h-3.5 w-3.5 shrink-0 ${statusClassName}`} />
 			{badge}
-			<div className="min-w-0 flex-1">{identity}</div>
-			<div className="flex shrink-0 items-center gap-2 pl-2">
+			<div className="min-w-0 flex-[1_1_8rem]">{identity}</div>
+			<div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2">
 				<span className={`whitespace-nowrap text-[11px] font-medium ${statusClassName}`}>{statusLabel}</span>
 				{extraMeta}
 				<span className="whitespace-nowrap font-mono text-[10px] tabular-nums text-muted-foreground/60">
@@ -351,7 +351,7 @@ export function BackgroundTasksTabPanelView({
 					</Button>
 				</div>
 			)}
-			<div className="min-w-0 flex-1 space-y-2 overflow-y-auto overflow-x-hidden p-2.5">
+			<div className="grid min-w-0 flex-1 auto-rows-min grid-cols-[repeat(auto-fit,minmax(min(24rem,100%),1fr))] items-start gap-2.5 overflow-y-auto overflow-x-hidden p-2.5">
 				{items.map((item) =>
 					item.kind === "subagent" ? (
 						<SubagentCard

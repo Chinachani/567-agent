@@ -977,17 +977,21 @@ function mapRuntimeEvent(event: SessionEvent, observedText = ""): DesktopRemoteP
 			return { type: "state", payload: { state: "compacting" } };
 		case "compaction.end":
 			return { type: "state", payload: { state: "running" } };
-		case "usage.update":
+		case "usage.update": {
+			const input = event.input + event.cacheRead + event.cacheWrite;
+			const reported = event.cacheUsageReporting === "read-only" || event.cacheUsageReporting === "read-write";
 			return {
 				type: "state",
 				payload: {
 					state: "usage",
-					input: event.input,
+					input,
+					...(reported ? { cachedTokens: event.cacheRead } : {}),
 					output: event.output,
-					total: event.input + event.output,
+					total: input + event.output,
 					contextPercent: event.contextPercent,
 				},
 			};
+		}
 		case "session.lifecycle":
 			if (event.phase === "agent_start" || event.phase === "turn_start")
 				return { type: "state", payload: { state: "running" } };

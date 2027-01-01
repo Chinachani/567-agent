@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
-import { appendFile, mkdtemp, readdir, readFile, rename, rm, utimes, writeFile } from "node:fs/promises";
+import type * as FileSystem from "node:fs/promises";
+import { appendFile, mkdtemp, readdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { MessageAppendedEvent, TurnCompletedEvent, TurnStartedEvent } from "@567agent/runtime-core/kernel";
@@ -14,11 +15,122 @@ import {
 
 const temporaryRoots: string[] = [];
 
+const reads = vi.hoisted(() => ({ active: 0, peak: 0 }));
+vi.mock("node:fs/promises", async (importOriginal) => {
+	const fs = await importOriginal<typeof FileSystem>();
+	return {
+		...fs,
+		readFile: vi.fn(async (...args: Parameters<typeof fs.readFile>) => {
+			reads.active++;
+			reads.peak = Math.max(reads.peak, reads.active);
+			try {
+				return await fs.readFile(...args);
+			} finally {
+				reads.active--;
+			}
+		}),
+	};
+});
+
 afterEach(async () => {
+	vi.mocked(readFile).mockClear();
 	await Promise.all(temporaryRoots.splice(0).map((root) => rm(root, { force: true, recursive: true })));
 });
 
 describe("Greenfield runtime session services", () => {
+	it("bounds simultaneous cold reads across current and historical roots", async () => {
+		const roots = [];
+		for (const rootDir of [await createTemporaryRoot(), await createTemporaryRoot()]) {
+			roots.push({ cwd: "project", sessionDir: rootDir });
+			const repository = new FileConversationRepository({ rootDir });
+			for (let index = 0; index < 12; index++) await repository.create({ sessionId: String(index), createdAt: 1 });
+			await repository.close();
+		}
+		reads.peak = 0;
+		expect(await new FileConversationRuntimeSessionCatalog({ roots }).listSessions("project")).toHaveLength(24);
+		expect(reads.peak).toBeGreaterThan(1);
+		expect(reads.peak).toBeLessThanOrEqual(8);
+	});
+
+	it("restores only unchanged summaries after restart and uses the current fallback project", async () => {
+		const rootDir = await createTemporaryRoot();
+		const summaryCacheDirectory = join(rootDir, "summaries");
+		const repository = new FileConversationRepository({ rootDir });
+		for (const sessionId of ["stable", "changed", "deleted", "large"]) {
+			await repository.create({ sessionId, createdAt: 1, cwd: sessionId === "stable" ? undefined : "original" });
+			const text = sessionId === "large" ? "huge private input".repeat(500) : sessionId;
+			await repository.append(sessionId, 0, [
+				started(sessionId),
+				userMessage(sessionId, text),
+				assistantMessage(sessionId, "preview"),
+				completed(sessionId),
+			]);
+		}
+		const stable = repository.resolveConversationPath("stable");
+		const changed = repository.resolveConversationPath("changed");
+		const deleted = repository.resolveConversationPath("deleted");
+		await repository.close();
+		const pinned = new Date(1700000000000);
+		await utimes(changed, pinned, pinned);
+		const catalog = new FileConversationRuntimeSessionCatalog({ summaryCacheDirectory });
+		const before = await catalog.listSessions("first", rootDir);
+		expect(before.find((item) => item.id === "stable")).toMatchObject({
+			cwd: "first",
+			lastMessagePreview: "preview",
+		});
+		const cache = join(summaryCacheDirectory, (await readdir(summaryCacheDirectory))[0]!);
+		if (process.platform !== "win32") expect((await stat(cache)).mode & 0o077).toBe(0);
+		expect(await readFile(cache, "utf8")).not.toContain("huge private input");
+		await rm(deleted);
+		const replacement = join(rootDir, "replacement");
+		await writeFile(
+			replacement,
+			(await readFile(changed, "utf8")).replace('"content":"changed"', '"content":"updated"'),
+		);
+		await utimes(replacement, pinned, pinned);
+		await rename(replacement, changed);
+		vi.resetModules();
+		const { FileConversationRuntimeSessionCatalog: Restarted } = await import(
+			"../../src/conversation/file-conversation-session-services.js"
+		);
+		vi.mocked(readFile).mockClear();
+		const after = await new Restarted({ summaryCacheDirectory }).listSessions("next", rootDir);
+		expect(after).toHaveLength(3);
+		expect(after).toContainEqual(expect.objectContaining({ path: stable, cwd: "next", firstMessage: "stable" }));
+		expect(after).toContainEqual(
+			expect.objectContaining({ path: changed, cwd: "original", firstMessage: "updated" }),
+		);
+		expect(after.find((item) => item.id === "large")?.firstMessage).toHaveLength(9000);
+		const pathsRead = vi.mocked(readFile).mock.calls.map(([path]) => path);
+		expect(pathsRead).toContain(changed);
+		expect(pathsRead).not.toContain(stable);
+		expect(await readFile(cache, "utf8")).not.toContain("deleted");
+	});
+
+	it("rebuilds corrupt or incompatible indexes, retries unavailable storage and prunes missing roots", async () => {
+		const rootDir = await createTemporaryRoot();
+		const summaryCacheDirectory = join(await createTemporaryRoot(), "summaries");
+		const repository = new FileConversationRepository({ rootDir });
+		await repository.create({ sessionId: "saved", createdAt: 1 });
+		await repository.close();
+		const catalog = new FileConversationRuntimeSessionCatalog({ summaryCacheDirectory });
+		await writeFile(summaryCacheDirectory, "unavailable");
+		const expected = await catalog.listSessions("cwd", rootDir);
+		expect(expected).toMatchObject([{ id: "saved" }]);
+		await rm(summaryCacheDirectory);
+		expect(await catalog.listSessions("cwd", rootDir)).toEqual(expected);
+		const cache = join(summaryCacheDirectory, (await readdir(summaryCacheDirectory))[0]!);
+		const valid = await readFile(cache, "utf8");
+		for (const invalid of ["{", '{"version":-1}', valid.replace("saved", "alien")]) {
+			await writeFile(cache, invalid);
+			expect(await catalog.listSessions("cwd", rootDir)).toEqual(expected);
+			expect(await readFile(cache, "utf8")).toBe(valid);
+		}
+		await rm(rootDir, { recursive: true });
+		expect(await catalog.listSessions("cwd", rootDir)).toEqual([]);
+		expect(await readdir(summaryCacheDirectory)).toEqual([]);
+	});
+
 	it("keeps sidebar ordering based on message activity when a session file is touched while opening", async () => {
 		const rootDir = await createTemporaryRoot();
 		const cwd = join(rootDir, "workspace");

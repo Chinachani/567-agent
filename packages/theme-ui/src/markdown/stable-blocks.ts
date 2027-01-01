@@ -46,16 +46,14 @@ function isFenceClosingLine(line: string, fenceChar: FenceMarker["char"], fenceL
 /**
  * Split append-only markdown so completed top-level fenced blocks can be frozen.
  *
- * Only an unindented closed code fence followed by more text is committed.
+ * Freeze closed top-level fences and large runs of independent prose.
  * Indented fences stay in the tail so list items that wrap a code block are not
- * split into two documents (the second list would restart at 1). Blank lines
- * are not terminators. Because only whole top-level fences are committed, the
- * committed blocks of a prefix are a prefix of the committed blocks of any
- * append-only extension, so the caller keeps the split after streaming ends
- * instead of re-parsing the whole document (which would remount every node).
+ * split into two documents. Keep ambiguous blocks (lists, HTML, math, reference
+ * links, indented code) together. Only freeze prose at a complete blank line.
  */
 export function splitStableMarkdownBlocks(text: string): StableMarkdownSplit {
-	if (text.length === 0) return { committed: [], tail: "" };
+	// Footnotes have document-wide numbering, including across code fences.
+	if (!text || text.includes("[^")) return { committed: [], tail: text };
 
 	const committed: string[] = [];
 	let start = 0;
@@ -64,6 +62,7 @@ export function splitStableMarkdownBlocks(text: string): StableMarkdownSplit {
 	let fenceChar: FenceMarker["char"] = "`";
 	let fenceLen = 0;
 	let commitOnClose = false;
+	let plain = true;
 
 	const commitThrough = (end: number): void => {
 		if (end <= start || end > text.length) return;
@@ -85,15 +84,21 @@ export function splitStableMarkdownBlocks(text: string): StableMarkdownSplit {
 		if (inFence) {
 			if (isFenceClosingLine(line, fenceChar, fenceLen)) {
 				inFence = false;
-				if (commitOnClose && lineEnd < text.length) commitThrough(lineEnd);
+				if (commitOnClose && lineEnd < text.length) {
+					commitThrough(lineEnd);
+					plain = true;
+				}
 				commitOnClose = false;
 			}
 			index = lineEnd;
 			continue;
 		}
 
+		if (plain && /^(?:[ \t]|[-+*>~]|\d+[.)]\s)|[<[$\\`]/.test(line)) plain = false;
+		if (plain && !line && lineEnd - start >= 2048 && lineEnd < text.length) commitThrough(lineEnd);
 		const opening = isFenceOpeningLine(line);
 		if (opening) {
+			plain = false;
 			inFence = true;
 			fenceChar = opening.char;
 			fenceLen = opening.len;

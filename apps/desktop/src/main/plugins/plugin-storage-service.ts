@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { Dirent } from "node:fs";
+import { type Dirent, renameSync } from "node:fs";
 import {
 	access,
 	copyFile,
@@ -206,12 +206,25 @@ function normalizeStoragePath(path: string): string {
 function mediaUrl(path: string, mimeType: string): string {
 	return `${MEDIA_STREAM_URL}?path=${encodeURIComponent(path)}&mime=${encodeURIComponent(mimeType)}`;
 }
-async function atomicWrite(path: string, data: string | Uint8Array): Promise<void> {
+interface StorageCommitGuard {
+	readonly signal: AbortSignal;
+	readonly deadline?: number;
+}
+function assertCommitActive(guard?: StorageCommitGuard): void {
+	guard?.signal.throwIfAborted();
+	if (guard?.deadline !== undefined && Date.now() >= guard.deadline) throw new Error("Plugin storage commit expired");
+}
+async function atomicWrite(path: string, data: string | Uint8Array, guard?: StorageCommitGuard): Promise<void> {
 	await mkdir(dirname(path), { recursive: true });
 	const temporaryPath = `${path}.${randomUUID()}.tmp`;
 	try {
 		await writeFile(temporaryPath, data);
-		await rename(temporaryPath, path);
+		if (guard) {
+			// HEAD is the sole publication point. A revoke/reinstall cannot interleave
+			// between the last authorization check and the same-directory rename.
+			assertCommitActive(guard);
+			renameSync(temporaryPath, path);
+		} else await rename(temporaryPath, path);
 	} finally {
 		await rm(temporaryPath, { force: true });
 	}
@@ -316,8 +329,10 @@ export async function commitPluginStorage(
 	pluginId: string,
 	entries: readonly PluginStorageCommitEntry[],
 	expectedRevision?: string,
+	guard?: StorageCommitGuard,
 ): Promise<{ revision: string; changedPaths: string[] }> {
 	return withStorageLock(pluginId, async () => {
+		assertCommitActive(guard);
 		if (entries.length === 0 || entries.length > 128)
 			throw new Error("Plugin storage commit must contain between 1 and 128 changes");
 		const manifest = await readManifest(pluginId);
@@ -333,6 +348,7 @@ export async function commitPluginStorage(
 		}
 		const files = { ...manifest.files };
 		for (const entry of normalized) {
+			assertCommitActive(guard);
 			if (entry.type === "remove") {
 				delete files[entry.path];
 				continue;
@@ -345,7 +361,7 @@ export async function commitPluginStorage(
 		const revision = randomUUID();
 		const nextManifest: StorageManifest = { schemaVersion: 1, revision, files };
 		await atomicWrite(storageRevisionPath(pluginId, revision), JSON.stringify(nextManifest));
-		await atomicWrite(storageHeadPath(pluginId), revision);
+		await atomicWrite(storageHeadPath(pluginId), revision, guard);
 		await pruneStorageHistory(pluginId, nextManifest, manifest).catch(() => undefined);
 		return { revision, changedPaths: normalized.map((entry) => entry.path) };
 	});

@@ -12,9 +12,9 @@ import { expect, it } from "vitest";
 
 function readGlobalAgentModeHandler(): string {
 	const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "session.ts"), "utf8");
-	const start = source.indexOf("ipcMain.handle(CHANNELS.SET_GLOBAL_AGENT_MODE");
+	const start = source.indexOf("handleSession(CHANNELS.SET_GLOBAL_AGENT_MODE");
 	expect(start).toBeGreaterThan(0);
-	const end = source.indexOf("ipcMain.handle(", start + 1);
+	const end = source.indexOf("handleSession(", start + 1);
 	expect(end).toBeGreaterThan(start);
 	return source.slice(start, end);
 }

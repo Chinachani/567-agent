@@ -8,6 +8,13 @@ import org.intellij.markdown.parser.MarkdownParser
 import kotlin.test.assertEquals
 
 class MarkdownSourceTest {
+    @Test fun batchesLongStreamsAndAccountsForWorkAlreadySpent() {
+        assertEquals(50L, replyBatchDelay(100, 10))
+        assertEquals(110L, replyBatchDelay(4096, 10))
+        assertEquals(290L, replyBatchDelay(50_000, 10))
+        assertEquals(0L, replyBatchDelay(50_000, 400))
+    }
+
     @Test fun conversationOutputAndMessageTagsRemainVisibleAsLiteralText() {
         assertEquals(
             "收到 \\<output>结果\\</output> 和 \\<message>提示\\</message>",

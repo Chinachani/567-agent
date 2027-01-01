@@ -1,5 +1,7 @@
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { getAgent567HomePath } from "@567agent/action-rpc";
 import { atomicWriteJSON } from "@567agent/toolkit/atomic-write";
 import { BrowserWindow, net } from "electron";
@@ -9,8 +11,9 @@ import { getAppLogger } from "../../logger.js";
 import { getDesktopModelSettingsService } from "../model-settings-host.js";
 import type { ModelDefinition, ModelsConfig } from "../model-settings-service.js";
 import { getPresetProvider, PRESET_PROVIDERS, type PresetProviderDef } from "./catalog.js";
+import type { CatalogValidators } from "./catalog-validators.js";
 import { type PresetError, toPresetError } from "./errors.js";
-import { fetchPresetModels, type PresetModelsResult } from "./fetch.js";
+import { fetchMagpieModels, fetchPresetModels, type PresetModelsResult } from "./fetch.js";
 import {
 	enrichModelsFromCatalog,
 	fetchModelsDevCatalog,
@@ -120,7 +123,7 @@ export async function refreshPresetCatalog(): Promise<{
 async function refreshCatalogInBackground(): Promise<void> {
 	const before = catalogMemo;
 	const catalog = await ensureCatalog();
-	if (!catalog || catalog === before) return;
+	if (!catalog || catalog.providers === before?.providers) return;
 	for (const win of BrowserWindow.getAllWindows()) {
 		if (!win.isDestroyed()) win.webContents.send("vetta:models:presets-updated");
 	}
@@ -128,6 +131,7 @@ async function refreshCatalogInBackground(): Promise<void> {
 
 /** 进程内缓存,避免同一次同步里六家各拉一遍 3MB 的目录。 */
 let catalogMemo: ModelsDevCatalog | null = null;
+let catalogRead: Promise<ModelsDevCatalog> | undefined;
 /** 单飞:并发调用共用同一次网络请求。 */
 let catalogInFlight: Promise<ModelsDevCatalog | null> | null = null;
 /** 失败退避的截止时刻。目录不可达时反复重试只会让每次开设置页都卡满超时。 */
@@ -154,8 +158,13 @@ async function readCatalogCache(): Promise<ModelsDevCatalog | null> {
  * 新装用户既没缓存也拉不到,没有快照就只能对着 0 个模型干瞪眼。
  */
 export async function getCachedCatalog(): Promise<ModelsDevCatalog> {
-	catalogMemo ??= await readCatalogCache();
-	return catalogMemo ?? MODELS_DEV_SNAPSHOT;
+	if (catalogMemo) return catalogMemo;
+	catalogRead ??= readCatalogCache().then((cached) => {
+		catalogMemo = cached ?? MODELS_DEV_SNAPSHOT;
+		catalogRead = undefined;
+		return catalogMemo;
+	});
+	return catalogRead;
 }
 
 /**
@@ -176,10 +185,10 @@ async function ensureCatalog(force = false): Promise<ModelsDevCatalog | null> {
 		const controller = new AbortController();
 		const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
 		try {
-			const fresh = await fetchModelsDevCatalog(net.fetch, now, controller.signal);
+			const fresh = await fetchModelsDevCatalog(net.fetch, now, controller.signal, cached);
+			atomicWriteJSON(CATALOG_PATH, fresh);
 			catalogMemo = fresh;
 			catalogLastError = null;
-			atomicWriteJSON(CATALOG_PATH, fresh);
 		} catch (err) {
 			catalogRetryAfter = Date.now() + CATALOG_RETRY_COOLDOWN_MS;
 			catalogLastError = toPresetError(err, FETCH_TIMEOUT_MS);
@@ -198,6 +207,25 @@ async function ensureCatalog(force = false): Promise<ModelsDevCatalog | null> {
 function isSnapshot(catalog: ModelsDevCatalog | null): boolean {
 	return catalog === MODELS_DEV_SNAPSHOT;
 }
+
+function retainMagpieOverrides(models: ModelDefinition[], previous: ModelDefinition[]): ModelDefinition[] {
+	const byId = new Map(previous.map((model) => [model.id, model]));
+	return models.map((model) => {
+		const saved = byId.get(model.id);
+		if (!saved || saved.modelId !== model.modelId) return model;
+		// Older local entries kept overrides directly on the model instead of in modelOverrides.
+		return {
+			...model,
+			...(saved.api ? { api: saved.api } : {}),
+			...(saved.contextWindowSource === "manual" && saved.contextWindow !== undefined
+				? { contextWindowSource: "manual", contextWindow: saved.contextWindow }
+				: {}),
+		};
+	});
+}
+
+// Keep account-specific validators in memory only, coupled to the exact list they describe.
+let magpieCache: { identity: string; models: ModelDefinition[]; validators: CatalogValidators } | undefined;
 
 /**
  * 拉取某预设服务商的模型列表,并用 models.dev 目录补齐价格/上下文等接口不返回的字段。
@@ -236,6 +264,21 @@ export async function refreshPresetModels(
 	const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
 	let result: PresetModelsResult;
 	try {
+		if (providerId === "magpie") {
+			const identity = createHash("sha256")
+				.update(JSON.stringify([def.baseUrl, key]))
+				.digest("hex");
+			const cached = magpieCache?.identity === identity ? magpieCache : undefined;
+			const response = await fetchMagpieModels(def, key, net.fetch, controller.signal, FETCH_TIMEOUT_MS, cached);
+			if (response.error || !response.validators) return { models: [], error: response.error };
+			const listed = response.unchanged ? response.models : enrichModelsFromCatalog(null, def.id, response.models);
+			magpieCache = { identity, models: listed, validators: response.validators };
+			const previous =
+				savedProvider?.baseUrl === def.baseUrl && savedProvider.apiKey === key ? savedProvider.models : undefined;
+			const models = previous ? retainMagpieOverrides(listed, previous) : listed;
+			const unchanged = isDeepStrictEqual(previous, models);
+			return { models, ...(unchanged ? { unchanged: true } : {}) };
+		}
 		const requestDef =
 			providerId === "567api"
 				? { ...def, baseUrl: savedProvider?.baseUrl ?? `${getApi567RouteStore().origin}/v1` }
@@ -278,7 +321,7 @@ export function syncAdoptedPresets(): Promise<{ failed: string[] }> {
 }
 
 async function refreshAdopted(): Promise<{ failed: string[] }> {
-	await ensureCatalog();
+	// Cloud adapters load the shared catalog when enriching results. Local Magpie can sync independently.
 	const service = getDesktopModelSettingsService();
 	const config = await service.getConfig();
 	const results = await Promise.all(
@@ -286,7 +329,8 @@ async function refreshAdopted(): Promise<{ failed: string[] }> {
 			const provider = config.providers[id];
 			try {
 				const result = await refreshPresetModels(provider.templateId ?? id, provider.apiKey, provider.baseUrl);
-				if (!result.error && result.models.length) return { id, models: result.models };
+				if (!result.error && result.models.length)
+					return { id, models: result.models, unchanged: result.unchanged };
 			} catch {
 				// A failed provider keeps its previous list; the rest may still be usable.
 			}
@@ -296,7 +340,7 @@ async function refreshAdopted(): Promise<{ failed: string[] }> {
 	);
 	await service.applyPresetModelLists(
 		config,
-		results.filter(({ models }) => models.length > 0),
+		results.filter(({ models, unchanged }) => models.length > 0 && !unchanged),
 	);
 	return {
 		failed: results.filter(({ models }) => !models.length).map(({ id }) => config.providers[id].displayName || id),

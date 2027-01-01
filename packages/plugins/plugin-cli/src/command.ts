@@ -778,7 +778,10 @@ function runInitCommand(
 				: [
 						`Created ${result.pluginId} at ${result.root}`,
 						"Inside the new plugin directory, run: npm install && npm run install:567",
-						"The agent brief is in AGENTS.md; after npm install, run `npx vetta-plugin-cli docs` for the manual.",
+						result.files.includes("AGENTS.md")
+							? "The agent brief is in AGENTS.md."
+							: "Kept your AGENTS.md. Run `npx vetta-plugin-cli init --refresh-guide --dry-run` to view the plugin guide.",
+						"After npm install, run `npx vetta-plugin-cli docs` for the manual.",
 					]
 						.filter(Boolean)
 						.join("\n")

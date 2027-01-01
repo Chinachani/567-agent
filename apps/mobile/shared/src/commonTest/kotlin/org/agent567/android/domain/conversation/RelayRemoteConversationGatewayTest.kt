@@ -129,6 +129,41 @@ class RelayRemoteConversationGatewayTest {
         assertTrue(gateway.devices.value.isEmpty())
     }
 
+    @Test fun slowDiagnosticsDoNotDelayControlOrOverwriteLiveStatusAfterReconnect() = runTest {
+        val transports = mutableListOf<FakeGatewayTransport>()
+        val gateway = RelayRemoteConversationGateway(
+            scope = backgroundScope,
+            transportFactory = { FakeGatewayTransport(holdDiagnostics = true).also(transports::add) },
+            now = { testScheduler.currentTime },
+        )
+        val opening = async { gateway.connect("fake-relay") }
+        runCurrent()
+        assertTrue(opening.isCompleted)
+        assertTrue(opening.await())
+        val first = transports.single()
+        assertNotNull(gateway.listDesktopSessions("desktop-1"))
+        first.push(RemoteEvent("active", 1, RemoteEventName.DeviceStatus, payload = buildJsonObject {
+            put("activeConversation", buildJsonObject { put("id", "s"); put("title", "Live"); put("status", "waiting") })
+        }))
+        runCurrent()
+        first.push(RemoteResponse(assertNotNull(first.diagnosticsId), true, buildJsonObject {
+            put("activeConversation", JsonNull)
+            put("osLabel", "Linux")
+        }))
+        runCurrent()
+        assertEquals("Linux", gateway.devices.value.single().osLabel)
+        assertEquals("s", gateway.devices.value.single().activeConversation?.id)
+        first.drop()
+        runCurrent()
+        assertNull(gateway.devices.value.single().activeConversation)
+        advanceTimeBy(1000)
+        runCurrent()
+        assertEquals(2, transports.size)
+        assertEquals(DeviceStatus.Online, gateway.devices.value.single().status)
+        assertNull(gateway.devices.value.single().activeConversation)
+        gateway.disconnect("desktop-1")
+    }
+
     @Test fun parsesOptionalCurrentConversationWithoutAcceptingMalformedIdentity() {
         assertEquals(null, (null as kotlinx.serialization.json.JsonElement?).toActiveConversation())
         val value = buildJsonObject { put("id", "catalog-session"); put("title", "Current work"); put("status", "waiting") }.toActiveConversation()
@@ -269,6 +304,7 @@ class RelayRemoteConversationGatewayTest {
             },
         )
         gateway.connect("fake-relay")
+        runCurrent()
         assertEquals(DeviceStatus.Connecting, gateway.devices.value.single().status)
         advanceTimeBy(1_000L)
         runCurrent()
@@ -361,6 +397,7 @@ class RelayRemoteConversationGatewayTest {
                 )
             gateway.connect("fake-relay")
 
+            runCurrent()
             val device = gateway.devices.value.single()
             assertEquals("Windows 11", device.osLabel)
             assertEquals("Test CPU", device.cpu)
@@ -413,6 +450,7 @@ class RelayRemoteConversationGatewayTest {
             )
             assertEquals("req-1", (events[2] as ChatStreamEvent.UserInputRequired).requestId)
             assertEquals(125, (events[3] as ChatStreamEvent.State).usage?.totalTokens)
+            assertEquals(20, (events[3] as ChatStreamEvent.State).usage?.cacheHitPercent)
             assertEquals(ChatStreamEvent.Done, events.last())
         }
 
@@ -738,6 +776,7 @@ private class FakeGatewayTransport(
     private val terminalErrorCode: String? = null,
     private val disconnectOnPrompt: Boolean = false,
     private val dropOnDiagnostics: Boolean = false,
+    private val holdDiagnostics: Boolean = false,
     private val acceptHello: Boolean = true,
     private val conditionalDeleteResult: Boolean = true,
     private val supportedMethods: List<String> = listOf("session.delete.empty"),
@@ -746,6 +785,7 @@ private class FakeGatewayTransport(
 ) : RemoteTransport {
     private val channel = Channel<RemoteFrame>(Channel.UNLIMITED)
     var modelCatalog: JsonObject? = null
+    var diagnosticsId: String? = null
     var promptCount = 0
         private set
     var historyRequestCount: Int = 0
@@ -790,6 +830,8 @@ private class FakeGatewayTransport(
                     return
                 }
                 if (frame.method == org.agent567.android.domain.remote.protocol.RemoteRequestMethod.DiagnosticsSnapshot) {
+                    diagnosticsId = frame.requestId
+                    if (holdDiagnostics) return
                     if (dropOnDiagnostics) {
                         drop()
                         return
@@ -862,6 +904,7 @@ private class FakeGatewayTransport(
                         put("input", 100)
                         put("output", 25)
                         put("total", 125)
+                        put("cachedTokens", 20)
                         put("contextPercent", 12)
                     }))
                 } else {
@@ -890,7 +933,7 @@ private class FakeGatewayTransport(
         channel.close()
     }
 
-    suspend fun push(event: RemoteEvent) { channel.send(event) }
+    suspend fun push(frame: RemoteFrame) { channel.send(frame) }
 
     fun drop() {
         channel.close()

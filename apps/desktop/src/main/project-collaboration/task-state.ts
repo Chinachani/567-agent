@@ -49,6 +49,13 @@ export function admitCollaborationTask(
 			.update(JSON.stringify([sourceId, turnId]))
 			.digest("hex");
 	const rootTasks = current.tasks.filter((task) => task.rootId === rootId);
+	// A coordinator may still be resolving targets from the stopped turn. Keep
+	// independent branches live, but never reopen a closed run on late dispatch.
+	const stopped =
+		rootTasks.some((task) => task.endReason === "stop") &&
+		!rootTasks.some((task) => !task.endReason && isPendingCollaborationTask(task));
+	if (stopped || rootTasks.some((task) => task.endReason === "finish"))
+		throw new Error("This collaboration run was closed");
 	const attention = rootTasks.find((task) => task.status === "attention");
 	if (attention) return { document: current, task: attention };
 	const currentRound = Math.max(0, ...rootTasks.map((task) => task.reviewRound));
@@ -101,6 +108,87 @@ export function isPendingCollaborationTask(task: ProjectCollaborationTask): bool
 	return task.status === "queued" || task.status === "running" || task.status === "waiting";
 }
 
+/** Only close the selected branch for stop, or the entire run for finish. A
+ * running step keeps its slot until the scheduler observes the actual exit. */
+export function endCollaborationWork(
+	document: ProjectCollaborationDocument,
+	action: "stop" | "skip" | "finish",
+	taskId: string | undefined,
+	now: number,
+): ProjectCollaborationDocument | undefined {
+	const selected = document.tasks.find((task) => task.id === taskId);
+	let ids: Set<string> | undefined;
+	if (action === "skip") {
+		if (!selected || selected.status !== "queued" || selected.startedAt !== undefined) return;
+		ids = new Set([selected.id]);
+	} else if (action === "finish") {
+		if (!selected) return;
+		const run = document.tasks.filter((task) => task.rootId === selected.rootId);
+		if (
+			!run.some((task) => task.result?.trim()) ||
+			!run.some(isPendingCollaborationTask) ||
+			run.some((task) => task.status === "running" && task.endReason)
+		)
+			return;
+		ids = new Set(run.map((task) => task.id));
+	} else if (taskId) {
+		ids = collaborationTaskBranchIds(document, taskId);
+		if (ids.size === 0) return;
+	}
+	const ending: ProjectCollaborationTask[] = [];
+	const tasks = document.tasks.map((task): ProjectCollaborationTask => {
+		if ((ids && !ids.has(task.id)) || !isPendingCollaborationTask(task) || task.endReason) return task;
+		ending.push(task);
+		const ended = { ...task, endReason: action, deliveredToSource: true };
+		if (task.status === "running") return ended;
+		return {
+			...ended,
+			status: action === "finish" && task.status === "waiting" && task.result?.trim() ? "completed" : "cancelled",
+			finishedAt: now,
+		};
+	});
+	return {
+		...document,
+		config: action === "stop" && !taskId ? { ...document.config, paused: true } : document.config,
+		tasks: settleWaitingParents(tasks, ending, now),
+	};
+}
+
+// A result turn belongs to the scope that dispatched its source child. Propagate
+// each released dependency once, including waiting parents settled in this pass.
+function settleWaitingParents(
+	tasks: ProjectCollaborationTask[],
+	ending: ProjectCollaborationTask[],
+	now: number,
+): ProjectCollaborationTask[] {
+	if (!ending.length) return tasks;
+	const byId = new Map(tasks.map((task) => [task.id, task]));
+	const waitingParent = (task: ProjectCollaborationTask) =>
+		task.kind === "result" && task.parentId ? byId.get(task.parentId)?.parentId : task.parentId;
+	const pending = new Map<string, Set<string>>();
+	for (const task of tasks) {
+		if (!task.parentId || task.endReason || !isPendingCollaborationTask(task)) continue;
+		const parent = waitingParent(task);
+		if (!parent) continue;
+		const children = pending.get(parent) ?? new Set<string>();
+		children.add(task.id);
+		pending.set(parent, children);
+	}
+	while (ending.length) {
+		const child = ending.pop()!;
+		const id = waitingParent(child);
+		if (!id) continue;
+		const parent = byId.get(id);
+		if (parent?.status !== "waiting") continue;
+		const remaining = pending.get(id);
+		remaining?.delete(child.id);
+		if (remaining?.size) continue;
+		byId.set(id, { ...parent, status: "interrupted", finishedAt: now });
+		ending.push(parent);
+	}
+	return tasks.map((task) => byId.get(task.id)!);
+}
+
 /** Result turns continue the original work scope rather than becoming a new peer request. */
 export function collaborationScopeTask(
 	document: ProjectCollaborationDocument,
@@ -117,7 +205,9 @@ export function canRunCollaborationTask(
 	document: ProjectCollaborationDocument,
 	task: ProjectCollaborationTask,
 ): boolean {
+	if (task.endReason) return false;
 	const directParent = task.parentId ? document.tasks.find((item) => item.id === task.parentId) : undefined;
+	if (directParent?.endReason) return false;
 	let ancestor =
 		task.kind === "result"
 			? directParent?.parentId
@@ -125,7 +215,8 @@ export function canRunCollaborationTask(
 				: undefined
 			: directParent;
 	while (ancestor) {
-		if (["cancelled", "interrupted", "failed", "attention"].includes(ancestor.status)) return false;
+		if (ancestor.endReason || ["cancelled", "interrupted", "failed", "attention"].includes(ancestor.status))
+			return false;
 		ancestor = ancestor.parentId ? document.tasks.find((item) => item.id === ancestor?.parentId) : undefined;
 	}
 	if (task.kind !== "result") return true;
@@ -159,6 +250,7 @@ export function consumeCollaborationTaskResult(
 ): ProjectCollaborationDocument {
 	const original = current.tasks.find((task) => task.id === taskId);
 	if (!original || (original.resultVersion ?? 0) !== version) return current;
+	const ending: ProjectCollaborationTask[] = [];
 	let tasks: ProjectCollaborationTask[] = current.tasks.map((task) =>
 		task.id === taskId ? { ...task, deliveredToSource: true } : task,
 	);
@@ -182,6 +274,7 @@ export function consumeCollaborationTaskResult(
 				!isPendingCollaborationTask(task),
 		);
 		const latest = remaining.at(-1);
+		if (!latest && notification.status === "queued") ending.push(notification);
 		return latest
 			? {
 					...notification,
@@ -191,7 +284,7 @@ export function consumeCollaborationTaskResult(
 				}
 			: { ...notification, status: "cancelled", finishedAt: now };
 	});
-	return { ...current, tasks };
+	return { ...current, tasks: settleWaitingParents(tasks, ending, now) };
 }
 
 export function completeCollaborationTask(
@@ -204,6 +297,20 @@ export function completeCollaborationTask(
 ): ProjectCollaborationDocument {
 	const stored = current.tasks.find((item) => item.id === task.id);
 	if (!stored || stored.status !== "running") return current;
+	if (stored.endReason)
+		return {
+			...current,
+			tasks: current.tasks.map((item) =>
+				item.id === task.id
+					? {
+							...item,
+							status: "cancelled",
+							finishedAt: now,
+							...(status === "attention" ? { error: text.slice(0, 16000) } : {}),
+						}
+					: item,
+			),
+		};
 	let tasks: ProjectCollaborationTask[] = current.tasks.map((item) =>
 		item.id === task.id
 			? {
@@ -215,7 +322,8 @@ export function completeCollaborationTask(
 				}
 			: item,
 	);
-	if (status === "cancelled" || status === "interrupted") return { ...current, tasks };
+	// An unconfirmed external request must be reconciled before waking its coordinator.
+	if (status === "cancelled" || status === "interrupted" || status === "attention") return { ...current, tasks };
 
 	let publish = tasks.find((item) => item.id === task.id)!;
 	if (task.kind === "result") {
@@ -234,12 +342,14 @@ export function completeCollaborationTask(
 		}
 	}
 	const childrenPending = tasks.some(
-		(item) => item.parentId === publish.id && item.kind !== "result" && isPendingCollaborationTask(item),
+		(item) =>
+			item.parentId === publish.id && item.kind !== "result" && !item.endReason && isPendingCollaborationTask(item),
 	);
 	const resultsPending = tasks.some(
 		(item) =>
 			item.id !== task.id &&
 			item.kind === "result" &&
+			!item.endReason &&
 			isPendingCollaborationTask(item) &&
 			tasks.find((child) => child.id === item.parentId)?.parentId === publish.id,
 	);

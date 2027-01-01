@@ -64,11 +64,17 @@ export class McpDeferredToolController {
 	}
 
 	private selectedTools(): readonly McpRuntimeToolDescriptor[] {
-		return this.currentSnapshot.tools.filter(this.toolFilter);
+		return this.currentSnapshot.tools.filter(
+			(tool) => this.toolFilter(tool) && (this.explicitToolNames?.has(tool.name) ?? true),
+		);
 	}
 
 	isDeferred(): boolean {
-		return this.deferredEnabled && this.selectedTools().length > this.threshold;
+		if (!this.deferredEnabled || this.explicitToolNames) return false;
+		const tools = this.selectedTools();
+		// Keep automatic disclosure for legacy catalogs. A mixed selection opts into search even below the threshold.
+		if (tools.every((tool) => tool.pinned)) return false;
+		return tools.length > this.threshold || tools.some((tool) => tool.pinned);
 	}
 
 	isManagedTool(toolName: string): boolean {
@@ -76,26 +82,23 @@ export class McpDeferredToolController {
 	}
 
 	isToolVisible(toolName: string): boolean {
-		if (!this.selectedTools().some(({ name }) => name === toolName)) return false;
-		if (this.isDeferred()) return this.activatedToolNames.has(toolName);
-		return this.explicitToolNames?.has(toolName) ?? true;
+		const tool = this.selectedTools().find(({ name }) => name === toolName);
+		return !!tool && (tool.pinned || !this.isDeferred() || this.activatedToolNames.has(toolName));
 	}
 
 	/** 冻结目录代际，但让本 Session 的 tool_search 激活在当前 Turn 内继续生效。 */
 	bindToolVisibility(): (toolName: string) => boolean {
-		const toolNames = new Set(this.selectedTools().map(({ name }) => name));
+		const tools = new Map(this.selectedTools().map((tool) => [tool.name, tool]));
 		const deferred = this.isDeferred();
-		const explicitToolNames = this.explicitToolNames;
 		return (toolName) => {
-			if (!toolNames.has(toolName)) return false;
-			if (deferred) return this.activatedToolNames.has(toolName);
-			return explicitToolNames?.has(toolName) ?? true;
+			const tool = tools.get(toolName);
+			return !!tool && (tool.pinned || !deferred || this.activatedToolNames.has(toolName));
 		};
 	}
 
 	readPromptState(): McpDeferredPromptState {
 		return {
-			tools: this.instructionTools(),
+			tools: this.selectedTools(),
 			deferred: this.isDeferred(),
 		};
 	}
@@ -137,7 +140,7 @@ export class McpDeferredToolController {
 		toolSearch: ReturnType<typeof createMcpToolSearchRuntimeTool>,
 		includePromptInstruction: boolean,
 	): ModelCallContribution {
-		const tools = this.instructionTools();
+		const tools = this.selectedTools();
 		const instruction = includePromptInstruction ? this.createInstruction(tools) : undefined;
 		return {
 			instructions: instruction ? [instruction] : [],
@@ -155,13 +158,9 @@ export class McpDeferredToolController {
 		};
 	}
 
-	private instructionTools(): readonly McpRuntimeToolDescriptor[] {
-		if (this.isDeferred() || !this.explicitToolNames) return this.selectedTools();
-		return this.selectedTools().filter(({ name }) => this.explicitToolNames?.has(name));
-	}
-
 	private search(query: string, maxResults: number) {
-		const matches = scoreMcpDeferredTools(query, this.selectedTools()).slice(0, maxResults);
+		const deferredTools = this.selectedTools().filter((tool) => !tool.pinned);
+		const matches = scoreMcpDeferredTools(query, deferredTools).slice(0, maxResults);
 		const activated: McpRuntimeToolDescriptor[] = [];
 		const alreadyActive: string[] = [];
 		for (const match of matches) {
@@ -175,7 +174,7 @@ export class McpDeferredToolController {
 		return {
 			activated,
 			alreadyActive,
-			totalDeferred: this.selectedTools().length,
+			totalDeferred: deferredTools.length,
 		};
 	}
 }

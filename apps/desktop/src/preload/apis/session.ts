@@ -1,5 +1,6 @@
 import type { IpcRenderer } from "electron";
 import { decodeSessionEvent } from "../../shared/session-event-codec.js";
+import { SESSION_VIEWER_CHANNELS } from "../../shared/session-window.js";
 import { SESSION_WORKBENCH_CHANNELS } from "../../shared/session-workbench-ipc.js";
 import { VISIBLE_CONVERSATION_CHANNEL } from "../../shared/visible-conversation.js";
 import type { DesktopApi } from "../api.js";
@@ -93,10 +94,7 @@ const CHANNELS = {
 	RUNNING_CHANGED: "vetta:session:running-changed",
 	CLEAR_DEFAULT_CONVERSATION: "vetta:session:clear-default-conversation",
 	CLEAR_DEFAULT_ARTIFACTS: "vetta:session:clear-default-artifacts",
-	VIEWER_OPEN: "vetta:session:viewer-open",
-	VIEWER_SUBSCRIBE: "vetta:session:viewer-subscribe",
-	VIEWER_UNSUBSCRIBE: "vetta:session:viewer-unsubscribe",
-	VIEWER_EVENT: "vetta:session:viewer-event",
+	...SESSION_VIEWER_CHANNELS,
 } as const;
 
 export function createSessionApi(ipc: IpcRenderer): Pick<DesktopApi, "session"> {

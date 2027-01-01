@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { CapabilityAccessHandle, CapabilityAccessSessionFactory } from "@vetta-org/capability-sdk";
-import { CAPABILITY_ERROR_CODES, CapabilityError } from "@vetta-org/capability-sdk";
+import { CAPABILITY_ERROR_CODES, CapabilityError, FOUNDATION_STORAGE_CAPABILITIES } from "@vetta-org/capability-sdk";
+import type { PluginAccessChange } from "../../../plugins/plugin-access-changes.js";
 import { type PluginAgentSettingsMethods, pluginAgentSettingsMethods } from "./domain/agent-settings.js";
 import { type PluginAiMethods, pluginAiMethods } from "./domain/ai.js";
 import { type PluginBatchTaskMethods, pluginBatchTaskMethods } from "./domain/batch-task.js";
@@ -28,12 +29,22 @@ import { type PluginNetworkMethods, pluginNetworkMethods } from "./foundation/ne
 import { type PluginStorageMethods, pluginStorageMethods } from "./foundation/storage.js";
 import { buildPluginCapabilityGrants } from "./grants.js";
 import {
+	type BrowserSessionPermission,
+	PLUGIN_CAPABILITY_PERMISSIONS,
 	PLUGIN_ID_PATTERN,
 	type PluginCapabilityAdapterOptions,
 	type PluginCapabilityRequirement,
 	type PluginCapabilitySession,
 	type PluginCapabilitySessionAccess,
 } from "./types.js";
+
+const CLEANUP_MS = 5_000;
+const FILE_GRANTS = new Set([
+	FOUNDATION_STORAGE_CAPABILITIES.LIST.id,
+	FOUNDATION_STORAGE_CAPABILITIES.READ_FILE.id,
+	FOUNDATION_STORAGE_CAPABILITIES.READ_SNAPSHOT.id,
+	FOUNDATION_STORAGE_CAPABILITIES.COMMIT.id,
+]);
 
 export interface PluginCapabilityAdapter
 	extends PluginArtifactMethods,
@@ -75,13 +86,16 @@ export class PluginCapabilityAdapter implements PluginCapabilitySessionAccess {
 	openSession(pluginId: string, ownerId = "direct"): string {
 		if (!PLUGIN_ID_PATTERN.test(pluginId)) throw new Error(`Invalid plugin id: ${pluginId}`);
 		if (!ownerId.trim()) throw new Error("Plugin capability session owner id is required");
+		const resolved = this.options.resolvePermissions(pluginId);
+		if (!resolved)
+			throw new CapabilityError(CAPABILITY_ERROR_CODES.ACCESS_DENIED, "Plugin is disabled or not installed");
 		// 同一 renderer 文档内的新旧 activation 需要重叠到事务式发布完成；新文档则没有
 		// 机会替旧文档执行 cleanup，打开首个 session 时直接回收其遗留授权。
 		for (const existingSessionId of this.sessionIdsByPlugin.get(pluginId) ?? []) {
 			const existing = this.sessions.get(existingSessionId);
-			if (existing && existing.ownerId !== ownerId) this.closeSession(existingSessionId);
+			if (existing && (existing.cleanup || existing.ownerId !== ownerId)) this.closeSession(existingSessionId);
 		}
-		const permissions = new Set(this.options.resolvePermissions(pluginId));
+		const permissions = new Set(resolved);
 		const official = this.options.isOfficialPlugin(pluginId);
 		const sessionId = randomUUID();
 		const grants = buildPluginCapabilityGrants(pluginId, permissions, official);
@@ -92,21 +106,87 @@ export class PluginCapabilityAdapter implements PluginCapabilitySessionAccess {
 			},
 			grants,
 		});
-		this.sessions.set(sessionId, { access, ownerId, pluginId, browserSessionIds: new Set() });
+		this.sessions.set(sessionId, { access, permissions, official, ownerId, pluginId, browserSessions: new Map() });
 		const pluginSessionIds = this.sessionIdsByPlugin.get(pluginId) ?? new Set<string>();
 		pluginSessionIds.add(sessionId);
 		this.sessionIdsByPlugin.set(pluginId, pluginSessionIds);
 		return sessionId;
 	}
 
+	/** Narrow only sessions already open at the transition. Repeated stop notifications
+	 * and subsequent permission edits can shrink this set but never restart its clock. */
+	updateAccess(change: PluginAccessChange): void {
+		const deadline = performance.now() + CLEANUP_MS;
+		const expiresAt = Date.now() + CLEANUP_MS;
+		for (const id of [...(this.sessionIdsByPlugin.get(change.pluginId) ?? [])]) {
+			const session = this.sessions.get(id);
+			if (!session) continue;
+			if (change.kind === "installed" || (session.cleanup && change.kind === "replaced")) {
+				this.closeSession(id);
+				continue;
+			}
+			const stopping = change.kind === "stopped" || Boolean(session.cleanup);
+			const retained = new Set(
+				change.permissions.filter(
+					(permission) =>
+						session.permissions.has(permission) &&
+						(!stopping ||
+							permission === PLUGIN_CAPABILITY_PERMISSIONS.STORAGE_READ ||
+							permission === PLUGIN_CAPABILITY_PERMISSIONS.STORAGE_WRITE),
+				),
+			);
+			if (stopping && !retained.size) {
+				this.closeSession(id);
+				continue;
+			}
+			if ((!stopping || session.cleanup) && retained.size === session.permissions.size) continue;
+			const official = !stopping && session.official;
+			const grants = buildPluginCapabilityGrants(session.pluginId, retained, official);
+			// Retire the old handle, including requests that were already waiting for storage.
+			// A retained client reference must never carry filesystem or official grants into cleanup.
+			const access = this.access.createSession({
+				subject: session.access.subject,
+				grants: stopping ? grants.filter((grant) => FILE_GRANTS.has(grant.capabilityId)) : grants,
+				...(stopping ? { expiresAt: session.cleanup?.expiresAt ?? expiresAt } : {}),
+			});
+			const cleanup =
+				session.cleanup ??
+				(stopping
+					? {
+							deadline,
+							expiresAt,
+							timer: setTimeout(() => this.closeSession(id), Math.ceil(deadline - performance.now())),
+						}
+					: undefined);
+			cleanup?.timer.unref();
+			const released: string[] = [];
+			for (const [browserId, permission] of session.browserSessions) {
+				if (retained.has(PLUGIN_CAPABILITY_PERMISSIONS.BROWSER_READ) && retained.has(permission)) continue;
+				session.browserSessions.delete(browserId);
+				released.push(browserId);
+			}
+			this.sessions.set(id, {
+				...session,
+				permissions: retained,
+				official,
+				access,
+				cleanup,
+			});
+			session.access.revoke();
+			if (released.length) this.options.onBrowserSessionsReleased?.(session.pluginId, released);
+		}
+	}
+
 	closeSession(sessionId: string): void {
 		const session = this.sessions.get(sessionId);
 		if (!session) return;
-		const browserSessionIds = [...session.browserSessionIds];
-		session.access.revoke();
+		const browserSessionIds = [...session.browserSessions.keys()];
+		session.browserSessions.clear();
+		if (session.cleanup) clearTimeout(session.cleanup.timer);
 		this.sessions.delete(sessionId);
 		const pluginSessionIds = this.sessionIdsByPlugin.get(session.pluginId);
 		pluginSessionIds?.delete(sessionId);
+		session.access.revoke();
 		if (pluginSessionIds?.size === 0) {
 			this.sessionIdsByPlugin.delete(session.pluginId);
 			this.options.onSessionClosed?.(session.pluginId);
@@ -136,26 +216,44 @@ export class PluginCapabilityAdapter implements PluginCapabilitySessionAccess {
 		return this.options.resolveBrowserAllowedHosts?.(pluginId) ?? [];
 	}
 
-	claimBrowserSession(sessionId: string, browserSessionId: string): void {
-		const owner = this.session(sessionId, {});
-		for (const candidateId of this.sessionIdsByPlugin.get(owner.pluginId) ?? []) {
-			this.sessions.get(candidateId)?.browserSessionIds.delete(browserSessionId);
+	claimBrowserSession(
+		owner: PluginCapabilitySession,
+		browserSessionId: string,
+		permission: BrowserSessionPermission,
+	): void {
+		const sessionId = owner.access.subject.sessionId;
+		const candidates = this.sessionIdsByPlugin.get(owner.pluginId) ?? [];
+		try {
+			// Only the original access handle may publish the result of an asynchronous create.
+			if (this.session(sessionId, { permission }) !== owner)
+				throw new CapabilityError(CAPABILITY_ERROR_CODES.SESSION_REVOKED, "Browser creation grant changed");
+			if (permission !== PLUGIN_CAPABILITY_PERMISSIONS.BROWSER_READ)
+				this.session(sessionId, { permission: PLUGIN_CAPABILITY_PERMISSIONS.BROWSER_READ });
+		} catch (error) {
+			// A persistent profile may already have been reclaimed by a replacement activation.
+			if (![...candidates].some((id) => this.sessions.get(id)?.browserSessions.has(browserSessionId)))
+				this.options.onBrowserSessionsReleased?.(owner.pluginId, [browserSessionId]);
+			throw error;
 		}
-		owner.browserSessionIds.add(browserSessionId);
+		for (const id of candidates) this.sessions.get(id)?.browserSessions.delete(browserSessionId);
+		owner.browserSessions.set(browserSessionId, permission);
 	}
 
-	assertBrowserSessionOwned(sessionId: string, browserSessionId: string): void {
-		const session = this.session(sessionId, {});
-		if (!session.browserSessionIds.has(browserSessionId)) {
+	assertBrowserSessionOwned(sessionId: string, browserSessionId: string): PluginCapabilitySession {
+		const session = this.session(sessionId, { permission: PLUGIN_CAPABILITY_PERMISSIONS.BROWSER_READ });
+		const permission = session.browserSessions.get(browserSessionId);
+		if (!permission) {
 			throw new CapabilityError(
 				CAPABILITY_ERROR_CODES.ACCESS_DENIED,
 				"Browser session is not owned by this activation",
 			);
 		}
+		if (permission !== PLUGIN_CAPABILITY_PERMISSIONS.BROWSER_READ) this.session(sessionId, { permission });
+		return session;
 	}
 
 	releaseBrowserSession(sessionId: string, browserSessionId: string): void {
-		this.session(sessionId, {}).browserSessionIds.delete(browserSessionId);
+		this.session(sessionId, {}).browserSessions.delete(browserSessionId);
 	}
 
 	session(sessionId: string, requirement: PluginCapabilityRequirement): PluginCapabilitySession {
@@ -163,12 +261,31 @@ export class PluginCapabilityAdapter implements PluginCapabilitySessionAccess {
 		if (!session || session.access.isRevoked()) {
 			throw new CapabilityError(CAPABILITY_ERROR_CODES.SESSION_REVOKED, "Plugin capability session is not active");
 		}
-		if (requirement.official && !this.options.isOfficialPlugin(session.pluginId)) {
+		if (session.cleanup) {
+			if (performance.now() >= session.cleanup.deadline || Date.now() >= session.cleanup.expiresAt) {
+				this.closeSession(sessionId);
+				throw new CapabilityError(CAPABILITY_ERROR_CODES.SESSION_REVOKED, "Plugin cleanup expired");
+			}
+			if (
+				!requirement.storageFile ||
+				requirement.official ||
+				!requirement.permission ||
+				!session.permissions.has(requirement.permission)
+			) {
+				throw new CapabilityError(
+					CAPABILITY_ERROR_CODES.ACCESS_DENIED,
+					"Only previously granted plugin file storage is available during cleanup",
+				);
+			}
+			return session;
+		}
+		if (requirement.official && (!session.official || !this.options.isOfficialPlugin(session.pluginId))) {
 			throw new CapabilityError(CAPABILITY_ERROR_CODES.ACCESS_DENIED, "Plugin official capability access denied");
 		}
 		if (
 			requirement.permission !== undefined &&
-			!this.options.resolvePermissions(session.pluginId).includes(requirement.permission)
+			(!session.permissions.has(requirement.permission) ||
+				!this.options.resolvePermissions(session.pluginId)?.includes(requirement.permission))
 		) {
 			throw new CapabilityError(
 				CAPABILITY_ERROR_CODES.ACCESS_DENIED,

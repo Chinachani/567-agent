@@ -9,15 +9,94 @@ import { RecordingAccessFactory } from "./helpers/recording-access-factory.js";
 
 function createAdapter(input: { permissions: readonly string[]; official?: boolean }) {
 	const access = new RecordingAccessFactory();
+	const released: string[] = [];
 	const adapter = new PluginCapabilityAdapter(access, {
 		isOfficialPlugin: () => input.official === true,
 		resolvePermissions: () => input.permissions,
 		resolveBrowserAllowedHosts: () => ["example.com"],
+		onBrowserSessionsReleased: (_, ids) => released.push(...ids),
 	});
-	return { access, adapter, sessionId: adapter.openSession("publisher") };
+	return { access, adapter, released, sessionId: adapter.openSession("publisher") };
 }
 
+const denied = expect.objectContaining({ code: CAPABILITY_ERROR_CODES.ACCESS_DENIED });
+
 describe("PluginCapabilityAdapter browser permissions", () => {
+	it.each(["permissions", "replaced"] as const)(
+		"revokes attached sessions immediately on %s, even after regrant",
+		async (kind) => {
+			const permissions = ["browser.read", "browser.attach", "storage.write"];
+			const { adapter, released, sessionId: session } = createAdapter({ permissions });
+			const attached = await adapter.createBrowserSession(session, { source: "attach" });
+			await expect(adapter.readBrowserText(session, attached.id, {})).resolves.toHaveProperty("text", "content");
+			const pending = adapter.snapshotBrowser(session, attached.id, {});
+			adapter.updateAccess({ pluginId: "publisher", kind, permissions: ["browser.read", "storage.write"] });
+			expect(released).toEqual([attached.id]);
+			expect(() => adapter.readBrowserText(session, attached.id, {})).toThrowError(denied);
+			adapter.updateAccess({ pluginId: "publisher", kind: "replaced", permissions });
+			await expect(pending).rejects.toMatchObject(denied);
+			expect(() => adapter.createBrowserSession(session, { source: "attach" })).toThrowError(denied);
+			expect(() => adapter.getBrowserSession(session, attached.id)).toThrowError(denied);
+			const replacement = adapter.openSession("publisher");
+			await expect(adapter.createBrowserSession(replacement, { source: "attach" })).resolves.toBeDefined();
+			adapter.closeSession(session);
+			expect(released).toEqual([attached.id]);
+			adapter.dispose();
+		},
+	);
+
+	it("releases an attach that completes after revocation and regrant", async () => {
+		const permissions = ["browser.read", "browser.attach"];
+		const { adapter, released, sessionId: session } = createAdapter({ permissions });
+		const pending = adapter.createBrowserSession(session, { source: "attach" });
+		adapter.updateAccess({ pluginId: "publisher", kind: "permissions", permissions: ["browser.read"] });
+		adapter.updateAccess({ pluginId: "publisher", kind: "replaced", permissions });
+		await expect(pending).rejects.toMatchObject(denied);
+		expect(released).toEqual(["browser-session"]);
+		expect(() => adapter.getBrowserSession(session, "browser-session")).toThrowError(denied);
+		adapter.dispose();
+	});
+
+	it("keeps managed sessions on attach revocation but releases them when read is removed", async () => {
+		const { adapter, sessionId, released } = createAdapter({
+			permissions: ["browser.read", "browser.attach", "browser.interact"],
+		});
+		const managed = await adapter.createBrowserSession(sessionId, {});
+		adapter.updateAccess({
+			pluginId: "publisher",
+			kind: "replaced",
+			permissions: ["browser.read", "browser.interact"],
+		});
+		await expect(adapter.getBrowserSession(sessionId, managed.id)).resolves.toHaveProperty("id", managed.id);
+		adapter.updateAccess({ pluginId: "publisher", kind: "permissions", permissions: ["browser.interact"] });
+		expect(released).toEqual([managed.id]);
+		expect(() => adapter.actBrowser(sessionId, managed.id, {}, {})).toThrowError(denied);
+		adapter.dispose();
+	});
+
+	it("checks live attach permission for reads and actions before a reload", async () => {
+		const input = { permissions: ["browser.read", "browser.interact", "browser.attach"] };
+		const { adapter, sessionId } = createAdapter(input);
+		const attached = await adapter.createBrowserSession(sessionId, { source: "attach" });
+		const pending = adapter.readBrowserText(sessionId, attached.id, {});
+		input.permissions = ["browser.read", "browser.interact"];
+		await expect(pending).rejects.toMatchObject(denied);
+		expect(() => adapter.screenshotBrowser(sessionId, attached.id, {})).toThrowError(denied);
+		expect(() => adapter.actBrowser(sessionId, attached.id, {}, {})).toThrowError(denied);
+		adapter.dispose();
+	});
+
+	it("drops a persistent profile when its permission is removed while read remains", async () => {
+		const { adapter, sessionId, released } = createAdapter({
+			permissions: ["browser.read", "browser.profile.persist"],
+		});
+		const profile = await adapter.createBrowserSession(sessionId, { profile: { type: "persistent", id: "account" } });
+		adapter.updateAccess({ pluginId: "publisher", kind: "permissions", permissions: ["browser.read"] });
+		expect(released).toEqual([profile.id]);
+		expect(() => adapter.getBrowserSession(sessionId, profile.id)).toThrowError(denied);
+		adapter.dispose();
+	});
+
 	it("grants exact namespaced read/interact capabilities and injects manifest hosts", async () => {
 		const { access, adapter, sessionId } = createAdapter({
 			permissions: [PLUGIN_CAPABILITY_PERMISSIONS.BROWSER_READ, PLUGIN_CAPABILITY_PERMISSIONS.BROWSER_INTERACT],

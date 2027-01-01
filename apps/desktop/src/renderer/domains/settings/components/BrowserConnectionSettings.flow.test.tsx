@@ -1,5 +1,5 @@
 /** @vitest-environment jsdom */
-import type { McpConfigData } from "@preload/api";
+import type { McpConfigData, McpConfigEdit } from "@preload/api";
 import { initI18n } from "@shared/i18n";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -28,8 +28,9 @@ beforeEach(() => {
 	paint.run.mockReset().mockResolvedValue("painted");
 	config = { mcpServers: { personal: { command: "custom-connector", env: { USER_CONFIG: "keep" } } } };
 	get = vi.fn(async () => structuredClone(config));
-	set = vi.fn(async (next: McpConfigData) => {
-		config = structuredClone(next);
+	set = vi.fn(async ({ after }: McpConfigEdit) => {
+		config = { mcpServers: { ...config.mcpServers, ...structuredClone(after) } };
+		return structuredClone(config);
 	});
 	openExternal = vi.fn(async () => undefined);
 	prepareBrowser = vi.fn(async (id: string, action: string) => ({
@@ -44,7 +45,7 @@ beforeEach(() => {
 	}));
 	Object.assign(window, {
 		agent567: {
-			mcp: { get, set },
+			mcp: { get, edit: set },
 			auth: { openExternal },
 			settings: { getBrowserTargets, prepareBrowserTarget: prepareBrowser },
 		},
@@ -142,11 +143,12 @@ describe("current browser extension setup", () => {
 		expect(screen.getByRole("alert").textContent).not.toContain("test-secret");
 		expect((screen.getByLabelText("免重复授权Token（可选）") as HTMLInputElement).value).toBe("test-secret");
 		let finishSave!: () => void;
-		set.mockImplementationOnce(async (next: McpConfigData) => {
+		set.mockImplementationOnce(async ({ after }: McpConfigEdit) => {
 			await new Promise<void>((resolve) => {
 				finishSave = resolve;
 			});
-			config = next;
+			config = { mcpServers: { ...config.mcpServers, ...after } };
+			return structuredClone(config);
 		});
 		await user.dblClick(screen.getByRole("button", { name: "启动内置扩展并启用连接" }));
 		await waitFor(() => expect(set).toHaveBeenCalledTimes(2));

@@ -75,20 +75,50 @@ const namedCodes: Record<string, number> = {
 	MetaRight: 126,
 };
 
-// Short confirmed Latin words should also work in terminals where Ctrl+V is quoted-insert.
-// Keep multiline drafts and non-Latin candidates on the explicit paste path.
-export function waylandTypingKeys(text: string, maxLength = 32): Array<[number, number]> | undefined {
-	if (text.length > maxLength || !/^[A-Za-z0-9 ]+$/.test(text) || text.includes("\n")) return undefined;
+// The phone can commit printable punctuation as text even in terminals where Ctrl+V
+// is quoted-insert. Keep the restricted local screen input alphabet opt-in separate.
+const punctuation = new Map<string, [number, boolean]>();
+for (const [plain, shifted, key] of [
+	["1", "!", "Digit1"],
+	["2", "@", "Digit2"],
+	["3", "#", "Digit3"],
+	["4", "$", "Digit4"],
+	["5", "%", "Digit5"],
+	["6", "^", "Digit6"],
+	["7", "&", "Digit7"],
+	["8", "*", "Digit8"],
+	["9", "(", "Digit9"],
+	["0", ")", "Digit0"],
+	["-", "_", "Minus"],
+	["=", "+", "Equal"],
+	["[", "{", "BracketLeft"],
+	["]", "}", "BracketRight"],
+	["\\", "|", "Backslash"],
+	[";", ":", "Semicolon"],
+	["'", '"', "Quote"],
+	["`", "~", "Backquote"],
+	[",", "<", "Comma"],
+	[".", ">", "Period"],
+	["/", "?", "Slash"],
+]) {
+	const code = waylandKeycode(key);
+	if (code === undefined) continue;
+	punctuation.set(plain, [code, false]);
+	punctuation.set(shifted, [code, true]);
+}
+
+export function waylandTypingKeys(
+	text: string,
+	maxLength = 32,
+	allowPunctuation = false,
+): Array<[number, number]> | undefined {
+	if (!text || text.length > maxLength || /[^ -~]/.test(text)) return undefined;
 	const events: Array<[number, number]> = [];
 	for (const character of text) {
-		const code =
-			character === " "
-				? namedCodes.Space
-				: /[0-9]/.test(character)
-					? waylandKeycode(`Digit${character}`)
-					: letterCodes[character.toUpperCase()];
+		const symbol = allowPunctuation || /[0-9]/.test(character) ? punctuation.get(character) : undefined;
+		const code = symbol?.[0] ?? (character === " " ? namedCodes.Space : letterCodes[character.toUpperCase()]);
 		if (code === undefined) return undefined;
-		const shifted = /[A-Z]/.test(character);
+		const shifted = symbol?.[1] ?? /[A-Z]/.test(character);
 		if (shifted) events.push([namedCodes.ShiftLeft, 1]);
 		events.push([code, 1], [code, 0]);
 		if (shifted) events.push([namedCodes.ShiftLeft, 0]);

@@ -49,6 +49,7 @@ import {
 	collaborationTaskBranchIds,
 	completeCollaborationTask,
 	consumeCollaborationTaskResult,
+	endCollaborationWork,
 	isPendingCollaborationTask,
 } from "./task-state.js";
 import { validatePatch } from "./validation.js";
@@ -64,6 +65,18 @@ function isLocalProjectDirectory(cwd: unknown): cwd is string {
 interface ProjectState {
 	readonly store: ProjectCollaborationStore;
 	document: ProjectCollaborationDocument;
+}
+
+function canContinue(document: ProjectCollaborationDocument, task: ProjectCollaborationTask, expected = task): boolean {
+	return (
+		task.status === expected.status &&
+		task.externalRequestId === expected.externalRequestId &&
+		task.resultVersion === expected.resultVersion &&
+		task.endReason === expected.endReason &&
+		["failed", "interrupted", "attention", "cancelled"].includes(task.status) &&
+		task.endReason !== "skip" &&
+		!document.tasks.some((item) => item.rootId === task.rootId && item.endReason === "finish")
+	);
 }
 
 export class ProjectCollaborationService {
@@ -213,15 +226,12 @@ export class ProjectCollaborationService {
 					document = await store.update((current) => ({
 						...current,
 						config: { ...current.config, paused: true },
-						tasks: current.tasks.map((task) =>
-							isPendingCollaborationTask(task)
-								? {
-										...task,
-										status: "interrupted",
-										error: "Desktop restarted; inspect existing results before continuing",
-									}
-								: task,
-						),
+						tasks: current.tasks.map((task) => {
+							if (!isPendingCollaborationTask(task)) return task;
+							if (task.endReason)
+								return { ...task, status: "cancelled", finishedAt: Date.now(), deliveredToSource: true };
+							return { ...task, status: "interrupted", error: mainT("projectCollaborationRestarted") };
+						}),
 					}));
 				}
 				return { store, document };
@@ -260,7 +270,7 @@ export class ProjectCollaborationService {
 	}
 	async read(directory: string, refresh = false): Promise<ProjectCollaborationSnapshot> {
 		const cwd = await this.project(directory);
-		const document = await this.document(cwd);
+		const state = await this.state(cwd);
 		const [nativeResult, externalResult] = await Promise.allSettled([
 			this.catalog().list(cwd),
 			this.external().list(cwd, refresh),
@@ -280,6 +290,7 @@ export class ProjectCollaborationService {
 					: mainT("projectCollaborationExternalMissing"),
 			);
 		}
+		const document = state.document;
 		return {
 			cwd,
 			config: document.config,
@@ -342,27 +353,50 @@ export class ProjectCollaborationService {
 		this.scheduler.wake(cwd);
 		return this.read(cwd);
 	}
-	async control(directory: string, value: unknown): Promise<ProjectCollaborationSnapshot> {
+	async control(
+		directory: string,
+		value: unknown,
+		origin: "desktop" | "shared" = "shared",
+	): Promise<ProjectCollaborationSnapshot> {
 		const cwd = await this.project(directory);
 		if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid collaboration control");
 		const input = value as Record<string, unknown>;
 		if (
 			Object.keys(input).some((key) => key !== "action" && key !== "taskId") ||
 			typeof input.action !== "string" ||
-			!["pause", "resume", "stop", "continue"].includes(input.action) ||
+			(!["pause", "resume", "stop", "continue"].includes(input.action) &&
+				!(origin === "desktop" && (input.action === "skip" || input.action === "finish"))) ||
+			(["continue", "skip", "finish"].includes(input.action) && input.taskId === undefined) ||
 			(input.taskId !== undefined &&
 				(typeof input.taskId !== "string" || !input.taskId.trim() || input.taskId.length > 256))
 		)
 			throw new Error("Invalid collaboration control");
 		const control = input as unknown as ProjectCollaborationControl;
+		const { action, taskId } = control;
+		if (action === "stop" || action === "skip" || action === "finish") {
+			const ended = await this.mutate(cwd, (current) => {
+				const next = endCollaborationWork(current, action, taskId, Date.now());
+				if (!next) throw new Error(mainT("projectCollaborationTaskChanged"));
+				return next;
+			});
+			if (action !== "skip") {
+				const selected = ended.tasks.find((task) => task.id === taskId);
+				const scope = action === "finish" ? selected?.rootId : taskId;
+				const ids = scope ? collaborationTaskBranchIds(ended, scope) : undefined;
+				const running = ended.tasks.filter(
+					(task) => task.status === "running" && task.endReason && (!ids || ids.has(task.id)),
+				);
+				await this.scheduler.stop(cwd, new Set(running.map((task) => task.id)));
+			}
+			this.scheduler.wake(cwd);
+			return this.read(cwd);
+		}
 		const document = await this.document(cwd);
-		const stoppedIds = control.taskId ? collaborationTaskBranchIds(document, control.taskId) : undefined;
-		const stopping = control.action === "stop" ? this.scheduler.stop(cwd, stoppedIds) : undefined;
 		const resumedTask = control.action === "continue" && document.tasks.find(({ id }) => id === control.taskId);
+		if (control.action === "continue" && (!resumedTask || !canContinue(document, resumedTask)))
+			throw new Error(mainT("projectCollaborationTaskChanged"));
 		let externalRequestId: string | undefined;
 		if (resumedTask && isExternalCollaborationSession(resumedTask.targetSessionId)) {
-			if (!["failed", "interrupted", "attention", "cancelled"].includes(resumedTask.status))
-				throw new Error("Task cannot be continued");
 			const candidate = await this.external().resolve(cwd, resumedTask.targetSessionId, true);
 			const target = candidate.external!;
 			const previous = await this.external().bridge.status(
@@ -370,19 +404,19 @@ export class ProjectCollaborationService {
 				target.session.selectionId,
 				resumedTask.externalRequestId ?? resumedTask.id,
 			);
+			if (resumedTask.startedAt !== undefined && !previous) throw new Error(mainT("agentBridge.checkOriginal"));
 			if (previous?.status === "completed" && !previous.codexTurnInProgress) {
 				await this.mutate(cwd, (current) => {
 					const stored = current.tasks.find((task) => task.id === resumedTask.id);
-					if (
-						!stored ||
-						stored.status !== resumedTask.status ||
-						stored.externalRequestId !== resumedTask.externalRequestId
-					)
-						throw new Error("Task changed; refresh before continuing");
+					if (!stored || !canContinue(current, stored, resumedTask))
+						throw new Error(mainT("projectCollaborationTaskChanged"));
+					const { error: _error, endReason: _reason, ...confirmed } = stored;
 					const reconciled = {
 						...current,
 						tasks: current.tasks.map((task) =>
-							task.id === stored.id ? { ...task, status: "running" as const } : task,
+							task.id === stored.id
+								? { ...confirmed, status: "running" as const, deliveredToSource: false }
+								: task,
 						),
 					};
 					return completeCollaborationTask(
@@ -412,12 +446,10 @@ export class ProjectCollaborationService {
 			: [];
 		const apply = () =>
 			this.mutate(cwd, (current) => {
-				if (control.action === "stop" && stoppedIds && control.taskId)
-					for (const id of collaborationTaskBranchIds(current, control.taskId)) stoppedIds.add(id);
 				if (control.action === "continue") {
 					const task = current.tasks.find((item) => item.id === control.taskId);
-					if (!task || !["failed", "interrupted", "attention", "cancelled"].includes(task.status))
-						throw new Error("Task cannot be continued");
+					if (!task || !resumedTask || !canContinue(current, task, resumedTask))
+						throw new Error(mainT("projectCollaborationTaskChanged"));
 					if (!current.config.members.some((member) => member.sessionId === task.targetSessionId))
 						throw new Error("Re-add the target conversation before continuing this task");
 					if (resumedWorktrees.some(({ path }) => !current.worktrees?.some((record) => record.path === path)))
@@ -427,35 +459,25 @@ export class ProjectCollaborationService {
 						config: { ...current.config, enabled: true, paused: false },
 						tasks: current.tasks.map((item) => {
 							if (item.id !== task.id) return item;
-							const { error: _error, result: _result, finishedAt: _finished, ...rest } = item;
+							const {
+								error: _error,
+								result: _result,
+								finishedAt: _finished,
+								endReason: _reason,
+								...rest
+							} = item;
 							return {
 								...rest,
 								status: "queued",
 								...(externalRequestId ? { externalRequestId } : {}),
-								resume: !!item.startedAt,
+								resume: item.startedAt !== undefined,
 								deliveredToSource: false,
 								...(item.status === "attention" ? { rootId: randomUUID(), reviewRound: 0 } : {}),
 							};
 						}),
 					};
 				}
-				return {
-					...current,
-					config: {
-						...current.config,
-						paused:
-							control.action === "stop" && control.taskId ? current.config.paused : control.action !== "resume",
-					},
-					tasks:
-						control.action === "stop"
-							? current.tasks.map((task) =>
-									(task.status === "queued" || task.status === "waiting") &&
-									(!stoppedIds || stoppedIds.has(task.id))
-										? { ...task, status: "cancelled", finishedAt: Date.now() }
-										: task,
-								)
-							: current.tasks,
-				};
+				return { ...current, config: { ...current.config, paused: action === "pause" } };
 			});
 		const applyWithWorktrees = resumedWorktrees.reduceRight(
 			(next, { path }) =>
@@ -464,8 +486,6 @@ export class ProjectCollaborationService {
 			apply,
 		);
 		await applyWithWorktrees();
-		await stopping;
-		if (control.action === "stop") await this.scheduler.stop(cwd, stoppedIds);
 		this.scheduler.wake(cwd);
 		return this.read(cwd);
 	}
@@ -612,10 +632,10 @@ export class ProjectCollaborationService {
 	}
 	async dispatch(sourceId: string, turnId: string, input: CollaborationDispatch): Promise<ProjectCollaborationTask> {
 		const source = this.source(sourceId);
+		const active = this.scheduler.active(sourceId);
 		const target = await this.target(sourceId, input.target);
 		if (target.sessionId === sourceId) throw new Error("Dispatch must target another conversation");
 		const cwd = await this.project(source.listCwd);
-		const active = this.scheduler.active(sourceId);
 		if (this.scheduler.isStopping(sourceId))
 			throw new Error("This collaboration request is stopping; no further work can be dispatched");
 		if (active?.access === "read" && input.access === "write")
@@ -629,8 +649,17 @@ export class ProjectCollaborationService {
 		);
 		const admit = () =>
 			this.mutate(cwd, (current) => {
-				const parent = active ? collaborationScopeTask(current, active) : undefined;
-				if (parent && !isPendingCollaborationTask(parent))
+				const stored = active && current.tasks.find((task) => task.id === active.id);
+				const parent = stored ? collaborationScopeTask(current, stored) : undefined;
+				if (
+					active &&
+					(this.scheduler.active(sourceId) !== active ||
+						stored?.status !== "running" ||
+						stored.endReason ||
+						!parent ||
+						!isPendingCollaborationTask(parent) ||
+						parent.endReason)
+				)
 					throw new Error("The parent collaboration task has stopped; no further work can be dispatched");
 				const next = admitCollaborationTask(current, {
 					id,
@@ -741,6 +770,7 @@ export class ProjectCollaborationService {
 			if (!candidate.allowedAccess?.includes(task.access))
 				throw new Error(mainT("projectCollaborationExternalReadOnly"));
 			const target = candidate.external!;
+			signal.throwIfAborted();
 			const run = () =>
 				this.external().bridge.runCollaboration(
 					{
@@ -776,6 +806,7 @@ export class ProjectCollaborationService {
 			throw new Error("Restored conversation identity does not match the collaboration target");
 		if (!samePath(session.cwd, task.executionCwd ?? cwd))
 			throw new Error("Restored conversation workspace does not match the admitted collaboration task");
+		signal.throwIfAborted();
 		setCollaborationReadOnly(session.sessionId, task.access === "read");
 		try {
 			const result = await getDesktopConversationService().runTurn({

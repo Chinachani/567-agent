@@ -6,7 +6,18 @@
 /** 把 `<table>` 读成二维字符串矩阵，首行即表头。 */
 export function readTableCells(table: HTMLTableElement): string[][] {
 	return Array.from(table.rows).map((row) =>
-		Array.from(row.cells).map((cell) => (cell.textContent ?? "").trim().replace(/\s+/g, " ")),
+		Array.from(row.cells).map((cell) => {
+			// Image controls and their transient statuses are not part of the cell value.
+			function text(node: Node): string {
+				if (node.nodeType === 3) return node.textContent ?? "";
+				if (node instanceof Element) {
+					if (node.hasAttribute("data-markdown-image")) return node.getAttribute("data-markdown-image") ?? "";
+					if (node.tagName === "BR") return " ";
+				}
+				return Array.from(node.childNodes, text).join("");
+			}
+			return text(cell).trim().replace(/\s+/g, " ");
+		}),
 	);
 }
 

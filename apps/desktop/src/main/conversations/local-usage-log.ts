@@ -73,7 +73,9 @@ async function readVisibleHistory(index: LocalUsageIndex | undefined): Promise<L
 	return {
 		index: result.index,
 		snapshot: {
-			rows: result.snapshot.rows,
+			...result.snapshot,
+			annualPartial:
+				(result.snapshot.annualPartial ?? result.snapshot.partial) || partial || latest.length < sessions.size,
 			partial: result.snapshot.partial || partial || latest.length < sessions.size,
 		},
 	};
@@ -106,8 +108,8 @@ export function createLocalUsageReader() {
 	let index: LocalUsageIndex | undefined;
 	const detailRequests = new Map<string, Promise<LocalUsageCallDetail | null>>();
 	return {
-		list() {
-			if (!inFlight || Date.now() - lastRead > 30_000) {
+		list(refresh = false) {
+			if (!inFlight || (refresh && lastRead !== Infinity) || Date.now() - lastRead > 30_000) {
 				lastRead = Infinity;
 				inFlight = retryInterruptedRead(() => readVisibleHistory(index))
 					.then((result) => {

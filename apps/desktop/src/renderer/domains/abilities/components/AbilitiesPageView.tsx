@@ -19,6 +19,8 @@ import {
 import { AbilitiesBanner } from "./AbilitiesBanner";
 import { AbilityCard, type AbilityCardActions } from "./AbilityCard";
 import { AbilityMcpDialogs } from "./AbilityMcpDialogs";
+import { GitHubInstallDialog, githubUpdateAddress } from "./GitHubInstallDialog";
+import { MakePluginDialog } from "./MakePluginDialog";
 import { AddAbilityMenu } from "./AddAbilityMenu";
 import { MarketplaceSourcesDialog } from "./MarketplaceSourcesDialog";
 import { UnreviewedMcpPromptDialog } from "./UnreviewedMcpPromptDialog";
@@ -42,13 +44,23 @@ export function AbilitiesPageView({
 	const isUpdates = model.scope === "updates";
 	const bulkRunning = model.bulkUpdate?.phase === "running";
 	const bulkPaused = model.bulkUpdate?.phase === "paused";
+	const skillFileInputRef = useRef<HTMLInputElement>(null);
+	const pluginFileInputRef = useRef<HTMLInputElement>(null);
+	const [github, setGithub] = useState<string>();
+	const [maker, setMaker] = useState<string>();
+	const updateAddresses = useMemo(
+		() => [
+			...new Set(
+				model.allItems.flatMap((item) => (item.repositoryOrigin ? [githubUpdateAddress(item.repositoryOrigin)] : [])),
+			),
+		],
+		[model.allItems],
+	);
 	const updatesEmptyTitle = model.refreshing
 		? t("updates.checking")
 		: model.loadError
 			? t("updates.incomplete")
-			: t("empty.updates");
-	const skillFileInputRef = useRef<HTMLInputElement>(null);
-	const pluginFileInputRef = useRef<HTMLInputElement>(null);
+			: t(updateAddresses.length ? "github.noMarketUpdates" : "empty.updates");
 	const [sourcesDialogOpen, setSourcesDialogOpen] = useState(false);
 	const [filtersOpen, setFiltersOpen] = useState(false);
 	const [unreviewedMcp, setUnreviewedMcp] = useState<McpAbility | null>(null);
@@ -70,6 +82,15 @@ export function AbilitiesPageView({
 		}),
 		[],
 	);
+	const categoryLabel = (group: AbilitiesModel["categories"][number]) =>
+		group.category === ABILITY_CATEGORY_UNCATEGORIZED
+			? t("group.uncategorized")
+			: group.category === ABILITY_CATEGORY_CONNECTORS
+				? t("group.connectors")
+				: group.category === ABILITY_CATEGORY_VETTA_BUILTIN
+					? t("group.vettaBuiltin")
+					: resolveCategoryLabel(group.category, group.categoryI18n, i18n.language);
+	const categoryOptions = model.categories.map((group) => ({ value: group.category, label: categoryLabel(group) }));
 	const hasActiveFilter = Boolean(
 		model.searchQuery ||
 			model.typeFilter ||
@@ -114,6 +135,10 @@ export function AbilitiesPageView({
 						description={t("page.subtitle")}
 						actions={
 							<>
+								<Button variant="ghost" size="sm" onClick={() => setMaker("")}>
+									<span className="icon-[solar--pen-2-linear] h-3.5 w-3.5" />
+									{t("maker.title")}
+								</Button>
 								<Button variant="ghost" size="sm" onClick={() => setSourcesDialogOpen(true)}>
 									<span className="icon-[mdi--github] h-3.5 w-3.5" />
 									{t("sources.trigger")}
@@ -133,15 +158,43 @@ export function AbilitiesPageView({
 					/>
 
 					<AbilitiesBanner />
+					{github !== undefined && (
+						<GitHubInstallDialog
+							model={model}
+							initialAddress={github}
+							onClose={() => setGithub(undefined)}
+							onBuild={(source) => {
+								setGithub(undefined);
+								setMaker(source);
+							}}
+						/>
+					)}
+					{maker !== undefined && <MakePluginDialog source={maker} onClose={() => setMaker(undefined)} />}
+					{isUpdates && updateAddresses.length > 0 && (
+						<section className="flex flex-col gap-2">
+							<h2 className="text-[13px] font-semibold">{t("github.updates")}</h2>
+							{updateAddresses.map((address) => (
+								<div
+									className="flex flex-wrap items-center justify-between gap-2 border-b border-border/50 pb-2"
+									key={address}
+								>
+									<span className="min-w-0 flex-1 basis-48 break-all text-[12px] text-muted-foreground">{address}</span>
+									<Button variant="outline" size="sm" onClick={() => setGithub(address)}>
+										{t("github.check")}
+									</Button>
+								</div>
+							))}
+						</section>
+					)}
 					{isUpdates && (
 						<section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-3">
 							<div className="min-w-0">
 								<div className="flex items-center gap-2">
 									<h2 className="text-[13px] font-semibold text-foreground">{t("updates.title")}</h2>
 									{model.updateItems.length > 0 && (
-											<span className="text-[11px] text-muted-foreground">
+										<span className="text-[11px] text-muted-foreground">
 											{t("updates.count", { count: model.updateItems.length })}
-											</span>
+										</span>
 									)}
 								</div>
 								<p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
@@ -163,7 +216,9 @@ export function AbilitiesPageView({
 									onClick={model.refresh}
 									aria-busy={model.refreshing}
 								>
-									<span className={`icon-[solar--refresh-linear] h-3.5 w-3.5 ${model.refreshing ? "animate-spin" : ""}`} />
+									<span
+										className={`icon-[solar--refresh-linear] h-3.5 w-3.5 ${model.refreshing ? "animate-spin" : ""}`}
+									/>
 									{model.refreshing ? t("updates.checking") : t("updates.check")}
 								</Button>
 								<Button
@@ -209,9 +264,7 @@ export function AbilitiesPageView({
 										>
 											<span className="icon-[solar--filter-linear] h-3.5 w-3.5" />
 											{t("filter.trigger")}
-											{activeFilterCount > 0 && (
-												<span className="ml-0.5 tabular-nums">{activeFilterCount}</span>
-											)}
+											{activeFilterCount > 0 && <span className="ml-0.5 tabular-nums">{activeFilterCount}</span>}
 										</Button>
 									</PopoverTrigger>
 									<PopoverContent
@@ -233,21 +286,7 @@ export function AbilitiesPageView({
 											label={t("filter.category")}
 											value={model.category}
 											allLabel={t("filter.allCategories")}
-											options={model.categories.map((group) => ({
-													value: group.category,
-													label:
-														group.category === ABILITY_CATEGORY_UNCATEGORIZED
-															? t("group.uncategorized")
-															: group.category === ABILITY_CATEGORY_CONNECTORS
-																? t("group.connectors")
-																: group.category === ABILITY_CATEGORY_VETTA_BUILTIN
-																	? t("group.vettaBuiltin")
-																	: resolveCategoryLabel(
-																			group.category,
-																			group.categoryI18n,
-																			i18n.language,
-																		),
-											}))}
+											options={categoryOptions}
 											onValueChange={model.setCategory}
 										/>
 										<FilterSelectField
@@ -266,18 +305,12 @@ export function AbilitiesPageView({
 											options={model.availableTags.map((tag) => ({ value: tag, label: tag }))}
 											onValueChange={model.setTagFilter}
 										/>
-											{isPublic && model.discovery && (
+										{isPublic && model.discovery && (
 											<DiscoveryFiltersView
 												title={t("discoveryV2.filtersTitle")}
 												allLabel={t("discoveryV2.all")}
 												fields={(
-													[
-														"runtimeMode",
-														"platforms",
-														"permissionScopes",
-														"authentication",
-														"publisherType",
-													] as const
+													["runtimeMode", "platforms", "permissionScopes", "authentication", "publisherType"] as const
 												).map((facet) => ({
 													key: facet,
 													label: t(`discoveryV2.${facet}`),
@@ -314,6 +347,7 @@ export function AbilitiesPageView({
 									</PopoverContent>
 								</Popover>
 								<AddAbilityMenu
+									onInspectGitHub={() => setGithub("")}
 									importing={model.importing}
 									onImportSkill={() => {
 										model.setScope("mine");
@@ -336,11 +370,11 @@ export function AbilitiesPageView({
 									items={[
 										{ key: "discover" as AbilityScope, label: t("scope.discover") },
 										{ key: "mine" as AbilityScope, label: t("scope.mine") },
-									{
-										key: "updates" as AbilityScope,
-										label: t("scope.updates"),
-										badge: model.updateItems.length,
-									},
+										{
+											key: "updates" as AbilityScope,
+											label: t("scope.updates"),
+											badge: model.updateItems.length,
+										},
 									]}
 									value={model.scope}
 									onChange={model.setScope}
@@ -348,6 +382,26 @@ export function AbilitiesPageView({
 							</div>
 						</div>
 					</div>
+					{categoryOptions.length > 1 && (
+						<div
+							role="group"
+							aria-label={t("filter.category")}
+							className={ABILITIES_PAGE_CONTENT + " flex gap-1 overflow-x-auto pb-2"}
+						>
+							{[{ value: "", label: t("filter.allCategories") }, ...categoryOptions].map((option) => (
+								<Button
+									key={option.value}
+									size="sm"
+									className="shrink-0"
+									variant={model.category === option.value ? "secondary" : "ghost"}
+									aria-pressed={model.category === option.value}
+									onClick={() => model.setCategory(option.value)}
+								>
+									{option.label}
+								</Button>
+							))}
+						</div>
+					)}
 				</div>
 
 				<div className={`${ABILITIES_PAGE_CONTENT} flex flex-col gap-5 pb-8 pt-3`}>
@@ -378,11 +432,15 @@ export function AbilitiesPageView({
 											: isPublic
 												? t("empty.discover")
 												: isUpdates
-												? updatesEmptyTitle
+													? updatesEmptyTitle
 													: t("empty.mine")}
 									</p>
 									<p className="mt-1 text-[11px] text-muted-foreground">
-										{hasActiveFilter ? t("empty.noMatchHint") : isUpdates ? t("empty.updatesHint") : t("empty.hint")}
+										{hasActiveFilter
+											? t("empty.noMatchHint")
+											: isUpdates
+												? t(updateAddresses.length ? "github.checkHint" : "empty.updatesHint")
+												: t("empty.hint")}
 									</p>
 								</div>
 							</div>
@@ -392,22 +450,8 @@ export function AbilitiesPageView({
 									model.groups.map((group) => (
 										<section key={group.category} className="flex flex-col gap-2">
 											<div className="flex items-baseline gap-2">
-												<h2 className="text-[13px] font-semibold text-foreground/90">
-													{group.category === ABILITY_CATEGORY_UNCATEGORIZED
-														? t("group.uncategorized")
-														: group.category === ABILITY_CATEGORY_CONNECTORS
-															? t("group.connectors")
-															: group.category === ABILITY_CATEGORY_VETTA_BUILTIN
-																? t("group.vettaBuiltin")
-																: resolveCategoryLabel(
-																		group.category,
-																		group.categoryI18n,
-																		i18n.language,
-																	)}
-												</h2>
-												<span className="text-[11px] tabular-nums text-muted-foreground">
-													{group.items.length}
-												</span>
+												<h2 className="text-[13px] font-semibold text-foreground/90">{categoryLabel(group)}</h2>
+												<span className="text-[11px] tabular-nums text-muted-foreground">{group.items.length}</span>
 											</div>
 											<div className={ABILITY_CARD_GRID}>
 												{group.items.map((item) => (
@@ -451,7 +495,7 @@ export function AbilitiesPageView({
 									discovery.requestedPage || discovery.complete
 										? "discoveryV2.complete"
 										: discovery.running
-										? "discoveryV2.searching"
+											? "discoveryV2.searching"
 											: discovery.cancelled
 												? "discoveryV2.cancelled"
 												: "discoveryV2.partial",
@@ -492,12 +536,7 @@ export function AbilitiesPageView({
 							{discovery.items.length > 0 ? (
 								<div className={ABILITY_CARD_GRID}>
 									{discovery.items.map((item) => (
-										<AbilityCard
-											key={item.id}
-											item={item}
-											model={cardActions}
-											onUnreviewedMcpAdd={setUnreviewedMcp}
-										/>
+										<AbilityCard key={item.id} item={item} model={cardActions} onUnreviewedMcpAdd={setUnreviewedMcp} />
 									))}
 								</div>
 							) : (

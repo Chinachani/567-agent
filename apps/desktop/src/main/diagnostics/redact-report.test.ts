@@ -1,8 +1,77 @@
 import { describe, expect, it } from "vitest";
+import { redactSensitiveText } from "../../shared/sentry-privacy.js";
 import { logRingBuffer } from "../logger/log-ring-buffer.js";
-import { redactDiagnosticLog, redactDiagnosticValue } from "./redact-report.js";
+import { redactDiagnosticLog, redactDiagnosticValue, redactLogSecrets } from "./redact-report.js";
 
 describe("shareable diagnostic logs", () => {
+	it("masks each private field in truncated tabular and inspected output", () => {
+		const key = "V".repeat(43).concat("=");
+		for (const row of [
+			["wg0", key, key],
+			[key, key],
+			[key, key, key, "123"],
+		]) {
+			expect(redactSensitiveText(row.join("\t"))).not.toContain(key);
+		}
+		expect(redactSensitiveText("PrivateKey = ".concat(key))).not.toContain(key);
+		expect(redactSensitiveText("PublicKey = ".concat(key))).toContain(key);
+		expect(redactLogSecrets('password: "hide-me truncated')).not.toContain("hide-me");
+		expect(redactLogSecrets("apiKey: 'hide-me truncated")).not.toContain("hide-me");
+	});
+
+	it.each(["OPENSSH PRIVATE KEY", "PRIVATE KEY", "OpenVPN Static key V1"])(
+		"removes %s blocks, VPN keys and preshared values",
+		(label) => {
+			const key = "Z".repeat(43).concat("=");
+			const publicLabel = "PublicKey = ".concat(key);
+			const block = [`-----BEGIN ${label}-----`, "private-material", `-----END ${label}-----`];
+			const input = [
+				publicLabel,
+				"PrivateKey = ".concat(key),
+				key,
+				"PresharedKey=hide-me",
+				...block,
+				"ok",
+				...block.slice(0, 2),
+			];
+			const safe = redactDiagnosticLog(input.join("\n"));
+			expect(safe).toContain(publicLabel);
+			expect(safe.split(key)).toHaveLength(2);
+			expect(safe).not.toContain("private-material");
+			expect(redactDiagnosticLog(["wg0", key, key, "2149", "off"].join("\t"))).not.toContain(key);
+			expect(redactDiagnosticLog([key, "(none)", "2149", "off"].join("\t"))).not.toContain(key);
+			expect(safe).not.toContain("hide-me");
+			expect(safe).toContain("ok");
+		},
+	);
+
+	it("masks credentials in inspected arguments before logging and preserves adjacent fields", () => {
+		const line =
+			"{ 'X-Amz-Credential': 'hide-me', apiKey: 'hide-me', bytes: 17, url: 'https://host/path?key=hide-me&count=2' }";
+		const safe = redactLogSecrets(line);
+		expect(safe).not.toContain("hide-me");
+		expect(safe).toContain("bytes: 17");
+		expect(safe).toContain("&count=2");
+		expect(redactLogSecrets(safe)).toEqual(safe);
+	});
+
+	it("masks signed URL fields, embedded credentials and structured signatures without losing safe context", () => {
+		const links = [
+			"sig",
+			"signature",
+			"X-Amz-Signature",
+			"X-Goog-Credential",
+			"X-Goog-Signature",
+			"X-Amz-Security-Token",
+		];
+		for (const key of links) {
+			const url = `https://demo:hide-me@localhost:8080/file?part=2&${key}=hide-me%2B&status=200`;
+			const line = redactDiagnosticLog(JSON.stringify({ url, [key]: "hide-me", bytes: 17 }));
+			expect(line).not.toContain("hide-me");
+			expect(JSON.parse(line)).toMatchObject({ bytes: 17, url: expect.stringContaining("status=200") });
+		}
+	});
+
 	it("serializes real ring entries safely while preserving the local diagnostic source", () => {
 		logRingBuffer.clear();
 		logRingBuffer.push({

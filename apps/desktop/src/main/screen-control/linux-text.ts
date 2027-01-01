@@ -1,7 +1,8 @@
 import { execFile } from "node:child_process";
 import helper from "./linux-text.py?raw";
+import { inspectWindowsField } from "./screen-elements.js";
 
-export type ScreenTextTarget = { mode: "blocked" | "native" } | { mode: "editable" | "latin"; token: string };
+export type ScreenTextTarget = { mode: "blocked" } | { mode: "editable" | "latin" | "native"; token: string };
 
 function invoke(request: object, signal: AbortSignal): Promise<string> {
 	signal.throwIfAborted();
@@ -22,9 +23,14 @@ export async function inspectTextTarget(
 	focus: string,
 	wayland: boolean,
 	signal: AbortSignal,
+	inserted = 0,
 ): Promise<ScreenTextTarget> {
-	if (process.platform !== "linux") return { mode: "native" };
-	const result = await invoke({ focus, wayland }, signal);
+	if (process.platform === "win32") {
+		const token = await inspectWindowsField(focus, inserted, signal);
+		return token ? { mode: "native", token } : { mode: "blocked" };
+	}
+	if (process.platform !== "linux") return { mode: "blocked" };
+	const result = await invoke({ focus, wayland, inserted }, signal);
 	if (/^[a-f0-9]{64}$/.test(result)) return { mode: "editable", token: result };
 	if (/^latin:[a-f0-9]{64}$/.test(result)) return { mode: "latin", token: result.slice(6) };
 	return { mode: "blocked" };

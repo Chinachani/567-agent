@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
-import { copyFile, cp, lstat, readdir, rename, rm, stat } from "node:fs/promises";
-import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
+import { lstatSync } from "node:fs";
+import { copyFile, cp, lstat, readdir, realpath, rename, rm, stat } from "node:fs/promises";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type {
 	FileTransferAction,
 	FileTransferConflictPolicy,
@@ -9,7 +9,7 @@ import type {
 	FileTransferPlanItem,
 	FileTransferResult,
 } from "../../preload/fs-types.js";
-import { assertFilesystemPathWithinProject } from "./filesystem-service.js";
+import { assertFilesystemRealPathWithinProject } from "./filesystem-service.js";
 
 function normalizePathForComparison(value: string): string {
 	const normalized = resolve(value);
@@ -18,18 +18,31 @@ function normalizePathForComparison(value: string): string {
 
 function isPathWithin(root: string, targetPath: string): boolean {
 	const rel = relative(normalizePathForComparison(root), normalizePathForComparison(targetPath));
-	return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+	return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 }
 
-async function assertDirectory(path: string): Promise<void> {
-	const targetStat = await stat(path);
+async function resolveTransferDirectory(path: string): Promise<string> {
+	const directory = await assertFilesystemRealPathWithinProject(resolve(path));
+	const targetStat = await stat(directory);
 	if (!targetStat.isDirectory()) throw new Error("Transfer destination is not a directory");
+	return directory;
+}
+
+// A dangling link occupies its name even when its target does not exist.
+function entryExists(path: string): boolean {
+	return lstatSync(path, { throwIfNoEntry: false }) !== undefined;
+}
+
+async function resolveTransferSource(path: string): Promise<string> {
+	const source = resolve(path);
+	return join(await realpath(dirname(source)), basename(source));
 }
 
 async function assertNoSymbolicLinks(path: string): Promise<void> {
 	const pathStat = await lstat(path);
 	if (pathStat.isSymbolicLink()) throw new Error("Symbolic links are not supported for external transfer");
-	if (!pathStat.isDirectory()) return;
+	if (pathStat.isFile()) return;
+	if (!pathStat.isDirectory()) throw new Error("Unsupported transfer entry");
 	const entries = await readdir(path);
 	for (const entry of entries) {
 		await assertNoSymbolicLinks(join(path, entry));
@@ -37,7 +50,7 @@ async function assertNoSymbolicLinks(path: string): Promise<void> {
 }
 
 async function inspectSource(sourcePath: string, destinationDirectory: string): Promise<FileTransferPlanItem> {
-	const resolvedSource = resolve(sourcePath);
+	const resolvedSource = await resolveTransferSource(sourcePath);
 	const sourceStat = await lstat(resolvedSource);
 	if (sourceStat.isSymbolicLink()) throw new Error("Symbolic links are not supported for external transfer");
 	if (!sourceStat.isFile() && !sourceStat.isDirectory()) {
@@ -50,7 +63,7 @@ async function inspectSource(sourcePath: string, destinationDirectory: string): 
 	return {
 		name,
 		isDirectory: sourceStat.isDirectory(),
-		hasConflict: existsSync(join(destinationDirectory, name)),
+		hasConflict: entryExists(join(destinationDirectory, name)),
 	};
 }
 
@@ -58,9 +71,7 @@ export async function inspectFilesystemTransfer(
 	sourcePaths: readonly string[],
 	destinationDirectory: string,
 ): Promise<FileTransferPlanItem[]> {
-	const resolvedDestination = resolve(destinationDirectory);
-	assertFilesystemPathWithinProject(resolvedDestination);
-	await assertDirectory(resolvedDestination);
+	const resolvedDestination = await resolveTransferDirectory(destinationDirectory);
 	return Promise.all(sourcePaths.map((sourcePath) => inspectSource(sourcePath, resolvedDestination)));
 }
 
@@ -83,7 +94,7 @@ function resolveAvailableDestination(
 ): string {
 	let candidate = join(destinationDirectory, name);
 	let index = 1;
-	while (existsSync(candidate) || reserved.has(reserveKey(candidate))) {
+	while (entryExists(candidate) || reserved.has(reserveKey(candidate))) {
 		candidate = join(destinationDirectory, keepBothName(name, isDirectory, index));
 		index++;
 	}
@@ -112,7 +123,8 @@ async function copyThroughStaging(
 	let backedUp = false;
 	try {
 		await copyEntry(sourcePath, stagingPath, isDirectory);
-		if (replace && existsSync(destinationPath)) {
+		if (entryExists(destinationPath)) {
+			if (!replace) throw new Error("Transfer destination already exists");
 			await rename(destinationPath, backupPath);
 			backedUp = true;
 		}
@@ -120,7 +132,7 @@ async function copyThroughStaging(
 		if (backedUp) await rm(backupPath, { recursive: true, force: true });
 	} catch (error) {
 		await rm(stagingPath, { recursive: true, force: true });
-		if (backedUp && !existsSync(destinationPath) && existsSync(backupPath)) {
+		if (backedUp && !entryExists(destinationPath) && entryExists(backupPath)) {
 			await rename(backupPath, destinationPath);
 		}
 		throw error;
@@ -128,13 +140,13 @@ async function copyThroughStaging(
 }
 
 async function transferOne(
-	sourcePath: string,
+	resolvedSource: string,
 	destinationDirectory: string,
 	action: FileTransferAction,
 	conflictPolicy: FileTransferConflictPolicy,
 	reserved: Set<string>,
+	sources: readonly string[],
 ): Promise<FileTransferItemResult> {
-	const resolvedSource = resolve(sourcePath);
 	const sourceStat = await lstat(resolvedSource);
 	const isDirectory = sourceStat.isDirectory();
 	const name = basename(resolvedSource);
@@ -159,8 +171,11 @@ async function transferOne(
 	}
 
 	const defaultDestination = join(destinationDirectory, name);
-	const hasConflict = existsSync(defaultDestination) || reserved.has(reserveKey(defaultDestination));
+	const hasConflict = entryExists(defaultDestination) || reserved.has(reserveKey(defaultDestination));
 	if (hasConflict && conflictPolicy === "skip") return { name, status: "skipped" };
+	if (conflictPolicy === "replace" && sources.some((source) => isPathWithin(defaultDestination, source))) {
+		throw new Error("Cannot replace a transfer source or its parent");
+	}
 
 	const destinationPath =
 		conflictPolicy === "keep-both"
@@ -168,7 +183,7 @@ async function transferOne(
 			: defaultDestination;
 	reserved.add(reserveKey(destinationPath));
 
-	if (action === "move" && !existsSync(destinationPath)) {
+	if (action === "move" && !entryExists(destinationPath)) {
 		try {
 			await rename(resolvedSource, destinationPath);
 			return { name, status: "moved", destinationPath };
@@ -191,18 +206,27 @@ export async function transferFilesystemEntries(input: {
 	action: FileTransferAction;
 	conflictPolicy: FileTransferConflictPolicy;
 }): Promise<FileTransferResult> {
-	const destinationDirectory = resolve(input.destinationDirectory);
-	assertFilesystemPathWithinProject(destinationDirectory);
-	await assertDirectory(destinationDirectory);
+	const destinationDirectory = await resolveTransferDirectory(input.destinationDirectory);
+	const resolved = await Promise.allSettled(input.sourcePaths.map(resolveTransferSource));
+	const sources = resolved.flatMap((source) => (source.status === "fulfilled" ? [source.value] : []));
 	const reserved = new Set<string>();
 	const items: FileTransferItemResult[] = [];
-	for (const sourcePath of input.sourcePaths) {
-		const name = basename(sourcePath);
+	for (const [index, source] of resolved.entries()) {
 		try {
-			items.push(await transferOne(sourcePath, destinationDirectory, input.action, input.conflictPolicy, reserved));
+			if (source.status === "rejected") throw source.reason;
+			items.push(
+				await transferOne(
+					source.value,
+					destinationDirectory,
+					input.action,
+					input.conflictPolicy,
+					reserved,
+					sources,
+				),
+			);
 		} catch (error: unknown) {
 			items.push({
-				name,
+				name: basename(input.sourcePaths[index]),
 				status: "failed",
 				error: error instanceof Error ? error.message : String(error),
 			});

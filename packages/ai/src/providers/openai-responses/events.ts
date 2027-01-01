@@ -14,6 +14,7 @@ import type {
 	Usage,
 } from "../../types.js";
 import { parseStreamingJson } from "../../utils/json-parse.js";
+import { reportedCacheRead } from "../openai-cache-usage.js";
 import { emptySseError } from "../sse.js";
 import { parseFinalToolArguments, validateToolCallBatch } from "../tool-call-validation.js";
 import { type ItemState, protocolError, ResponsesItemTracker } from "./item-tracker.js";
@@ -251,14 +252,19 @@ function applyCompletedResponse<TApi extends Api>(
 	options?: OpenAIResponsesStreamOptions,
 ): void {
 	if (response.usage) {
-		const reportedCachedTokens = response.usage.input_tokens_details?.cached_tokens;
-		const cachedTokens = reportedCachedTokens || 0;
+		const reportedCachedTokens = reportedCacheRead(
+			response.usage,
+			response.usage.input_tokens,
+			response.usage.input_tokens_details?.cached_tokens,
+		);
+		const cachedTokens = reportedCachedTokens ?? 0;
 		output.usage = {
 			input: (response.usage.input_tokens || 0) - cachedTokens,
 			output: response.usage.output_tokens || 0,
 			cacheRead: cachedTokens,
 			cacheWrite: 0,
-			totalTokens: response.usage.total_tokens || 0,
+			totalTokens:
+				response.usage.total_tokens ?? (response.usage.input_tokens || 0) + (response.usage.output_tokens || 0),
 			cacheUsageReporting: reportedCachedTokens === undefined ? "unavailable" : "read-only",
 			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 		};

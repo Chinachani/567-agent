@@ -24,21 +24,32 @@ export const PLUGIN_CAPABILITY_PERMISSIONS = {
 
 export interface PluginCapabilityAdapterOptions {
 	readonly isOfficialPlugin: (pluginId: string) => boolean;
-	readonly resolvePermissions: (pluginId: string) => readonly string[];
+	/** Undefined means the plugin is disabled or absent. An empty set is an enabled plugin with no grants. */
+	readonly resolvePermissions: (pluginId: string) => readonly string[] | undefined;
 	readonly resolveBrowserAllowedHosts?: (pluginId: string) => readonly string[];
 	readonly onSessionClosed?: (pluginId: string) => void;
 	readonly onBrowserSessionsReleased?: (pluginId: string, browserSessionIds: readonly string[]) => void;
 }
 
+export type BrowserSessionPermission =
+	| typeof PLUGIN_CAPABILITY_PERMISSIONS.BROWSER_READ
+	| typeof PLUGIN_CAPABILITY_PERMISSIONS.BROWSER_ATTACH
+	| typeof PLUGIN_CAPABILITY_PERMISSIONS.BROWSER_PROFILE_PERSIST;
+
 export interface PluginCapabilitySession {
 	readonly access: CapabilityAccessHandle;
+	readonly permissions: ReadonlySet<string>;
+	readonly official: boolean;
+	readonly cleanup?: { deadline: number; expiresAt: number; timer: NodeJS.Timeout };
 	readonly ownerId: string;
 	readonly pluginId: string;
-	readonly browserSessionIds: Set<string>;
+	readonly browserSessions: Map<string, BrowserSessionPermission>;
 }
 
 export interface PluginCapabilityRequirement {
 	readonly official?: boolean;
+	/** Only the file storage adapter may request this during deactivation. */
+	readonly storageFile?: true;
 	readonly permission?: string;
 }
 
@@ -47,7 +58,11 @@ export interface PluginCapabilitySessionAccess {
 	client(sessionId: string, requirement: PluginCapabilityRequirement): CapabilityAccessHandle["client"];
 	session(sessionId: string, requirement: PluginCapabilityRequirement): PluginCapabilitySession;
 	browserAllowedHosts(pluginId: string): readonly string[];
-	claimBrowserSession(sessionId: string, browserSessionId: string): void;
-	assertBrowserSessionOwned(sessionId: string, browserSessionId: string): void;
+	claimBrowserSession(
+		owner: PluginCapabilitySession,
+		browserSessionId: string,
+		permission: BrowserSessionPermission,
+	): void;
+	assertBrowserSessionOwned(sessionId: string, browserSessionId: string): PluginCapabilitySession;
 	releaseBrowserSession(sessionId: string, browserSessionId: string): void;
 }

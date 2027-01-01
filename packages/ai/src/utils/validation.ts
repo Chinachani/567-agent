@@ -1,12 +1,11 @@
-import type { ErrorObject } from "ajv";
-import AjvModule from "ajv";
+import { Ajv, type ErrorObject, type SchemaObject, type ValidateFunction } from "ajv";
 import addFormatsModule from "ajv-formats";
 
 // Handle both default and named exports
-const Ajv = (AjvModule as any).default || AjvModule;
 const addFormats = (addFormatsModule as any).default || addFormatsModule;
 
 import type { Tool, ToolCall } from "../types.js";
+import { functionTool } from "./function-tool.js";
 
 export interface ToolArgumentValidationIssue {
 	readonly path: string;
@@ -44,19 +43,66 @@ const isBrowserExtension = typeof globalThis !== "undefined" && (globalThis as a
 
 // Create a singleton AJV instance with formats (only if not in browser extension)
 // AJV requires 'unsafe-eval' CSP which is not allowed in Manifest V3
-let ajv: any = null;
+function createValidator(coerceTypes: boolean): Ajv {
+	const validator = new Ajv({
+		allErrors: true,
+		strict: false,
+		coerceTypes,
+		discriminator: true,
+		addUsedSchema: false,
+	});
+	addFormats(validator);
+	return validator;
+}
+
+let ajv: Ajv | undefined;
+let coercingAjv: Ajv | undefined;
 if (!isBrowserExtension) {
 	try {
-		ajv = new Ajv({
-			allErrors: true,
-			strict: false,
-			coerceTypes: true,
-			discriminator: true,
-		});
-		addFormats(ajv);
+		ajv = createValidator(false);
 	} catch (_e) {
 		// AJV initialization failed (likely CSP restriction)
 		console.warn("AJV validation disabled due to CSP restrictions");
+	}
+}
+
+// Tool registries can re-materialize the same schema on each turn. Bound the
+// compiled functions even when plugins replace a schema in place.
+const validators = new Map<string, { schema: SchemaObject; exact: ValidateFunction; coerce?: ValidateFunction }>();
+
+function compile(compiler: Ajv, schema: SchemaObject): ValidateFunction {
+	try {
+		return compiler.compile(schema);
+	} finally {
+		compiler.removeSchema(schema);
+	}
+}
+
+function toolValidators(compiler: Ajv, parameters: Tool["parameters"]) {
+	const key = JSON.stringify(parameters);
+	let entry = validators.get(key);
+	if (!entry) {
+		const schema = withInferredDiscriminators(parameters) as SchemaObject;
+		entry = { schema, exact: compile(compiler, schema) };
+		if (validators.size >= 128) validators.delete(validators.keys().next().value!);
+		validators.set(key, entry);
+	}
+	return entry;
+}
+
+// Ajv mutates values while trying alternate branches. Copy conversions only
+// where the original value failed type checking, then revalidate the result.
+function copyTypeConversion(target: unknown, source: unknown, pointer: string): void {
+	const path = pointer.split("/").slice(1);
+	for (const [index, part] of path.entries()) {
+		const key = part.replaceAll("~1", "/").replaceAll("~0", "~");
+		if (!target || typeof target !== "object" || !Object.hasOwn(target, key)) return;
+		if (!source || typeof source !== "object" || !Object.hasOwn(source, key)) return;
+		const child = (source as Record<string, unknown>)[key];
+		const record = target as Record<string, unknown>;
+		if (index === path.length - 1) record[key] = child;
+		target = record[key];
+		source = child;
 	}
 }
 
@@ -68,7 +114,7 @@ if (!isBrowserExtension) {
  * @throws Error if tool is not found or validation fails
  */
 export function validateToolCall(tools: Tool[], toolCall: ToolCall): any {
-	const tool = tools.find((t) => t.name === toolCall.name);
+	const tool = tools.find((t) => functionTool(t).name === toolCall.name);
 	if (!tool) {
 		throw new Error(`Tool "${toolCall.name}" not found`);
 	}
@@ -90,15 +136,18 @@ export function validateToolArguments(tool: Tool, toolCall: ToolCall): any {
 		return toolCall.arguments;
 	}
 
-	// Compile the schema
-	const validate = ajv.compile(withInferredDiscriminators(tool.parameters));
-
-	// Clone arguments so AJV can safely mutate for type coercion
+	const checks = toolValidators(ajv, functionTool(tool).parameters);
+	const validate = checks.exact;
 	const args = structuredClone(toolCall.arguments);
-
-	// Validate the arguments (AJV mutates args in-place for type coercion)
-	if (validate(args)) {
-		return args;
+	if (validate(args)) return args;
+	const typeErrors = validate.errors?.filter((error) => error.keyword === "type");
+	if (typeErrors?.length) {
+		const candidate = structuredClone(args);
+		coercingAjv ??= createValidator(true);
+		checks.coerce ??= compile(coercingAjv, checks.schema);
+		checks.coerce(candidate);
+		for (const error of typeErrors) copyTypeConversion(args, candidate, error.instancePath);
+		if (validate(args)) return args;
 	}
 
 	// Format validation errors nicely

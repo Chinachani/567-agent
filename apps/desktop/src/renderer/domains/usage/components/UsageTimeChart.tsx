@@ -179,10 +179,7 @@ export function UsageTimeChart({
 						>
 							{buckets.map((b, idx) => {
 								const tokensLabel = t("tokenActivity.tokens", { count: formatTokenCount(b.tokens) });
-								const heightPct = Math.max(
-									4,
-									Math.round((b.tokens / maxTokens) * 100),
-								);
+								const heightPct = (b.tokens / maxTokens) * 100;
 								const isActive = activeIndex === idx;
 								const isDimmed = activeIndex !== null && !isActive;
 
@@ -219,7 +216,7 @@ export function UsageTimeChart({
 										<div className="flex w-full flex-1 items-end justify-center">
 											<div
 												className={cn(
-													"rounded-t border-t border-chart-2/90 transition-[opacity,background-color] duration-150",
+													"rounded-t transition-[opacity,background-color] duration-150 motion-reduce:transition-none",
 													compactSinglePoint ? "w-20" : "w-full",
 													isDimmed && "opacity-55",
 												)}

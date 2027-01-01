@@ -38,6 +38,7 @@ import { registerRuntimeConfigurationIpc } from "./runtime-configuration.js";
 import { registerRuntimesIpc } from "./runtimes.js";
 import { registerSessionIpc } from "./session.js";
 import { registerSessionDraftsIpc } from "./session-drafts.js";
+import { registerSessionWindowIpc } from "./session-window.js";
 import { registerSettingsIpc } from "./settings.js";
 import { registerSkillsIpc } from "./skills.js";
 import { registerSpeechInputIpc } from "./speech-input.js";
@@ -61,6 +62,7 @@ interface IpcTeardown {
 	teardownAgentTeams: () => void;
 	teardownActionApproval: () => void;
 	teardownAppMonitor: () => void;
+	teardownSessionWindow: () => void;
 	teardownSession: () => void;
 	teardownSessionDrafts: () => void;
 	teardownSettings: () => void;
@@ -117,6 +119,7 @@ export function registerAllIpc(
 		teardownAgentTeams: registerAgentTeamsIpc(webContents),
 		teardownActionApproval: registerActionApprovalIpc(options.actionApprovalBroker),
 		teardownAppMonitor: registerAppMonitorIpc(),
+		teardownSessionWindow: registerSessionWindowIpc(webContents),
 		teardownSession: registerSessionIpc(webContents),
 		teardownSessionDrafts: registerSessionDraftsIpc(webContents),
 		teardownSettings: registerSettingsIpc(webContents),
@@ -167,6 +170,7 @@ export function teardownAllIpc(teardown: IpcTeardown): void {
 	teardown.teardownAgentTeams();
 	teardown.teardownActionApproval();
 	teardown.teardownAppMonitor();
+	teardown.teardownSessionWindow();
 	teardown.teardownSession();
 	teardown.teardownSessionDrafts();
 	teardown.teardownSettings();

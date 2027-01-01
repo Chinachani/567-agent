@@ -1,4 +1,6 @@
 {
+	"projectCollaborationRestarted": "The desktop app restarted. Check the existing results before continuing.",
+	"projectCollaborationTaskChanged": "The task has changed. Refresh to see the available actions.",
 	"projectCollaborationExternalCoordinator": "Use a 567 conversation to coordinate. External clients currently participate as workers.",
 	"projectCollaborationExternalReadOnly": "This client cannot enforce the requested read-only access. Choose supported access.",
 	"projectCollaborationExternalMissing": "External conversations are unavailable. Check the enabled clients and project directory, then reload.",
@@ -6,9 +8,9 @@
 	"screenControl": {
 		"title": "567 Agent · Local screen",
 		"share": "Let the vision model view your primary display for this turn?",
-		"privacy": "Multiple screenshots may be sent to your model provider during this turn. Hide credentials, chats and other sensitive content first. Each input needs separate approval.",
+		"privacy": "Primary display screenshots and details of foreground controls may be sent to your model provider during this turn. Hide credentials, chats and other sensitive content first. Each input needs separate approval.",
 		"review": "Check the window and action. Stop for account changes, payments, deletion or sending information. Press Esc twice to end control for this turn.",
-		"waylandPrivacy": "Screenshots will be sent to your model provider. Hide sensitive information first. Select the entire primary display and allow remote interaction. With multiple displays, only the mouse on the primary display is available. Approve each action separately. Use the system sharing indicator to stop at any time.",
+		"waylandPrivacy": "Screenshots and details of foreground controls will be sent to your model provider. Hide sensitive information first. Select the entire primary display and allow remote interaction. With multiple displays, only the mouse on the primary display is available. Approve each action separately. Use the system sharing indicator to stop at any time.",
 		"waylandReview": "Check the active window and action, then release all keys and mouse buttons. Stop for account changes, payments, deletion or sending information. You can also stop using the system sharing indicator.",
 		"stop": "End screen access",
 		"once": "Allow once",
@@ -142,6 +144,7 @@
 		"remoteScreenPermissionBoth": "{{device}} opened the remote desktop, but 567 Agent does not have Screen Recording or Accessibility permission yet. Click to grant them, then restart 567 Agent."
 	},
 	"remote": {
+		"readsBusy": "The computer is loading other items. Try again in a moment.",
 		"conversationProject": "Conversations",
 		"questionUnavailable": "This request has ended or is unavailable on this connection. Reopen the desktop conversation to check.",
 		"invalidAnswer": "The answer does not match the current question. Review your choices and try again.",

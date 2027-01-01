@@ -1,8 +1,8 @@
 import { homedir } from "node:os";
-import { redactSensitiveText } from "../../shared/sentry-privacy.js";
+import { redactKeyMaterial, redactSensitiveText } from "../../shared/sentry-privacy.js";
 
 const SECRET_KEY =
-	/^(?:authorization|proxy-authorization|cookie|set-cookie|api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret|desktopSecret|resumeSecret|bootstrapSecret)$/i;
+	/^(?:authorization|proxy-authorization|cookie|set-cookie|api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret|desktopSecret|resumeSecret|bootstrapSecret|(?:private|pre[_-]?shared)[_-]?key|psk|sig(?:nature)?|x-(?:amz|goog)-(?:signature|credential|security-token))$/i;
 const MAX_DEPTH = 12;
 
 /** Redact before serializing so JSON escaping cannot hide credentials from matching. */
@@ -58,11 +58,12 @@ function redactText(input: string, depth: number): string {
 			output += JSON.stringify(redactDiagnosticValue(JSON.parse(input.slice(start, end)), depth + 1));
 		} catch {
 			const fragment = input.slice(start, end);
-			output += /(?:api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret|authorization|cookie)/i.test(
-				fragment,
-			)
-				? "[redacted malformed data]"
-				: fragment;
+			output +=
+				/(?:api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret|authorization|cookie|\bsig\b|signature|credential)/i.test(
+					fragment,
+				)
+					? "[redacted malformed data]"
+					: fragment;
 		}
 		offset = end;
 		if (++fragments >= 64) return `${redactPlain(output)}[remaining data omitted]`;
@@ -71,21 +72,25 @@ function redactText(input: string, depth: number): string {
 }
 
 function redactPlain(input: string): string {
+	return redactLogSecrets(input).replaceAll(homedir(), "~");
+}
+
+/** Single pass over formatted local log arguments. Preserve diagnostic paths on this machine. */
+export function redactLogSecrets(input: string): string {
 	return redactSensitiveText(input)
 		.replace(/(\b(?:authorization|proxy-authorization|cookie|set-cookie)\s*:\s*)[^\r\n]*/gi, "$1[redacted]")
 		.replace(
-			/(["']?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret|desktopSecret|resumeSecret|bootstrapSecret)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;\]}]+)/gi,
+			/(["']?\b(?:authorization|proxy-authorization|cookie|set-cookie|api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret|desktopSecret|resumeSecret|bootstrapSecret|(?:private|pre[_-]?shared)[_-]?key|psk|sig(?:nature)?|x-(?:amz|goog)-(?:signature|credential|security-token))["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\\r\n])*"?|'(?:\\.|[^'\\\r\n])*'?|\[redacted\]|[^\s,;&"'<>\]}]+)/gi,
 			(match, prefix: string) =>
 				`${prefix}${['"', "'"].includes(match[prefix.length] ?? "") ? JSON.stringify("[redacted]") : "[redacted]"}`,
 		)
 		.replace(/\bsk-[A-Za-z0-9_-]{12,}\b/g, "[redacted-key]")
-		.replace(/data:[^;\s]+;base64,[A-Za-z0-9+/=]+/gi, "[redacted-data]")
-		.replaceAll(homedir(), "~");
+		.replace(/data:[^;\s]+;base64,[A-Za-z0-9+/=]+/gi, "[redacted-data]");
 }
 
 /** Defense in depth for opted-in logs; the default bundle contains a health summary only. */
 export function redactDiagnosticLog(input: string): string {
-	return input
+	return redactKeyMaterial(input)
 		.split("\n")
 		.map((line) => {
 			try {

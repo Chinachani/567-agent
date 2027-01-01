@@ -1,12 +1,20 @@
 import { stat } from "node:fs/promises";
 import type { HistoryEntry, RuntimeSessionFileHistoryReader } from "@567agent/runtime-core";
-import type { LocalUsageCallDetail, LocalUsageRow, LocalUsageSnapshot } from "../../shared/local-usage-log.js";
-import { MAX_USAGE_SESSION_BYTES, projectLocalUsageCallDetail } from "./local-usage-detail.js";
+import type {
+	LocalUsageCallDetail,
+	LocalUsageMonth,
+	LocalUsageRow,
+	LocalUsageSnapshot,
+} from "../../shared/local-usage-log.js";
+import { localUsageCallId, MAX_USAGE_SESSION_BYTES, projectLocalUsageCallDetail } from "./local-usage-detail.js";
 import {
+	addMonth,
 	appendUsageRow,
+	createUsageSummary,
 	isAssistantError,
 	MAX_USAGE_ROWS,
 	summarizeUsageHistory,
+	trimUsageRows,
 	type UsageSummary,
 } from "./local-usage-summary.js";
 import {
@@ -43,21 +51,27 @@ async function readUsageJournal(
 	stamp: FileStamp,
 	previous?: IndexedFile,
 ): Promise<FileUsage | undefined> {
-	const summary: UsageSummary = { rows: [], partial: false };
+	let summary = createUsageSummary();
 	let previousWasAssistantError = false;
-	const journal = await readNativeSessionJournal(path, stamp, previous?.cursor, (appending) => {
-		if (appending && previous) {
-			summary.rows = [...previous.summary.rows];
-			summary.partial = previous.summary.partial;
-			previousWasAssistantError = previous.previousWasAssistantError ?? false;
-		}
-		return (entry) => {
-			appendUsageRow(summary, path, entry, previousWasAssistantError);
-			previousWasAssistantError = isAssistantError(entry);
-		};
-	});
+	const journal = await readNativeSessionJournal(
+		path,
+		stamp,
+		previous?.cursor,
+		(appending) => {
+			if (appending && previous) {
+				summary = createUsageSummary(previous.summary);
+				previousWasAssistantError = previous.previousWasAssistantError ?? false;
+			}
+			return (entry) => {
+				appendUsageRow(summary, path, entry, previousWasAssistantError);
+				previousWasAssistantError = isAssistantError(entry);
+			};
+		},
+		false,
+		MAX_USAGE_SESSION_BYTES,
+	);
 	if (!journal) return undefined;
-	summary.rows = summary.rows.slice(-MAX_USAGE_ROWS);
+	trimUsageRows(summary);
 	return { ...journal, summary, previousWasAssistantError };
 }
 
@@ -69,13 +83,16 @@ export async function collectLocalUsage(
 	const rows: LocalUsageSnapshot["rows"] = [];
 	const index = new Map<string, IndexedFile>();
 	let partial = false;
+	let trimmed = false;
+	let cachedRows = 0;
+	const months = new Map<number, LocalUsageMonth>();
 	let bytes = 0;
 	let cachedEntryIdBytes = 0;
 	for (const { path, name } of sessions) {
 		try {
 			const info = await stat(path, { bigint: true });
 			const stamp = fileStamp(info);
-			if (!info.isFile() || stamp.size > MAX_USAGE_SESSION_BYTES || bytes + stamp.size > MAX_USAGE_SNAPSHOT_BYTES) {
+			if (!info.isFile() || bytes + stamp.size > MAX_USAGE_SNAPSHOT_BYTES) {
 				partial = true;
 				continue;
 			}
@@ -88,7 +105,11 @@ export async function collectLocalUsage(
 			} else {
 				const journal = await readUsageJournal(path, stamp, cached);
 				// Recheck the path before reopening it through the compatibility reader.
-				if (!journal && !sameStamp(stamp, fileStamp(await stat(path, { bigint: true })))) {
+				if (
+					!journal &&
+					(stamp.size > MAX_USAGE_SESSION_BYTES ||
+						!sameStamp(stamp, fileStamp(await stat(path, { bigint: true }))))
+				) {
 					partial = true;
 					continue;
 				}
@@ -99,7 +120,8 @@ export async function collectLocalUsage(
 				}
 				usage = { ...result, stamp };
 			}
-			if (stamp.ino) {
+			if (stamp.ino && cachedRows + usage.summary.rows.length <= MAX_USAGE_ROWS * 2) {
+				cachedRows += usage.summary.rows.length;
 				const cursorBytes = usage.cursor?.state.entryIdBytes ?? 0;
 				if (cachedEntryIdBytes + cursorBytes <= MAX_CACHED_ENTRY_ID_BYTES) {
 					cachedEntryIdBytes += cursorBytes;
@@ -109,28 +131,60 @@ export async function collectLocalUsage(
 				}
 			}
 			partial ||= usage.summary.partial || usage.incomplete === true;
+			for (const month of usage.summary.months.values()) addMonth(months, month);
+			trimmed ||= Boolean(usage.summary.trimmed);
 			const fileRows = usage.summary.rows;
 			for (let i = fileRows.length - 1; i >= 0; i--) {
 				rows.push({ ...fileRows[i], sessionName: name });
-				if (rows.length === MAX_USAGE_ROWS) return { snapshot: { rows, partial: true }, index };
+				if (rows.length >= MAX_USAGE_ROWS * 2) {
+					rows.sort((a, b) => b.timestamp - a.timestamp);
+					rows.length = MAX_USAGE_ROWS;
+					trimmed = true;
+				}
 			}
 		} catch {
 			partial = true;
 		}
 	}
-	return { snapshot: { rows, partial }, index };
+	// Session ordering alone cannot tell which calls are most recent across files.
+	rows.sort((a, b) => b.timestamp - a.timestamp);
+	return {
+		snapshot: {
+			rows: rows.slice(0, MAX_USAGE_ROWS),
+			partial: partial || trimmed || rows.length > MAX_USAGE_ROWS,
+			...(months.size ? { months: [...months.values()], annualPartial: partial } : {}),
+		},
+		index,
+	};
 }
 
-/** The list can expose complete rows during an in-progress native append. Keep those rows inspectable. */
-export async function readIncompleteUsageDetail(
+/** Long journals and torn tails use the same bounded branch projection as the list.
+ * Keep only the preceding user entry and the requested detail, never the whole history. */
+export async function readJournalUsageDetail(
 	path: string,
 	row: LocalUsageRow,
 ): Promise<LocalUsageCallDetail | null | undefined> {
 	const info = await stat(path, { bigint: true });
 	const stamp = fileStamp(info);
-	if (!info.isFile() || stamp.size > MAX_USAGE_SESSION_BYTES) return undefined;
-	const history: HistoryEntry[] = [];
-	const result = await readNativeSessionJournal(path, stamp, undefined, () => (entry) => history.push(entry), true);
+	if (!info.isFile() || stamp.size > MAX_USAGE_SNAPSHOT_BYTES) return undefined;
+	let user: HistoryEntry | undefined;
+	let detail: LocalUsageCallDetail | null = null;
+	const result = await readNativeSessionJournal(
+		path,
+		stamp,
+		undefined,
+		() => (entry) => {
+			if (entry.type === "message" && entry.message.role === "user") user = entry;
+			if (
+				(entry.type === "message" || entry.type === "error") &&
+				localUsageCallId(row.sessionId, entry) === row.id
+			) {
+				detail = projectLocalUsageCallDetail(row, user ? [user, entry] : [entry]);
+			}
+		},
+		stamp.size <= MAX_USAGE_SESSION_BYTES,
+		MAX_USAGE_SESSION_BYTES,
+	);
 	if (!result || !sameStamp(stamp, fileStamp(await stat(path, { bigint: true })))) return undefined;
-	return projectLocalUsageCallDetail(row, history);
+	return detail;
 }

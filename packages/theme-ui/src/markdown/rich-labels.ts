@@ -1,3 +1,4 @@
+import type { TableActions } from "../shared/MarkdownTable";
 import type { BackgroundTaskStatus } from "./task-notifications";
 
 export interface RichContentLabels {
@@ -59,6 +60,7 @@ export interface MarkdownLabels {
 	};
 	artifacts?: { title: string; count: (count: number) => string };
 	copyTable?: string;
+	table?: TableActions;
 	copy: string;
 	copied: string;
 	rich?: RichContentLabels;

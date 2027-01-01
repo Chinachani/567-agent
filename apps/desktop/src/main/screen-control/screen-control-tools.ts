@@ -9,8 +9,13 @@ const strict = { additionalProperties: false } as const;
 const coordinate = Type.Number({ minimum: 0, maximum: 1 });
 const point = { x: coordinate, y: coordinate };
 const empty = Type.Object({}, strict);
+const query = Type.String({ minLength: 1, maxLength: 100, pattern: "\\S" });
+const waitFor = Type.Union([Type.Literal("visible"), Type.Literal("gone")]);
+const timeoutMs = Type.Integer({ minimum: 250, maximum: 5000, default: 3000 });
+const condition = Type.Object({ query, waitFor, timeoutMs: Type.Optional(timeoutMs) }, strict);
 const inputSchema = Type.Object(
 	{
+		verify: Type.Optional(condition),
 		observationId: Type.String({ minLength: 1, maxLength: 80 }),
 		action: Type.Union([
 			Type.Object({ action: Type.Literal("move"), ...point }, strict),
@@ -56,7 +61,9 @@ export type ScreenInputRequest = Static<typeof inputSchema>;
 const locateSchema = Type.Object(
 	{
 		observationId: Type.String({ minLength: 1, maxLength: 80 }),
-		query: Type.Optional(Type.String({ minLength: 1, maxLength: 100 })),
+		query: Type.Optional(query),
+		waitFor: Type.Optional(waitFor),
+		timeoutMs: Type.Optional(timeoutMs),
 	},
 	strict,
 );
@@ -66,6 +73,7 @@ function define<S extends TObject>(
 	name: keyof typeof SCREEN_DESCRIPTIONS,
 	schema: S,
 	execute: RuntimeToolDefinition<Static<S>>["execute"],
+	validate?: (input: Static<S>) => void,
 ): CodingAgentRuntimeToolRegistration {
 	return {
 		scopeUse: ["conversation", "project"],
@@ -79,6 +87,7 @@ function define<S extends TObject>(
 			inputSchema: schema,
 			validateInput(input) {
 				if (!Value.Check(schema, input)) throw new Error(`Invalid ${name} parameters.`);
+				validate?.(input as Static<S>);
 				return input as Static<S>;
 			},
 			execute,
@@ -92,7 +101,15 @@ export function createScreenControlTools(
 	return [
 		define("screen_observe", empty, (request) => service.observe(request)),
 		define("screen_input", inputSchema, (request) => service.input(request)),
-		define("screen_locate", locateSchema, (request) => service.locate(request)),
+		define(
+			"screen_locate",
+			locateSchema,
+			(request) => service.locate(request),
+			({ query, waitFor, timeoutMs }) => {
+				if ((waitFor && !query) || (timeoutMs !== undefined && !waitFor))
+					throw new Error("Specify query and waitFor together when waiting.");
+			},
+		),
 		define("screen_stop", empty, (request) => service.stop(request)),
 	];
 }

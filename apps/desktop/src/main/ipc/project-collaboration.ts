@@ -25,7 +25,7 @@ export function registerProjectCollaborationHandlers(owner: WebContents): () => 
 	});
 	ipcMain.handle(PROJECT_COLLABORATION_CHANNELS.control, (event, cwd: unknown, control: unknown) => {
 		assertTrustedMainRenderer(event, owner);
-		return service.control(requireCwd(cwd), control);
+		return service.control(requireCwd(cwd), control, "desktop");
 	});
 	ipcMain.handle(PROJECT_COLLABORATION_CHANNELS.readWorktrees, (event, cwd: unknown) => {
 		assertTrustedMainRenderer(event, owner);

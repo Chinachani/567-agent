@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+	createMcpRuntimeToolSynchronizer,
 	createMcpServerRuntimeToolSource,
 	McpAuthRequiredError,
 	type McpClientHandle,
@@ -19,6 +20,43 @@ import {
 } from "../src/index.js";
 
 describe("McpServerSupervisor", () => {
+	it("updates pins in place, snapshots them once per change and restores them only with a live server", async () => {
+		const source = new MutableConfigSource({ docs: stdio("docs") });
+		const factory = new FakeClientFactory();
+		const supervisor = createSupervisor(source, factory.create);
+		const registry = { register: vi.fn(), unregister: vi.fn(() => true) };
+		const sync = createMcpRuntimeToolSynchronizer(createMcpServerRuntimeToolSource(supervisor), registry);
+		await supervisor.initialize();
+		try {
+			const initial = await sync.refresh();
+			const config = { command: "docs", pinnedTools: ["missing", "tool-docs", "tool-docs"] };
+			source.servers.docs = config;
+			source.signature = "pinned";
+			const pinned = await sync.refresh();
+			expect(initial.tools[0]?.pinned).toBeUndefined();
+			expect(pinned).toMatchObject({ revision: initial.revision + 1, tools: [{ pinned: true }] });
+			expect(await sync.refresh()).toBe(pinned);
+			expect(registry.register).toHaveBeenCalledOnce();
+			expect(factory.clients).toHaveLength(1);
+			source.servers.docs = stdio("docs");
+			source.signature = "unpinned";
+			expect((await sync.refresh()).tools).toEqual(initial.tools);
+			expect(factory.clients).toHaveLength(1);
+			source.servers.docs = { ...config, disabled: true };
+			source.signature = "disabled";
+			expect((await sync.refresh()).tools).toEqual([]);
+			source.servers.docs = config;
+			source.signature = "enabled";
+			expect((await sync.refresh()).tools).toEqual(pinned.tools);
+			expect(factory.clients).toHaveLength(2);
+			supervisor.setEnabled(false);
+			expect((await sync.refresh()).tools).toEqual([]);
+		} finally {
+			sync.dispose();
+			await supervisor.shutdown();
+		}
+	});
+
 	it("publishes a complete changed tool list at refresh and keeps earlier leases and the last good list", async () => {
 		vi.useFakeTimers();
 		const client = new FakeClient("docs");

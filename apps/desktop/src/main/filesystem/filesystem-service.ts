@@ -1,5 +1,5 @@
 import type { Dirent } from "node:fs";
-import { cp, lstat, mkdir, open, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { isSshProjectUri } from "@567agent/ssh-transport";
@@ -151,11 +151,8 @@ export async function assertFilesystemRealPathWithinProject(targetPath: string):
  * component. Mutations must operate on a symlink itself, not its referent. */
 async function resolveFilesystemEntryMutationPath(targetPath: string): Promise<string> {
 	const resolved = resolve(targetPath);
-	// Authorize the canonical parent but keep the caller's path spelling. This
-	// permits projects opened through a symlink root while preserving the final
-	// entry itself (including a symlink) as the mutation target.
-	await assertFilesystemRealPathWithinProject(dirname(resolved));
-	return join(dirname(resolved), basename(resolved));
+	const parent = await assertFilesystemRealPathWithinProject(dirname(resolved));
+	return join(parent, basename(resolved));
 }
 
 async function assertFilesystemDestinationDoesNotExist(targetPath: string): Promise<void> {
@@ -401,9 +398,28 @@ export async function renameFilesystemPath(oldPath: string, newPath: string): Pr
 	if (isSshProjectUri(oldPath) || isSshProjectUri(newPath)) return renameRemotePath(oldPath, newPath);
 	const source = await resolveFilesystemEntryMutationPath(oldPath);
 	const destination = await resolveFilesystemEntryMutationPath(newPath);
-	await assertFilesystemDestinationDoesNotExist(destination);
-	await cp(source, destination, { recursive: true, errorOnExist: true, force: false });
-	await rm(source, { recursive: true, force: true });
+	await moveLocalEntry(source, destination);
+}
+
+// Serialize competing names across tree moves, undo and individual renames.
+const movingTo = new Set<string>();
+
+async function moveLocalEntry(source: string, destination: string): Promise<void> {
+	const key = normalizePathForComparison(destination);
+	if (movingTo.has(key)) throw new Error(FILE_EXPLORER_ENTRY_EXISTS_ERROR);
+	movingTo.add(key);
+	try {
+		const entry = await lstat(source);
+		if (!entry.isFile() && !entry.isDirectory() && !entry.isSymbolicLink()) {
+			throw new Error("Unsupported filesystem entry");
+		}
+		await assertFilesystemDestinationDoesNotExist(destination);
+		// Rename the entry itself. A copy/delete fallback can rewrite relative links
+		// or remove changes made while copying, so reject EXDEV and unsupported moves.
+		await rename(source, destination);
+	} finally {
+		movingTo.delete(key);
+	}
 }
 
 export async function deleteFilesystemPath(targetPath: string): Promise<void> {
@@ -416,13 +432,8 @@ export async function moveFilesystemPath(sourcePath: string, destinationDirector
 	if (isSshProjectUri(sourcePath) || isSshProjectUri(destinationDirectory))
 		return moveRemotePath(sourcePath, destinationDirectory);
 	const resolvedSource = await resolveFilesystemEntryMutationPath(sourcePath);
-	await assertFilesystemRealPathWithinProject(destinationDirectory);
-	const resolvedDirectory = resolve(destinationDirectory);
-	const resolvedDestination = join(resolvedDirectory, basename(resolvedSource));
-	const authorizedDestination = await resolveFilesystemEntryMutationPath(resolvedDestination);
-	await assertFilesystemDestinationDoesNotExist(authorizedDestination);
-	await cp(resolvedSource, authorizedDestination, { recursive: true, errorOnExist: true, force: false });
-	await rm(resolvedSource, { recursive: true, force: true });
+	const directory = await assertFilesystemRealPathWithinProject(destinationDirectory);
+	await moveLocalEntry(resolvedSource, join(directory, basename(resolvedSource)));
 }
 
 export async function createFilesystemDirectory(dirPath: string): Promise<void> {

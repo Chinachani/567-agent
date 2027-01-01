@@ -8,6 +8,7 @@ import {
 	type BrowserTextContent,
 	CAPABILITY_ERROR_CODES,
 	CapabilityError,
+	type CapabilityToken,
 	FOUNDATION_BROWSER_CAPABILITIES,
 } from "@vetta-org/capability-sdk";
 import { PLUGIN_CAPABILITY_PERMISSIONS, type PluginCapabilitySessionAccess } from "../types.js";
@@ -60,10 +61,18 @@ function readSession(access: PluginCapabilitySessionAccess, sessionId: string) {
 	return access.session(sessionId, { permission: PLUGIN_CAPABILITY_PERMISSIONS.BROWSER_READ });
 }
 
-function readOwnedSession(access: PluginCapabilitySessionAccess, sessionId: string, browserSessionId: string) {
-	const session = readSession(access, sessionId);
-	access.assertBrowserSessionOwned(sessionId, browserSessionId);
-	return session;
+function ownedBrowser(access: PluginCapabilitySessionAccess, sessionId: string, browserSessionId: string) {
+	const session = access.assertBrowserSessionOwned(sessionId, browserSessionId);
+	return {
+		namespace: session.pluginId,
+		async invoke<Input, Output>(capability: CapabilityToken<Input, Output>, input: Input): Promise<Output> {
+			const result = await session.access.client.invoke(capability, input);
+			if (access.assertBrowserSessionOwned(sessionId, browserSessionId) !== session) {
+				throw new CapabilityError(CAPABILITY_ERROR_CODES.ACCESS_DENIED, "Browser session access changed");
+			}
+			return result;
+		},
+	};
 }
 
 export const pluginBrowserMethods = {
@@ -109,7 +118,13 @@ export const pluginBrowserMethods = {
 			this.session(sessionId, { permission: PLUGIN_CAPABILITY_PERMISSIONS.BROWSER_ATTACH });
 		}
 		return session.access.client.invoke(FOUNDATION_BROWSER_CAPABILITIES.SESSION_CREATE, input).then((created) => {
-			this.claimBrowserSession(sessionId, created.id);
+			const permission =
+				input.source === "attach" || created.source === "attach"
+					? PLUGIN_CAPABILITY_PERMISSIONS.BROWSER_ATTACH
+					: input.profile?.type === "persistent" || created.profile.type === "persistent"
+						? PLUGIN_CAPABILITY_PERMISSIONS.BROWSER_PROFILE_PERSIST
+						: PLUGIN_CAPABILITY_PERMISSIONS.BROWSER_READ;
+			this.claimBrowserSession(session, created.id, permission);
 			return created;
 		});
 	},
@@ -119,9 +134,9 @@ export const pluginBrowserMethods = {
 		sessionId: string,
 		browserSessionId: string,
 	): Promise<BrowserSession> {
-		const session = readOwnedSession(this, sessionId, browserSessionId);
-		return session.access.client.invoke(FOUNDATION_BROWSER_CAPABILITIES.SESSION_GET, {
-			namespace: session.pluginId,
+		const browser = ownedBrowser(this, sessionId, browserSessionId);
+		return browser.invoke(FOUNDATION_BROWSER_CAPABILITIES.SESSION_GET, {
+			namespace: browser.namespace,
 			sessionId: browserSessionId,
 		});
 	},
@@ -131,7 +146,7 @@ export const pluginBrowserMethods = {
 		sessionId: string,
 		browserSessionId: string,
 	): Promise<undefined> {
-		const session = readOwnedSession(this, sessionId, browserSessionId);
+		const session = this.assertBrowserSessionOwned(sessionId, browserSessionId);
 		return session.access.client
 			.invoke(FOUNDATION_BROWSER_CAPABILITIES.SESSION_CLOSE, {
 				namespace: session.pluginId,
@@ -149,9 +164,9 @@ export const pluginBrowserMethods = {
 		browserSessionId: string,
 		url: string,
 	): Promise<BrowserPageState> {
-		const session = readOwnedSession(this, sessionId, browserSessionId);
-		return session.access.client.invoke(FOUNDATION_BROWSER_CAPABILITIES.NAVIGATE, {
-			namespace: session.pluginId,
+		const browser = ownedBrowser(this, sessionId, browserSessionId);
+		return browser.invoke(FOUNDATION_BROWSER_CAPABILITIES.NAVIGATE, {
+			namespace: browser.namespace,
 			sessionId: browserSessionId,
 			url,
 		});
@@ -163,13 +178,13 @@ export const pluginBrowserMethods = {
 		browserSessionId: string,
 		options: unknown,
 	): Promise<BrowserSnapshot> {
-		const session = readOwnedSession(this, sessionId, browserSessionId);
+		const browser = ownedBrowser(this, sessionId, browserSessionId);
 		const input = FOUNDATION_BROWSER_CAPABILITIES.SNAPSHOT.parseInput({
 			...objectInput(options),
-			namespace: session.pluginId,
+			namespace: browser.namespace,
 			sessionId: browserSessionId,
 		});
-		return session.access.client.invoke(FOUNDATION_BROWSER_CAPABILITIES.SNAPSHOT, input);
+		return browser.invoke(FOUNDATION_BROWSER_CAPABILITIES.SNAPSHOT, input);
 	},
 
 	readBrowserText(
@@ -178,13 +193,13 @@ export const pluginBrowserMethods = {
 		browserSessionId: string,
 		options: unknown,
 	): Promise<BrowserTextContent> {
-		const session = readOwnedSession(this, sessionId, browserSessionId);
+		const browser = ownedBrowser(this, sessionId, browserSessionId);
 		const input = FOUNDATION_BROWSER_CAPABILITIES.READ_TEXT.parseInput({
 			...objectInput(options),
-			namespace: session.pluginId,
+			namespace: browser.namespace,
 			sessionId: browserSessionId,
 		});
-		return session.access.client.invoke(FOUNDATION_BROWSER_CAPABILITIES.READ_TEXT, input);
+		return browser.invoke(FOUNDATION_BROWSER_CAPABILITIES.READ_TEXT, input);
 	},
 
 	screenshotBrowser(
@@ -193,13 +208,13 @@ export const pluginBrowserMethods = {
 		browserSessionId: string,
 		options: unknown,
 	): Promise<BrowserScreenshot> {
-		const session = readOwnedSession(this, sessionId, browserSessionId);
+		const browser = ownedBrowser(this, sessionId, browserSessionId);
 		const input = FOUNDATION_BROWSER_CAPABILITIES.SCREENSHOT.parseInput({
 			...objectInput(options),
-			namespace: session.pluginId,
+			namespace: browser.namespace,
 			sessionId: browserSessionId,
 		});
-		return session.access.client.invoke(FOUNDATION_BROWSER_CAPABILITIES.SCREENSHOT, input);
+		return browser.invoke(FOUNDATION_BROWSER_CAPABILITIES.SCREENSHOT, input);
 	},
 
 	actBrowser(
@@ -209,15 +224,15 @@ export const pluginBrowserMethods = {
 		action: unknown,
 		options: unknown,
 	): Promise<BrowserActionResult> {
-		const session = this.session(sessionId, { permission: PLUGIN_CAPABILITY_PERMISSIONS.BROWSER_INTERACT });
-		this.assertBrowserSessionOwned(sessionId, browserSessionId);
+		this.session(sessionId, { permission: PLUGIN_CAPABILITY_PERMISSIONS.BROWSER_INTERACT });
+		const browser = ownedBrowser(this, sessionId, browserSessionId);
 		const input = FOUNDATION_BROWSER_CAPABILITIES.ACT.parseInput({
 			...objectInput(options),
-			namespace: session.pluginId,
+			namespace: browser.namespace,
 			sessionId: browserSessionId,
 			action,
 		});
-		return session.access.client.invoke(FOUNDATION_BROWSER_CAPABILITIES.ACT, input);
+		return browser.invoke(FOUNDATION_BROWSER_CAPABILITIES.ACT, input);
 	},
 };
 

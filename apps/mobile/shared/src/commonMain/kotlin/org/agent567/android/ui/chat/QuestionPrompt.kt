@@ -14,6 +14,7 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -22,6 +23,11 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
@@ -33,17 +39,6 @@ import org.agent567.android.domain.session.PendingQuestion
 import org.agent567.android.ui.i18n.Str
 import org.agent567.android.ui.theme.agent567Extra
 
-private val approvalLabels = mapOf("deny" to "拒绝", "allow_once" to "仅允许这一次")
-
-private fun PendingQuestion.isAnswered(item: ChatQuestion): Boolean {
-    val answers = selections[item.question].orEmpty()
-    if (isSandboxApproval && (answers.size != 1 || answers.first() !in approvalLabels)) return false
-    val hasCustom = !isSandboxApproval && !customAnswers[item.question].isNullOrBlank()
-    if (answers.isEmpty()) return hasCustom
-    if (!item.multiSelect && (hasCustom || answers.size != 1)) return false
-    return answers.all { answer -> answer.isNotBlank() && item.options.any { it.label == answer } }
-}
-
 @Composable
 internal fun QuestionPrompt(
     pending: PendingQuestion,
@@ -53,7 +48,12 @@ internal fun QuestionPrompt(
     onCustomAnswer: (String, String) -> Unit = { _, _ -> },
 ) {
     val questions = pending.questions
-    val answered = questions.count { pending.isAnswered(it) }
+    if (questions.isEmpty()) return
+    var current by remember(pending.sessionId, pending.requestId, questions) {
+        mutableIntStateOf(pending.firstUnanswered())
+    }
+    val step = pending.questionStep(current)
+    val item = questions[current]
     val approval = pending.isSandboxApproval
     val maxHeight = (LocalConfiguration.current.screenHeightDp * 0.46f).dp.coerceIn(180.dp, 440.dp)
     Surface(
@@ -63,12 +63,11 @@ internal fun QuestionPrompt(
         border = BorderStroke(1.dp, MaterialTheme.agent567Extra.border),
     ) {
         Column {
-            Column(
-                modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                questions.forEachIndexed { index, item ->
-                    if (index > 0) HorizontalDivider(color = MaterialTheme.agent567Extra.border)
+            key(pending.sessionId, pending.requestId, current) {
+                Column(
+                    modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     QuestionText(item, approval)
                     val selected = pending.selections[item.question].orEmpty()
                     val multiSelect = !approval && item.multiSelect
@@ -108,17 +107,27 @@ internal fun QuestionPrompt(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Column(Modifier.weight(1f)) {
-                    Text(Str.pendingDesktopQuestionTitle, style = MaterialTheme.typography.titleSmall)
-                    if (questions.size > 1) {
-                        Text("已答 $answered / ${questions.size}", style = MaterialTheme.typography.labelMedium)
+                if (questions.size > 1) {
+                    TextButton(onClick = { current-- }, enabled = current > 0 && !submitting) {
+                        Text(Str.previousQuestion)
                     }
+                    Text(
+                        Str.questionProgress(current + 1, questions.size, step.answered),
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                } else {
+                    Text(Str.pendingDesktopQuestionTitle, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
                 }
                 Button(
-                    onClick = onSubmit,
-                    enabled = !submitting && answered > 0 && answered == questions.size && (!approval || questions.size == 1),
+                    onClick = { if (step.next != null) current = step.next else onSubmit() },
+                    enabled = !submitting && step.enabled,
                 ) {
-                    Text(if (submitting) Str.submittingAnswer else Str.submitAnswer)
+                    Text(when {
+                        submitting -> Str.submittingAnswer
+                        step.next != null -> Str.nextQuestion
+                        else -> Str.submitAnswer
+                    })
                 }
             }
         }

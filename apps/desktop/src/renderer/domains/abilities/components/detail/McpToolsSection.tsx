@@ -1,4 +1,6 @@
-import { Button } from "@vetta-org/ui";
+import type { McpAvailableTool } from "@preload/api-types/mcp";
+import { Button } from "@shared/components/ui/button";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useMcpToolsModel } from "../../hooks/useMcpToolsModel";
 import type { AbilitiesModel, McpAbility } from "../../types";
@@ -11,11 +13,13 @@ export function McpToolsSection({
 	model: Pick<AbilitiesModel, "mcp" | "configure" | "edit">;
 }): JSX.Element {
 	const { t } = useTranslation("abilities");
-	const state = useMcpToolsModel(
-		item.serverName,
-		item.installed && item.enabled && !item.setupRequired,
-		model.mcp.config?.mcpServers[item.serverName],
-	);
+	const server = model.mcp.config?.mcpServers[item.serverName];
+	const enabled = item.installed && item.enabled && !item.setupRequired;
+	const state = useMcpToolsModel(item.serverName, enabled, server);
+	const pinned = new Set(server?.pinnedTools);
+	const tools = enabled && state.phase === "ready" ? state.tools : [];
+	const available = new Set(tools.map((tool) => tool.name));
+	const missing = [...pinned].filter((name) => !available.has(name));
 	return (
 		<section className="flex flex-col gap-4" aria-label={t("mcp.tools.title")}>
 			<div className="flex items-center gap-3">
@@ -67,20 +71,87 @@ export function McpToolsSection({
 						</Button>
 					</div>
 				</div>
-			) : state.tools.length === 0 ? (
+			) : state.tools.length === 0 && !pinned.size ? (
 				<p className="text-[12px] text-muted-foreground">{t("mcp.tools.empty")}</p>
-			) : (
-				<ul className="divide-y divide-border/40 rounded-xl border border-border/50 bg-card/40 px-4">
-					{state.tools.map((tool) => (
-						<li key={tool.name} className="py-4">
-							<h3 className="break-all font-mono text-[12px] font-semibold text-foreground">{tool.name}</h3>
-							<p className="mt-1.5 whitespace-pre-wrap break-words text-[12px] leading-relaxed text-muted-foreground">
-								{tool.description || t("mcp.tools.noDescription")}
-							</p>
-						</li>
-					))}
-				</ul>
+			) : null}
+			{tools.some((tool) => !tool.appOnly) && (
+				<p className="text-[12px] text-muted-foreground">{t("mcp.tools.pinHint")}</p>
+			)}
+			{(!enabled || state.phase !== "loading") && (tools.length > 0 || missing.length > 0) && (
+				<McpToolList
+					key={item.serverName}
+					tools={[...tools, ...missing.map((name) => ({ name, description: t("mcp.tools.unavailable") }))]}
+					pinned={pinned}
+					saving={model.mcp.saving}
+					onPin={(name, value) => model.mcp.onSetToolPinned(item.serverName, name, value)}
+				/>
 			)}
 		</section>
+	);
+}
+
+function McpToolList({
+	tools,
+	pinned,
+	saving,
+	onPin,
+}: {
+	tools: McpAvailableTool[];
+	pinned: ReadonlySet<string>;
+	saving: boolean;
+	onPin: (name: string, pinned: boolean) => Promise<void>;
+}): JSX.Element {
+	const { t } = useTranslation("abilities");
+	const [pending, setPending] = useState<string>();
+	const [failed, setFailed] = useState<string>();
+	async function toggle(name: string) {
+		if (pending || saving) return;
+		setPending(name);
+		setFailed(undefined);
+		try {
+			await onPin(name, !pinned.has(name));
+		} catch {
+			setFailed(name);
+		} finally {
+			setPending(undefined);
+		}
+	}
+	return (
+		<ul className="divide-y divide-border/40 rounded-xl border border-border/50 bg-card/40 px-4">
+			{tools.map(({ name, description, appOnly }) => {
+				const isPinned = pinned.has(name);
+				return (
+					<li key={name} className="py-3">
+						<div className="flex items-center justify-between gap-3">
+							<h3 className="min-w-0 break-all font-mono text-[12px] font-semibold text-foreground">{name}</h3>
+							{(!appOnly || isPinned) && (
+								<Button
+									type="button"
+									variant={isPinned ? "secondary" : "ghost"}
+									size="sm"
+									className="shrink-0"
+									aria-label={t(isPinned ? "mcp.tools.unpinLabel" : "mcp.tools.pinLabel", { name })}
+									aria-busy={pending === name}
+									aria-disabled={saving || !!pending}
+									onClick={() => void toggle(name)}
+								>
+									<span aria-hidden="true" className="icon-[solar--pin-linear] h-3.5 w-3.5" />
+									{t(pending === name ? "mcp.tools.savingPin" : isPinned ? "mcp.tools.unpin" : "mcp.tools.pin")}
+								</Button>
+							)}
+						</div>
+						{appOnly && <span className="text-[12px] text-muted-foreground">{t("mcp.tools.appOnly")}</span>}
+						<p className="mt-1.5 whitespace-pre-wrap break-words text-[12px] leading-relaxed text-muted-foreground">
+							{description || t("mcp.tools.noDescription")}
+						</p>
+						{failed === name && (
+							<p role="alert" className="mt-1.5 text-[12px] text-destructive">
+								{t("mcp.tools.pinFailed", { name })}
+							</p>
+						)}
+					</li>
+				);
+			})}
+		</ul>
 	);
 }

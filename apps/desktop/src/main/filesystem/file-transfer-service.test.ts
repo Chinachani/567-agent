@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -23,6 +23,60 @@ afterEach(async () => {
 });
 
 describe("file transfer service", () => {
+	it("keeps a dangling destination link and rejects a destination redirected outside the project", async () => {
+		const source = join(sourceDirectory, "report");
+		const occupied = join(projectDirectory, "report");
+		await writeFile(source, "source");
+		await symlink(join(sourceDirectory, "missing"), occupied, "junction");
+		const plan = await inspectFilesystemTransfer([source], projectDirectory);
+		expect(plan[0].hasConflict).toBe(true);
+		const input = {
+			sourcePaths: [source],
+			destinationDirectory: projectDirectory,
+			action: "copy",
+			conflictPolicy: "keep-both",
+		} as const;
+		const result = await transferFilesystemEntries(input);
+		expect(result.items[0].status).toBe("copied");
+		expect((await lstat(occupied)).isSymbolicLink()).toBe(true);
+		expect(await readFile(join(projectDirectory, "report (1)"), "utf8")).toBe("source");
+		const alias = join(projectDirectory, "alias");
+		await symlink(sourceDirectory, alias, "junction");
+		await expect(inspectFilesystemTransfer([source], alias)).rejects.toThrow("outside");
+		await expect(transferFilesystemEntries({ ...input, destinationDirectory: alias })).rejects.toThrow("outside");
+	});
+
+	it("refuses a nested link on import and never replaces a directory containing a dropped source", async () => {
+		const folder = join(projectDirectory, "docs");
+		const source = join(folder, "docs");
+		await mkdir(folder);
+		await writeFile(source, "original");
+		await symlink(folder, join(sourceDirectory, "alias"), "junction");
+		const result = await transferFilesystemEntries({
+			sourcePaths: [sourceDirectory, source],
+			destinationDirectory: projectDirectory,
+			action: "copy",
+			conflictPolicy: "replace",
+		});
+		expect(result.items.map((item) => item.status)).toEqual(["failed", "failed"]);
+		expect(await readFile(source, "utf8")).toBe("original");
+		expect(existsSync(join(projectDirectory, "external"))).toBe(false);
+	});
+
+	it("continues copying the other entries after a source parent disappears", async () => {
+		const source = join(sourceDirectory, "ok");
+		await writeFile(source, "original");
+		const result = await transferFilesystemEntries({
+			sourcePaths: [join(sourceDirectory, "missing", "file"), source],
+			destinationDirectory: projectDirectory,
+			action: "copy",
+			conflictPolicy: "keep-both",
+		});
+		expect(result.items.map((item) => item.status)).toEqual(["failed", "copied"]);
+		expect(await readFile(source, "utf8")).toBe("original");
+		expect(await readFile(join(projectDirectory, "ok"), "utf8")).toBe("original");
+	});
+
 	it("copies a nested directory without removing the source", async () => {
 		const source = join(sourceDirectory, "assets");
 		await mkdir(join(source, "icons"), { recursive: true });

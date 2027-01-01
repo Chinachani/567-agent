@@ -59,7 +59,8 @@ describe("McpServerRuntimeToolSource", () => {
 		expect(registry.registerCalls).toEqual(["mcp_search_lookup"]);
 		expect(registry.unregisterCalls).toEqual([]);
 
-		port.bindings = [binding(new FakeClient(), 2)];
+		// A replacement can have the same startedAt timestamp.
+		port.bindings = [binding(new FakeClient(), 1)];
 		await synchronizer.refresh();
 		expect(registry.registerCalls).toEqual(["mcp_search_lookup", "mcp_search_lookup"]);
 		expect(registry.unregisterCalls).toEqual(["mcp_search_lookup"]);
@@ -100,6 +101,7 @@ describe("McpServerRuntimeToolSource", () => {
 			...base,
 			view: {
 				...base.view,
+				config: { ...base.view.config, pinnedTools: ["refresh_dashboard"] },
 				tools: [
 					...base.view.tools,
 					{

@@ -1,10 +1,12 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { RuntimeToolExecutionRequest, RuntimeToolResult } from "@567agent/runtime-core/kernel";
 import type { SystemInputAdapter } from "../remote-control/system-input.js";
 import type { ScreenTextTarget } from "./linux-text.js";
 import type { ScreenInputRequest, ScreenLocateRequest } from "./screen-control-tools.js";
 import { screenChanged, screenPlatform } from "./screen-platform.js";
-import { currentScreenTurn, type ScreenTurn } from "./screen-turn.js";
+import { currentScreenTurn, type ScreenObservation, type ScreenTurn } from "./screen-turn.js";
+
+import { type Lookup, lookupControls, matchesCondition } from "./screen-wait.js";
 
 const TTL_MS = 30_000;
 const stopped =
@@ -32,6 +34,14 @@ type Request = Pick<RuntimeToolExecutionRequest, "sessionId" | "turnId" | "signa
 
 function result(text: string, isError = false): RuntimeToolResult {
 	return { content: [{ type: "text", text }], ...(isError ? { isError } : {}) };
+}
+
+function signature(...parts: unknown[]) {
+	return createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+}
+
+function outcome(verified: boolean, evidence: string, message: string, isError = false): RuntimeToolResult {
+	return { ...result(message, isError), details: { dispatched: true, verified, evidence } };
 }
 
 function discard(turn: ScreenTurn) {
@@ -101,7 +111,7 @@ export class DesktopScreenControlService {
 				);
 			return result(
 				operation === "locate"
-					? "Screen element lookup stopped or failed. Observe the current screen again and try once more."
+					? "Screen element lookup stopped. End screen access and leave this step to the user."
 					: "Screen operation stopped or failed. Check local screen and input permissions. Delivery is uncertain. Do not repeat the action.",
 				true,
 			);
@@ -117,9 +127,9 @@ export class DesktopScreenControlService {
 			async (turn, signal) => {
 				const config = this.check(turn, signal);
 				const input = turn.inputOffered === true && config?.inputEnabled === true;
-				discard(turn);
 				if (performance.now() - this.lastCapture < 800)
 					return result("Screen capture is rate limited. Wait before observing again.", true);
+				discard(turn);
 				if (!turn.shared) {
 					const unsubscribe = this.platform.onChange((previous, next) => {
 						if (
@@ -162,10 +172,12 @@ export class DesktopScreenControlService {
 				const beforeCapture = turn.activity;
 				const nativeFocus = adapter?.readInputFocus?.();
 				this.lastCapture = performance.now();
-				const capture = await this.platform.capture(turn.wayland);
-				const focus = turn.wayland ? capture.focus : nativeFocus;
+				const capture = await this.platform.capture(turn.wayland, false, input ? undefined : signal);
+				if (!capture.png) throw new Error("Missing screen image");
+				const focus = input && !turn.wayland ? nativeFocus : capture.focus;
+				const control = input && (turn.wayland ? turn.wayland.active : !!turn.guardReady?.());
 				const textTarget =
-					focus && !capture.pointerOnly
+					control && focus && !capture.pointerOnly
 						? await this.platform.inspectTextTarget(focus, !!turn.wayland, signal)
 						: undefined;
 				this.check(turn, signal);
@@ -181,6 +193,7 @@ export class DesktopScreenControlService {
 					toolCallId: request.toolCallId,
 					focus,
 					textTarget,
+					control,
 					pointerOnly: capture.pointerOnly,
 					display: capture.display,
 					sample: capture.sample,
@@ -193,12 +206,33 @@ export class DesktopScreenControlService {
 				turn.expiry.unref();
 				return {
 					...result(
-						`Screen observation ${id}, ${capture.width}x${capture.height}. ${allowedActions(input, focus, textTarget)}`,
+						`Screen observation ${id}, ${capture.width}x${capture.height}. ${allowedActions(input, control ? focus : undefined, textTarget)}`,
 					),
-					details: { observationId: id, width: capture.width, height: capture.height },
+					details: {
+						observationId: id,
+						width: capture.width,
+						height: capture.height,
+						access: control && focus ? (capture.pointerOnly ? "pointer" : "control") : "observe",
+					},
 				};
 			},
 			"observe",
+		);
+	}
+
+	private lookup(turn: ScreenTurn, frame: ScreenObservation, lookup: Lookup, signal: AbortSignal, input = false) {
+		const focus = frame.focus;
+		if (!focus) throw new Error("Missing foreground identity");
+		const activity = turn.activity;
+		const valid = () => {
+			this.check(turn, signal, input);
+			if (turn.activity !== activity || this.platform.displayIdentity() !== frame.display) return false;
+			if (!input && turn.observation !== frame) return false;
+			if (turn.wayland) return turn.wayland.display === frame.display;
+			return !frame.control || this.platform.readAdapter()?.readInputFocus?.() === focus;
+		};
+		return lookupControls(lookup, frame.expiresAt, signal, valid, (query, pending) =>
+			this.platform.locateElements(focus, query, pending),
 		);
 	}
 
@@ -208,7 +242,7 @@ export class DesktopScreenControlService {
 			async (turn, signal) => {
 				this.check(turn, signal, true);
 				const frame = turn.observation;
-				const { observationId, action } = request.input;
+				const { observationId, action, verify } = request.input;
 				if (!frame || frame.id !== observationId || frame.image) return result(stale, true);
 				discard(turn);
 				const { wayland } = turn;
@@ -220,9 +254,15 @@ export class DesktopScreenControlService {
 							adapter.pointerMode === "absolute" &&
 							adapter.granted !== false &&
 							turn.guardReady?.();
-				if (!frame.focus || !ready()) return result(noTarget, true);
+				if (!frame.control || !frame.focus || !ready()) return result(noTarget, true);
 				if (frame.pointerOnly && !("x" in action)) return result(pointerOnly, true);
 				const target = frame.textTarget;
+				const actionKey = action.action === "text" ? signature(frame.focus, action.text) : undefined;
+				if (actionKey && turn.lastText === actionKey)
+					return result(
+						"Duplicate text in the same window. Check the previous entry with the user. No input sent.",
+						true,
+					);
 				if (action.action === "text") {
 					if (!target || target.mode === "blocked") return result(textLimits.blocked, true);
 					if (target.mode === "latin" && !/^[a-zA-Z0-9 ]+$/.test(action.text))
@@ -234,6 +274,7 @@ export class DesktopScreenControlService {
 					this.platform.displayIdentity() === frame.display &&
 					(wayland ? wayland.display === frame.display : adapter?.readInputFocus?.() === frame.focus);
 				if (!valid()) return result(stale, true);
+				const beforeCapture = turn.activity;
 				const confirmation = AbortSignal.any([
 					signal,
 					AbortSignal.timeout(Math.max(1, Math.ceil(frame.expiresAt - performance.now()))),
@@ -246,14 +287,24 @@ export class DesktopScreenControlService {
 				}
 				this.check(turn, signal, true);
 				if (!valid()) return result(stale, true);
-				const beforeCapture = turn.activity;
+				if (verify) {
+					const baseline = await this.lookup(turn, frame, { query: verify.query }, signal, true);
+					if (
+						baseline.status !== "matched" ||
+						!matchesCondition(baseline.snapshot, verify.waitFor === "visible" ? "gone" : "visible")
+					)
+						return result(
+							"Cannot establish a change: the expected condition already holds or the initial state is unavailable. No action sent. Observe again.",
+							true,
+						);
+				}
 				const current = await this.platform.capture(wayland, true);
 				this.check(turn, signal, true);
 				if (wayland && current.focus !== frame.focus) return result(stale, true);
-				if (action.action === "text" && target?.mode === "latin") {
+				if (action.action === "text" && (target?.mode === "latin" || target?.mode === "native")) {
 					const checked = await this.platform.inspectTextTarget(frame.focus, !!wayland, signal);
 					this.check(turn, signal, true);
-					if (checked.mode !== "latin" || checked.token !== target.token) return result(stale, true);
+					if (checked.mode !== target.mode || checked.token !== target.token) return result(stale, true);
 				}
 				if (
 					!valid() ||
@@ -288,9 +339,67 @@ export class DesktopScreenControlService {
 						await adapter.setEnabled(false);
 					}
 				} else return result(stopped, true);
-				return result("One screen action dispatched. Verify the outcome with a new observation before proceeding.");
+				turn.lastLookup = undefined;
+				turn.lastText = actionKey;
+				if (action.action === "text" && target && target.mode !== "blocked" && target.mode !== "editable") {
+					const checked = await this.platform.inspectTextTarget(
+						frame.focus,
+						!!wayland,
+						signal,
+						Array.from(action.text).length,
+					);
+					this.check(turn, signal, true);
+					if (!valid() || checked.mode !== target.mode || checked.token !== target.token) {
+						turn.controller.abort();
+						return outcome(
+							false,
+							"uncertain",
+							"Text delivery could not be verified in the same field. Do not repeat it. Ask the user to check.",
+							true,
+						);
+					}
+				}
+				return this.verifyOutcome(turn, frame, request.input, signal, current.sample);
 			},
 			"input",
+		);
+	}
+
+	private async verifyOutcome(
+		turn: ScreenTurn,
+		frame: ScreenObservation,
+		{ action, verify }: ScreenInputRequest,
+		signal: AbortSignal,
+		before: Buffer,
+	) {
+		if (verify) {
+			const checked = await this.lookup(turn, frame, verify, signal, true);
+			if (checked.status !== "matched")
+				return outcome(
+					false,
+					checked.status,
+					"Action dispatched once. Expected control change unverified. Observe again, do not repeat the action.",
+					true,
+				);
+			return outcome(
+				true,
+				verify.waitFor,
+				"Verified the requested control transition in the same window. Check any wider task outcome separately.",
+			);
+		}
+		if (action.action === "text")
+			return outcome(
+				true,
+				"caret-and-length",
+				"Verified the expected caret and length increase in the same field. Check exact content visually if needed.",
+			);
+		const after = await this.platform.capture(turn.wayland, true);
+		this.check(turn, signal, true);
+		const changed = after.display !== frame.display || screenChanged(before, after.sample, action);
+		return outcome(
+			false,
+			changed ? "screen-changed" : "no-visible-change",
+			`${changed ? "Screen changed." : "No clear visual change detected."} Outcome unverified. Observe before reporting success. Do not repeat the action.`,
 		);
 	}
 
@@ -300,24 +409,48 @@ export class DesktopScreenControlService {
 			async (turn, signal) => {
 				this.check(turn, signal);
 				const frame = turn.observation;
-				const { observationId, query } = request.input;
-				if (!frame || frame.id !== observationId || performance.now() >= frame.expiresAt)
-					return result(stale, true);
-				if (!frame.focus || this.platform.displayIdentity() !== frame.display) return result(stale, true);
-				const elements = await this.platform.locateElements(frame.focus, query?.trim(), signal);
-				this.check(turn, signal);
-				if (this.platform.displayIdentity() !== frame.display) return result(stale, true);
-				if (elements.length === 0) {
+				const { observationId, query, waitFor } = request.input;
+				if (!frame || frame.id !== observationId || frame.image) return result(stale, true);
+				if (!frame.focus) return result("Foreground controls unavailable. Use the observed image only.", true);
+				const found = await this.lookup(turn, frame, request.input, signal);
+				if (found.status === "stale") return result(stale, true);
+				if (found.status === "timeout")
+					return result("Timed out waiting for the control. The requested state is unverified.", true);
+				if (found.status !== "matched")
 					return result(
-						query
-							? `No visible, non-sensitive controls matched “${query}”.`
-							: "No visible, non-sensitive controls were found.",
+						"Accessibility lookup unavailable or focus changed. Observe again. Absence is unverified.",
+						true,
 					);
+				const { elements, complete } = found.snapshot;
+				const details = { observationId, count: elements.length, complete, waitFor };
+				if (!elements.length) {
+					turn.lastLookup = undefined;
+					if (!complete) return result("Incomplete accessibility scan. Absence is unverified.", true);
+					return {
+						...result(
+							waitFor === "gone"
+								? "No matching visible control remains in this window."
+								: "No visible, non-sensitive controls matched.",
+						),
+						details,
+					};
 				}
-				return {
-					...result(JSON.stringify({ observationId, elements })),
-					details: { observationId, count: elements.length },
-				};
+				const key = signature(frame.display, frame.focus, query, elements, complete);
+				const previous = turn.lastLookup;
+				if (previous?.signature === key)
+					return {
+						...result(
+							JSON.stringify({
+								observationId,
+								unchangedFrom: previous.observationId,
+								count: elements.length,
+								complete,
+							}),
+						),
+						details,
+					};
+				turn.lastLookup = { signature: key, observationId };
+				return { ...result(JSON.stringify({ observationId, elements, complete })), details };
 			},
 			"locate",
 		);

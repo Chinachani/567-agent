@@ -11,7 +11,7 @@ interface MarkdownNode {
 }
 
 /** Keep raw markup out of the host DOM. Only standalone HTML and complete SVG become previews. */
-export function remarkRichMarkup() {
+function markup(preview: boolean) {
 	return (tree: MarkdownNode, file: { value: unknown }): void => {
 		const markdown = String(file.value);
 		function visit(parent: MarkdownNode) {
@@ -79,6 +79,7 @@ export function remarkRichMarkup() {
 						});
 					}
 				} else if (
+					!preview &&
 					parent.type === "root" &&
 					/^\s*(?:<!doctype\s+html|<(?:html|div|section|article|main|style|table|body|head)[\s>])/i.test(source)
 				) {
@@ -90,4 +91,11 @@ export function remarkRichMarkup() {
 	};
 }
 
+export function remarkRichMarkup() {
+	return markup(false);
+}
+function previewMarkup() {
+	return markup(true);
+}
+export const previewRemarkPlugins = [remarkMath, remarkMathAliases, previewMarkup];
 export const richRemarkPlugins = [remarkMath, remarkMathAliases, remarkRichMarkup];

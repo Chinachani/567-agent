@@ -24,7 +24,7 @@ export const hostApi = bindHostAccess(rawApi) as DesktopApi;
 // The WebDriver packaged E2E runs in Chromium's page world, outside this
 // renderer module's host-access wrapper. Expose only updater operations needed
 // by that test, and only for a local app launched under WebDriver.
-if (window.navigator.webdriver && window.location.protocol === "file:") {
+if (hostApi.updater && window.navigator.webdriver && window.location.protocol === "file:") {
 	Object.defineProperty(window, "vettaE2e", {
 		configurable: false,
 		enumerable: false,

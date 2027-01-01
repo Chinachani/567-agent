@@ -11,11 +11,13 @@ import { useTranslation } from "react-i18next";
 /** 本地导入通道：skill 压缩包、插件 zip、手动 MCP。 */
 export function AddAbilityMenu({
 	importing,
+	onInspectGitHub,
 	onImportSkill,
 	onImportPlugin,
 	onAddMcp,
 }: {
 	importing: boolean;
+	onInspectGitHub: () => void;
 	onImportSkill: () => void;
 	onImportPlugin: () => void;
 	onAddMcp: () => void;
@@ -33,6 +35,13 @@ export function AddAbilityMenu({
 			</DropdownMenuTrigger>
 			<DropdownMenuContent align="end" className="w-72 max-w-[var(--radix-dropdown-menu-content-available-width)]">
 				<DropdownMenuLabel>{t("add.title")}</DropdownMenuLabel>
+				<DropdownMenuItem disabled={importing} onSelect={onInspectGitHub} className="items-start gap-2.5 py-2.5">
+					<span className="icon-[mdi--github] mt-0.5 h-4 w-4 shrink-0" />
+					<span className="min-w-0">
+						<span className="block text-[13px] font-medium">{t("github.title")}</span>
+						<span className="mt-0.5 block text-[11px] leading-relaxed text-muted-foreground">{t("github.hint")}</span>
+					</span>
+				</DropdownMenuItem>
 				<DropdownMenuItem disabled={importing} onSelect={onImportSkill} className="items-start gap-2.5 py-2.5">
 					<span
 						className={`mt-0.5 h-4 w-4 shrink-0 ${

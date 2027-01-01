@@ -1,7 +1,8 @@
-import { existsSync, linkSync, mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { readAgentsGuideRevision, renderAgentsGuide } from "./agents-template.js";
 import { renderHubAgentsGuide, renderHubReadme, renderHubWorkflow } from "./hub-template.js";
+import { pluginReleaseWorkflow } from "./release-workflow.js";
 import { HUB_MANIFEST, hubManifestAt, LEGACY_HUB_MANIFEST } from "./workspace.js";
 
 /** 与脚手架一同落地的依赖范围；两个包各自独立发布，不要合成一个版本。 */
@@ -42,8 +43,14 @@ export function initPluginProject(input: InitPluginInput): InitPluginResult {
 	}
 
 	const remote = remoteNameFromId(input.pluginId);
+	const workflow = join(".github", "workflows", "release-plugin.yml");
+	for (const directory of [".github", dirname(workflow), "src"]) {
+		const entry = lstatSync(join(root, directory), { throwIfNoEntry: false });
+		if (entry && !entry.isDirectory()) throw new Error(`Expected a directory at ${directory}`);
+	}
 
 	const files: Record<string, string> = {
+		[workflow]: pluginReleaseWorkflow,
 		"plugin.json": json({
 			id: input.pluginId,
 			name: input.displayName,
@@ -140,9 +147,19 @@ export default definePlugin({
 		"AGENTS.md": renderAgentsGuide({ pluginId: input.pluginId, displayName: input.displayName }),
 	};
 
+	for (const path of Object.keys(files)) {
+		const existing = lstatSync(join(root, path), { throwIfNoEntry: false });
+		if (!existing) continue;
+		if (existing.isFile() && (path === ".gitignore" || path === "AGENTS.md")) {
+			delete files[path];
+			continue;
+		}
+		throw new Error(`Refusing to overwrite ${path}`);
+	}
+	mkdirSync(join(root, dirname(workflow)), { recursive: true });
 	mkdirSync(join(root, "src"), { recursive: true });
 	for (const [relativePath, content] of Object.entries(files)) {
-		writeFileSync(join(root, relativePath), content, "utf8");
+		writeFileSync(join(root, relativePath), content, { encoding: "utf8", flag: "wx" });
 	}
 
 	return { root, pluginId: input.pluginId, files: Object.keys(files).sort() };

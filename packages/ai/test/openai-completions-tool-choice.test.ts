@@ -1,8 +1,12 @@
 import { getEventListeners } from "node:events";
 import { Type } from "@sinclair/typebox";
 import { describe, expect, it, vi } from "vitest";
+import { buildAzureOpenAIResponsesParams } from "../src/providers/azure-openai-responses/request.js";
+import { buildOpenAICompletionsParams } from "../src/providers/openai-completions/request.js";
 import { streamOpenAICompletions } from "../src/providers/openai-completions.js";
+import { buildOpenAIResponsesParams } from "../src/providers/openai-responses/request.js";
 import type { Model, Tool } from "../src/types.js";
+import { validateToolCall } from "../src/utils/validation.js";
 
 const mockState = vi.hoisted(() => ({
 	lastParams: undefined as unknown,
@@ -56,6 +60,39 @@ vi.mock("openai", () => {
 });
 
 describe("openai-completions tool_choice", () => {
+	it("sends the same function as a nested Chat declaration and a flat Responses declaration", () => {
+		const read = { name: "read", description: "Read a file", parameters: Type.Object({ page: Type.Integer() }) };
+		const write = { ...read, name: "write", description: "Write a file" };
+		const nested = { type: "function", function: read };
+		// Simulate deserialized client declarations at the provider boundary.
+		const tools: Tool[] = JSON.parse(JSON.stringify([nested, { ...nested, ...write }]));
+		const context = { messages: [], tools };
+		const flatChoice = { type: "function", name: read.name } as const;
+		const nestedChoice = { type: "function", function: { name: read.name } } as const;
+		const chat = buildOpenAICompletionsParams(baseModel, context, { toolChoice: flatChoice });
+		expect(chat.tools).toMatchObject([{ function: read }, { function: write }]);
+		expect(chat.tool_choice).toEqual(nestedChoice);
+		const options = { toolChoice: nestedChoice };
+		const responses = buildOpenAIResponsesParams(
+			{ ...baseModel, api: "openai-responses", compat: undefined },
+			context,
+			options,
+		);
+		const azure = buildAzureOpenAIResponsesParams(
+			{ ...baseModel, api: "azure-openai-responses", compat: undefined },
+			context,
+			options,
+			"deployment",
+		);
+		for (const params of [responses, azure]) {
+			expect(params.tools).toMatchObject([read, write]);
+			expect(params.tool_choice).toEqual(flatChoice);
+		}
+		const call = { type: "toolCall" as const, name: "read", id: "id", arguments: { page: "7" } };
+		expect(validateToolCall(tools, call)).toEqual({ page: 7 });
+		expect(() => validateToolCall(tools, { ...call, arguments: {} })).toThrow(/required/);
+	});
+
 	it("marks reported cached-token details as read-observable", async () => {
 		const result = await streamOpenAICompletions(
 			baseModel,

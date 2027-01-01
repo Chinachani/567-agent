@@ -2,7 +2,7 @@ import { hookupIpc } from "@sentry/electron/preload-namespaced";
 import * as Sentry from "@sentry/electron/renderer";
 import { redactSensitiveText, redactUrl } from "../shared/sentry-privacy.js";
 
-if (process.env.AGENT567_SENTRY_ENABLED === "true") {
+if (process.env.AGENT567_SENTRY_ENABLED === "true" && !process.argv.includes("--agent567-session-viewer")) {
 	initializePreloadErrorMonitoring();
 }
 

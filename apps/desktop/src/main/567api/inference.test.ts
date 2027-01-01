@@ -1,28 +1,41 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Model } from "@567agent/ai";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createCodingAgentAuthRuntime } from "@567agent/coding-agent/host-services";
+import { NodeTransactionalTextStorage } from "@567agent/runtime-node/host";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { createDesktopModelStream } from "../agent-runtime/model-stream.js";
+import { createDesktopModelRuntime } from "../models/desktop-model-runtime.js";
+import { createApi567InferenceStream, withApi567InferenceOptions } from "./inference.js";
 
-const fixture = vi.hoisted(() => ({ home: "" }));
+const fixture = await vi.hoisted(async () => {
+	const { mkdtemp } = await import("node:fs/promises");
+	const { tmpdir } = await import("node:os");
+	const { join } = await import("node:path");
+	return { home: await mkdtemp(join(tmpdir(), "567-inference-")) };
+});
 vi.mock("@567agent/action-rpc", () => ({ getAgent567HomePath: () => fixture.home }));
 vi.mock("electron", () => ({
 	safeStorage: { isEncryptionAvailable: () => true, getSelectedStorageBackend: () => "gnome_libsecret" },
 }));
-beforeEach(() => {
-	vi.resetModules();
-	vi.useFakeTimers();
-	vi.setSystemTime(new Date("2026-10-24T00:00:00Z"));
-	fixture.home = mkdtempSync(join(tmpdir(), "567-inference-"));
+// Load the SDK with the suite, outside the per-request deadline. The runtime's
+// route store and device identity share one temporary profile for its lifetime.
+beforeAll(() => {
 	mkdirSync(join(fixture.home, "desktop-app"));
 	writeFileSync(
 		join(fixture.home, "desktop-app/device-fingerprint.id"),
 		"fixture-device-fingerprint-0000000000000000",
 	);
 });
+afterAll(() => {
+	rmSync(fixture.home, { recursive: true, force: true });
+});
+beforeEach(() => {
+	vi.useFakeTimers();
+	vi.setSystemTime(new Date("2026-10-24T00:00:00Z"));
+});
 afterEach(() => {
 	vi.useRealTimers();
-	rmSync(fixture.home, { recursive: true, force: true });
 });
 const model: Model<"openai-completions"> = {
 	api: "openai-completions",
@@ -50,7 +63,6 @@ it("signs actual OpenAI requests afresh across turns while preserving group, aut
 		sent.push(new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined)));
 		return reply();
 	};
-	const { createDesktopModelStream } = await import("../agent-runtime/model-stream.js");
 	const log = { info: vi.fn() };
 	const stream = createDesktopModelStream(log);
 	for (let i = 0; i < 2; i++) {
@@ -96,10 +108,6 @@ it(
 	"sends legacy managed DeepSeek through Chat, respects a manual choice, and leaves private providers alone",
 	{ timeout: 20_000 },
 	async () => {
-		const { createCodingAgentAuthRuntime } = await import("@567agent/coding-agent/host-services");
-		const { NodeTransactionalTextStorage } = await import("@567agent/runtime-node/host");
-		const { createDesktopModelRuntime } = await import("../models/desktop-model-runtime.js");
-		const { createApi567InferenceStream } = await import("./inference.js");
 		const path = join(fixture.home, "models.json");
 		const id = "route/DS-v4-flash";
 		const provider = {
@@ -144,7 +152,6 @@ it(
 );
 
 it("keeps diagnostics separate across concurrent sessions without reading or replaying JSON replies", async () => {
-	const { createDesktopModelStream } = await import("../agent-runtime/model-stream.js");
 	const log = { info: vi.fn() };
 	const stream = createDesktopModelStream(log);
 	const fetcher = vi
@@ -187,7 +194,6 @@ it("refreshes signatures on repeated transport attempts and refuses origin chang
 		sent.push(new Headers(init?.headers));
 		return new Response("ok");
 	};
-	const { withApi567InferenceOptions } = await import("./inference.js");
 	const signal = new AbortController().signal;
 	const opts = withApi567InferenceOptions(model, { fetch: fetcher, signal })!;
 	await opts.fetch!("https://api.567.wiki/v1/chat/completions", {
@@ -209,7 +215,6 @@ it("refreshes signatures on repeated transport attempts and refuses origin chang
 });
 
 it("leaves custom providers and gateways outside managed origins untouched", async () => {
-	const { withApi567InferenceOptions } = await import("./inference.js");
 	const options = { apiKey: "fixture", headers: { "X-Custom": "kept" } };
 	expect(withApi567InferenceOptions({ ...model, provider: "custom" }, options)).toBe(options);
 	expect(withApi567InferenceOptions({ ...model, gatewayUrl: "https://private.test/v1" }, options)).toBe(options);
@@ -232,7 +237,6 @@ it("regenerates the nonce when the real SDK retries an HTTP attempt", async () =
 		}
 		return reply();
 	};
-	const { createApi567InferenceStream } = await import("./inference.js");
 	const result = createApi567InferenceStream()(
 		model,
 		{ messages: [] },
@@ -285,7 +289,6 @@ it("uses the real Responses SDK with managed signatures, tool completion and usa
 			headers: { "content-type": "text/event-stream" },
 		});
 	};
-	const { createApi567InferenceStream } = await import("./inference.js");
 	for (let i = 0; i < 2; i++) {
 		const result = await createApi567InferenceStream()(
 			{ ...model, id: "gpt-codex", api: "openai-responses" },

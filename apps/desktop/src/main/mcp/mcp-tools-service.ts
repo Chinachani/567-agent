@@ -1,6 +1,11 @@
 import { join } from "node:path";
 import { getAgent567HomePath } from "@567agent/action-rpc";
-import { MCP_DEFAULT_PROTOCOL_VERSION, type McpClientHandle, type McpServerConfig } from "@567agent/runtime-mcp";
+import {
+	isMcpAppToolVisibleToModel,
+	MCP_DEFAULT_PROTOCOL_VERSION,
+	type McpClientHandle,
+	type McpServerConfig,
+} from "@567agent/runtime-mcp";
 import {
 	createMcpClient,
 	FileMcpConfigSource,
@@ -52,7 +57,13 @@ export class McpToolsService {
 				if (++pages > 32 || Date.now() > deadline) throw new Error(mainT("mcpPreview.limitExceeded"));
 				const page = await client.listTools(cursor);
 				if (tools.size + page.tools.length > 2000) throw new Error(mainT("mcpPreview.limitExceeded"));
-				for (const tool of page.tools) tools.set(tool.name, { name: tool.name, description: tool.description });
+				for (const tool of page.tools) {
+					tools.set(tool.name, {
+						name: tool.name,
+						description: tool.description,
+						...(isMcpAppToolVisibleToModel(tool) ? {} : { appOnly: true }),
+					});
+				}
 				cursor = page.nextCursor;
 				if (cursor && cursors.has(cursor)) throw new Error(mainT("mcpPreview.paginationFailed"));
 				if (cursor) cursors.add(cursor);

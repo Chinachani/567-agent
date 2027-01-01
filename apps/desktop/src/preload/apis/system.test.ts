@@ -88,6 +88,31 @@ describe("createSystemApi fs preview contract", () => {
 	});
 });
 
+it("duplicates a local provider by id without sending its credentials to the renderer", async () => {
+	const invoke = vi.fn(async () => "local-copy");
+	const api = createSystemApi({ invoke } as unknown as IpcRenderer, {} as WebUtils);
+	await expect(api.models.duplicateProvider("local")).resolves.toBe("local-copy");
+	expect(invoke).toHaveBeenCalledWith("vetta:models:duplicate-provider", "local");
+});
+
+it("sends only the new OAuth server and returns the main process commit", async () => {
+	const docs = { type: "http" as const, url: "https://example.test/mcp" };
+	const saved = { mcpServers: { docs, local: { command: "demo", pinnedTools: ["lookup"] } } };
+	const invoke = vi.fn(async () => saved);
+	const api = createSystemApi({ invoke } as unknown as IpcRenderer, {} as WebUtils);
+	const edit = { mode: "oauth" as const, before: {}, after: { docs } };
+	await expect(api.mcp.edit(edit)).resolves.toEqual(saved);
+	expect(invoke).toHaveBeenCalledWith("vetta:mcp:edit", edit);
+});
+
+it("forwards a single MCP pin operation with the raw name and returns the saved config", async () => {
+	const saved = { mcpServers: { docs: { command: "demo", pinnedTools: ["find_doc"] } } };
+	const invoke = vi.fn(async () => saved);
+	const api = createSystemApi({ invoke } as unknown as IpcRenderer, {} as WebUtils);
+	await expect(api.mcp.setToolPinned("docs", "find_doc", true)).resolves.toEqual(saved);
+	expect(invoke).toHaveBeenCalledWith("vetta:mcp:set-tool-pinned", "docs", "find_doc", true);
+});
+
 describe("createSystemApi MCP setup login contract", () => {
 	it("forwards the QR request id through start and cancel", async () => {
 		const invoke = vi.fn(async () => undefined);

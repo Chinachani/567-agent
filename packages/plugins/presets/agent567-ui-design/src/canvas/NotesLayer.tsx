@@ -341,7 +341,7 @@ function NoteThread({
 				</div>
 			</header>
 
-			<div ref={scrollRef} className="flex max-h-56 flex-col gap-2 overflow-y-auto px-2.5 py-2.5">
+			<div ref={scrollRef} data-vetd-wheel="panel" className="flex max-h-56 flex-col gap-2 overflow-y-auto px-2.5 py-2.5">
 				{note.messages.map((message, index) => (
 					// biome-ignore lint/suspicious/noArrayIndexKey: 消息只追加不重排
 					<NoteMessageRow key={index} author={message.author} text={message.text} />

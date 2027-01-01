@@ -69,6 +69,7 @@ export function ScreenControlSettings(): JSX.Element {
 	const input = !isMac && permissions?.inputEnabled === true;
 	const example = input ? t("exampleInput") : t("exampleObserve");
 	const busy = !permissions || status === "saving";
+	const access = input ? t("controlAllowed") : observe ? t("viewOnly") : t("accessOff");
 
 	async function copyExample() {
 		try {
@@ -96,15 +97,26 @@ export function ScreenControlSettings(): JSX.Element {
 						aria-label={t("input")}
 						checked={input}
 						disabled={busy || !observe || isMac}
-						onCheckedChange={(checked) => void save({ observeEnabled: observe, inputEnabled: observe && checked })}
+						onCheckedChange={(checked) =>
+							void save({ observeEnabled: observe, inputEnabled: observe && checked })
+						}
 					/>
 				</SettingRow>
+				{permissions && (
+					<p role="status" className="px-4 pb-3 text-[13px] text-muted-foreground">
+						{access}
+					</p>
+				)}
 				{status !== "ready" && (
 					<div className="flex flex-wrap items-center justify-between gap-2 px-4 pb-3 text-[12px]">
 						{status === "loadFailed" || status === "saveFailed" ? (
-							<span role="alert" className="text-destructive">{t(status)}</span>
+							<span role="alert" className="text-destructive">
+								{t(status)}
+							</span>
 						) : (
-							<span role="status" className="text-muted-foreground">{t(status)}</span>
+							<span role="status" className="text-muted-foreground">
+								{t(status)}
+							</span>
 						)}
 						{status === "loadFailed" && (
 							<Button variant="outline" size="sm" onClick={retry}>
@@ -123,9 +135,7 @@ export function ScreenControlSettings(): JSX.Element {
 				</SettingRow>
 			</SettingSection>
 			{!isMac && (
-				<p className="text-[13px] leading-relaxed text-muted-foreground">
-					{isWindows ? t("windows") : t("linux")}
-				</p>
+				<p className="text-[13px] leading-relaxed text-muted-foreground">{isWindows ? t("windows") : t("linux")}</p>
 			)}
 		</div>
 	);

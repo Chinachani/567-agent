@@ -33,6 +33,7 @@ import {
 import { resolveSidebarSelectionState } from "./sidebar-selection-state";
 import type { BatchProjectEntry, ProjectsPanelModel, ProjectsPanelProps } from "./types";
 import { useSidebarSelectionIntent } from "./useSidebarSelectionIntent";
+import { useSidebarWorkspaceFollow } from "./useSidebarWorkspaceFollow";
 
 const EMPTY_SESSIONS: SessionInfo[] = [];
 
@@ -42,6 +43,7 @@ const EMPTY_SESSIONS: SessionInfo[] = [];
  */
 const activeSessionPathAtom = selectAtom(activeSessionAtom, (session) => session?.sessionPath ?? "");
 const activeSessionCwdAtom = selectAtom(activeSessionAtom, (session) => session?.cwd ?? "");
+const activeSessionOwnerAtom = selectAtom(activeSessionAtom, (session) => session?.listCwd ?? session?.cwd ?? "");
 const pendingSessionPathAtom = selectAtom(pendingSessionOpenAtom, (session) => session?.sessionPath ?? "");
 
 export function useProjectsPanelModel({
@@ -69,6 +71,7 @@ export function useProjectsPanelModel({
 	const activeSessionPathValue = useAtomValue(activeSessionPathAtom);
 	const pendingSessionPath = useAtomValue(pendingSessionPathAtom);
 	const activeSessionCwd = useAtomValue(activeSessionCwdAtom);
+	const sessionOwner = useAtomValue(activeSessionOwnerAtom);
 	const store = useStore();
 	const imCwd = useAtomValue(defaultImConversationCwdAtom);
 	const setActiveSession = useSetAtom(activeSessionAtom);
@@ -84,7 +87,12 @@ export function useProjectsPanelModel({
 		| undefined;
 	const viewerSessionPath = routeParams?.path ? decodeURIComponent(routeParams.path) : "";
 	/** `/project/$cwd` 与 `/new-session/$cwd` 的参数值本身是编码过的（见导航处的 encodeURIComponent）。 */
-	const routeCwd = routeParams?.cwd ? decodeURIComponent(routeParams.cwd) : "";
+	const search = matches[matches.length - 1]?.search as { cwd?: string } | undefined;
+	const routeCwd = routeParams?.cwd
+		? decodeURIComponent(routeParams.cwd)
+		: currentPath === "/new-session"
+			? (search?.cwd ?? "")
+			: "";
 	const routeActiveTeamSessionId =
 		currentPath.startsWith("/agent-teams/") && routeParams?.sessionId
 			? decodeURIComponent(routeParams.sessionId)
@@ -137,9 +145,17 @@ export function useProjectsPanelModel({
 		[setExpandedBatchProjects],
 	);
 
+	const projectRoute =
+		currentPath.startsWith("/project/") ||
+		currentPath.startsWith("/new-session") ||
+		currentPath.startsWith("/external/");
+	const selectedProject = projectRoute ? routeCwd : "";
 	const visibleBatchProjects = useMemo(
-		() => batchProjects.filter((project) => project.tasks.some((task) => task.sessionPath)),
-		[batchProjects],
+		() =>
+			batchProjects.filter(
+				(project) => project.id === selectedProject || project.tasks.some((task) => task.sessionPath),
+			),
+		[batchProjects, selectedProject],
 	);
 
 	const batchAsProjects = useMemo<BatchProjectEntry[]>(
@@ -177,6 +193,20 @@ export function useProjectsPanelModel({
 		if (filter === "all") return visible;
 		return visible.filter((project) => project.type === filter);
 	}, [projects, filter]);
+
+	useSidebarWorkspaceFollow({
+		project: selectedProject,
+		session: settledSelection?.kind === "conversation" ? settledSelection.path : "",
+		sessionOwner: currentPath === "/" ? sessionOwner : "",
+		pendingSession: currentPath === "/" ? pendingSessionPath : "",
+		projects,
+		batchProjects,
+		sessionsMap,
+		defaultCwd: defaultProject?.cwd ?? defaultConversationCwd,
+		imCwd,
+		expandProject,
+		expandBatchProject,
+	});
 
 	const navigateProject = useCallback(
 		(cwd: string) => {

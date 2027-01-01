@@ -2,6 +2,16 @@ package org.agent567.android.ui.chat
 
 private val visibleConversationTags = setOf("output", "message")
 
+/** Keep large replies from consuming every layout pass while typing in the composer. */
+internal fun replyBatchDelay(length: Int, elapsedMs: Long): Long {
+    val floor = when {
+        length >= 50_000 -> 300L
+        length >= 4096 -> 120L
+        else -> 60L
+    }
+    return ((elapsedMs * 2).coerceIn(floor, 300L) - elapsedMs).coerceAtLeast(0L)
+}
+
 /** Normalize CRLF/CR line endings from remote release notes so CommonMark blocks parse cleanly. */
 internal fun normalizeReleaseNotesMarkdown(raw: String): String =
     raw.replace("\r\n", "\n").replace('\r', '\n').trim()

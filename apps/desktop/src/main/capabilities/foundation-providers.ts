@@ -270,7 +270,7 @@ export function registerDesktopFoundationProviders(
 			execute: async ({ namespace, changes, expectedRevision }, context) => {
 				assertNotAborted(context.signal);
 				try {
-					return await commitNamespacedStorage(namespace, changes, expectedRevision);
+					return await commitNamespacedStorage(namespace, changes, expectedRevision, context);
 				} catch (error) {
 					if (error instanceof PluginStorageConflictError) {
 						throw new CapabilityError(CAPABILITY_ERROR_CODES.CONFLICT, error.message);

@@ -28,6 +28,7 @@ import type {
 } from "../../types.js";
 import { parseStreamingJson } from "../../utils/json-parse.js";
 import { createLinkedAbortSignal } from "../../utils/linked-abort-signal.js";
+import { reportedCacheRead } from "../openai-cache-usage.js";
 import { buildBaseOptions } from "../simple-options.js";
 import { emptySseError } from "../sse.js";
 import { type ThinkingTagSegment, ThinkingTagSplitter } from "../thinking-tag-splitter.js";
@@ -376,8 +377,12 @@ function createAssistantMessage(model: Model<"openai-completions">): AssistantMe
 
 function updateUsage(output: AssistantMessage, model: Model<"openai-completions">, chunk: ChatCompletionChunk): void {
 	if (!chunk.usage) return;
-	const reportedCachedTokens = chunk.usage.prompt_tokens_details?.cached_tokens;
-	const cachedTokens = reportedCachedTokens || 0;
+	const reportedCachedTokens = reportedCacheRead(
+		chunk.usage,
+		chunk.usage.prompt_tokens,
+		chunk.usage.prompt_tokens_details?.cached_tokens,
+	);
+	const cachedTokens = reportedCachedTokens ?? 0;
 	const input = (chunk.usage.prompt_tokens || 0) - cachedTokens;
 	// `completion_tokens_details` 与 `prompt_tokens_details` 一样是"细分"而非"附加"：
 	// reasoning_tokens 已经计入 completion_tokens（正如 cached_tokens 已计入

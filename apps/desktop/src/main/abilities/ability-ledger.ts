@@ -11,6 +11,7 @@ import type {
 	MarketplaceSource,
 } from "../../preload/api-types/abilities.js";
 import { ABILITY_LEDGER_SCHEMA_VERSION, migrateAbilityLedgerConfig } from "./ability-ledger-migrations.js";
+import { repositoryOriginSchema } from "./github-install/github-address.js";
 import { MarketplaceSourceStore } from "./open-marketplace/marketplace-source-store.js";
 import {
 	DEFAULT_MARKETPLACE_SOURCE_ID,
@@ -65,6 +66,8 @@ function parseEntry(value: unknown): AbilityLedgerEntry | null {
 		const candidate = entry.origin as Record<string, unknown>;
 		if (candidate.kind === "server") {
 			origin = { kind: "server" };
+		} else if (candidate.kind === "github-repository") {
+			origin = repositoryOriginSchema.safeParse(candidate).data;
 		} else if (
 			candidate.kind === "github-marketplace" &&
 			typeof candidate.marketplace === "string" &&

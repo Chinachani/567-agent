@@ -1,5 +1,7 @@
+import { isSshProjectUri } from "@567agent/ssh-transport/project-uri";
 import type { Project, ProjectType } from "@shared/store/atoms";
 import type { ProjectRowViewProps } from "@vetta-org/theme-ui/project";
+import { useProjectLocationLabel } from "./useProjectLocationLabel";
 
 interface Args {
 	badge?: string;
@@ -32,6 +34,7 @@ export function useProjectRowModel({
 	project,
 	projectType,
 }: Args): ProjectRowViewProps {
+	const locationLabel = useProjectLocationLabel(isSshProjectUri(project.cwd));
 	return {
 		badge,
 		displayName,
@@ -39,7 +42,7 @@ export function useProjectRowModel({
 		hasRunning,
 		isActive,
 		newSessionTitle,
-		projectCwd: project.cwd,
+		projectCwd: locationLabel(project.cwd),
 		projectType,
 		onCollapse: () => onCollapse(project.cwd),
 		onExpand: () => onExpand(project.cwd),

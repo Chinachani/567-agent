@@ -1,12 +1,14 @@
 import type {
 	AbilityInstallOrigin,
 	McpConfigData,
+	McpConfigEdit,
 	McpHttpServerConfigData,
 	McpServerConfigData,
 	McpSseServerConfigData,
 	McpStdioServerConfigData,
 } from "@preload/api.js";
 import type { MarketMcpServer } from "@shared/lib/api";
+import { showToast } from "@shared/store/toast-atoms";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { isRemoteMcpServer, isStdioMcpServer } from "@/shared/mcp-server-kind";
@@ -33,6 +35,8 @@ export type McpEditMode = "visual" | "json";
 export type McpTransportType = "stdio" | "http" | "sse";
 
 export interface McpAbilityInstallOptions {
+	/** Capture the update target before market preparation or the OAuth dialog can yield. */
+	expectedServer?: McpServerConfigData;
 	abilityVersion?: string;
 	origin?: AbilityInstallOrigin;
 	configVersion?: number;
@@ -83,6 +87,7 @@ export interface McpSettingsModel {
 	onUpdateServer: (oldName: string) => Promise<void>;
 	onDeleteServer: (name: string) => Promise<void>;
 	onToggleDisabled: (name: string) => Promise<void>;
+	onSetToolPinned: (name: string, toolName: string, pinned: boolean) => Promise<void>;
 	/** 需要填写密钥时弹出的预设；null 表示对话框关闭 */
 	secretsDialogPreset: BuiltinMcpPreset | null;
 	/** 配置密钥时的已有 env（编辑已添加项） */
@@ -177,6 +182,7 @@ export function useMcpSettingsModel(options?: McpSettingsModelOptions): McpSetti
 	const [saving, setSaving] = useState(false);
 	const [addingServer, setAddingServer] = useState(false);
 	const [editingServer, setEditingServer] = useState<string | null>(null);
+	const editBase = useRef<McpServerConfigData | undefined>(undefined);
 	const [serverForm, setServerForm] = useState<McpServerFormState>({ ...emptyMcpServer });
 	const [jsonText, setJsonText] = useState("");
 	const [jsonError, setJsonError] = useState<string | null>(null);
@@ -224,32 +230,63 @@ export function useMcpSettingsModel(options?: McpSettingsModelOptions): McpSetti
 		setOauthAuthByName(status);
 	}, []);
 
-	useEffect(() => {
-		void window.agent567.mcp.get().then((loadedConfig) => {
-			configRef.current = loadedConfig;
-			setConfig(loadedConfig);
-			setJsonText(JSON.stringify(loadedConfig, null, 2));
-			void refreshOAuthStatus(loadedConfig);
-		});
-	}, [refreshOAuthStatus]);
-
-	const saveConfig = useCallback(
-		async (newConfig: McpConfigData) => {
-			setSaving(true);
-			try {
-				await window.agent567.mcp.set(newConfig);
-				configRef.current = newConfig;
-				setConfig(newConfig);
-				setJsonText(JSON.stringify(newConfig, null, 2));
-				void refreshOAuthStatus(newConfig);
-			} finally {
-				setSaving(false);
-			}
+	const applyConfig = useCallback(
+		(next: McpConfigData) => {
+			configRef.current = next;
+			setConfig(next);
+			setJsonText(JSON.stringify(next, null, 2));
+			void refreshOAuthStatus(next);
 		},
 		[refreshOAuthStatus],
 	);
 
+	useEffect(() => {
+		void window.agent567.mcp.get().then(applyConfig);
+	}, [applyConfig]);
+
+	const saveEdit = useCallback(
+		async (edit: McpConfigEdit) => {
+			setSaving(true);
+			try {
+				applyConfig(await window.agent567.mcp.edit(edit));
+			} catch (error) {
+				if (error instanceof Error && error.message.includes("MCP_EDIT_CONFLICT")) {
+					throw new Error(t("mcpPresets.editConflict"));
+				}
+				throw error;
+			} finally {
+				setSaving(false);
+			}
+		},
+		[applyConfig, t],
+	);
+
+	const saveConfig = useCallback(
+		async (next: McpConfigData) => {
+			if (!config) return;
+			try {
+				await saveEdit({ before: config.mcpServers, after: next.mcpServers });
+			} catch (error) {
+				showToast({ variant: "error", message: String(error) });
+			}
+		},
+		[config, saveEdit],
+	);
+
+	const handleSetToolPinned = useCallback(
+		async (name: string, toolName: string, pinned: boolean) => {
+			setSaving(true);
+			try {
+				applyConfig(await window.agent567.mcp.setToolPinned(name, toolName, pinned));
+			} finally {
+				setSaving(false);
+			}
+		},
+		[applyConfig],
+	);
+
 	const closeEditor = useCallback(() => {
+		editBase.current = undefined;
 		setEditingServer(null);
 		setServerForm({ ...emptyMcpServer });
 	}, []);
@@ -280,24 +317,20 @@ export function useMcpSettingsModel(options?: McpSettingsModelOptions): McpSetti
 				},
 				secretValues,
 			);
-			const existing = config.mcpServers[targetName];
-			const merged =
-				secretsDialogMode === "configure" && existing
-					? {
-							...next,
-							disabled: existing.disabled,
-							autoApprove: existing.autoApprove,
-							startupTimeout: existing.startupTimeout,
-							debug: existing.debug,
-						}
-					: next;
-			const nextConfig = {
-				...config,
-				mcpServers: {
-					...config.mcpServers,
-					[targetName]: merged,
-				},
-			};
+			const existing = options?.expectedServer;
+			if (secretsDialogMode === "configure" && !existing) throw new Error(t("mcpPresets.editConflict"));
+			const before = existing ? { [targetName]: existing } : {};
+			const merged = existing
+				? {
+						...next,
+						disabled: existing.disabled,
+						autoApprove: existing.autoApprove,
+						pinnedTools: existing.pinnedTools,
+						startupTimeout: existing.startupTimeout,
+						debug: existing.debug,
+					}
+				: next;
+			const after = { [targetName]: merged };
 
 			// OAuth 首次添加：先浏览器授权成功，再写入 mcp.json，避免列表提前显示「已添加」
 			if (presetUsesOAuth(preset) && secretsDialogMode === "add" && next.type === "http") {
@@ -306,13 +339,7 @@ export function useMcpSettingsModel(options?: McpSettingsModelOptions): McpSetti
 				setSecretsDialogAuthorizing(true);
 				setOauthBusyName(targetName);
 				try {
-					await window.agent567.mcp.login(targetName, {
-						url: next.url,
-						oauthClientId: next.oauthClientId,
-						oauthDeviceFlow: next.oauthDeviceFlow,
-						oauthScopes: next.oauthScopes,
-					});
-					await saveConfig(nextConfig);
+					await saveEdit({ mode: "oauth", before, after });
 					await recordAbilityInstall(targetName, options);
 					recordSettingsUsage({
 						tab: "mcp",
@@ -332,8 +359,8 @@ export function useMcpSettingsModel(options?: McpSettingsModelOptions): McpSetti
 					setSecretsDialogInitial(undefined);
 					setSecretsDialogTargetName(null);
 					setSecretsDialogMode("add");
+					pendingAbilityInstallRef.current = undefined;
 				} catch (error) {
-					console.error("[mcp] OAuth login failed:", error);
 					setSecretsDialogError(
 						error instanceof Error && error.message.trim() ? error.message : t("mcpPresets.authFailed"),
 					);
@@ -347,7 +374,7 @@ export function useMcpSettingsModel(options?: McpSettingsModelOptions): McpSetti
 
 			setBusyPresetName(preset.name);
 			try {
-				await saveConfig(nextConfig);
+				await saveEdit({ before, after });
 				await recordAbilityInstall(targetName, options);
 				recordSettingsUsage({
 					tab: "mcp",
@@ -360,7 +387,7 @@ export function useMcpSettingsModel(options?: McpSettingsModelOptions): McpSetti
 				setBusyPresetName(null);
 			}
 		},
-		[closeSecretsDialog, recordAbilityInstall, saveConfig, secretsDialogMode, secretsDialogTargetName, t],
+		[closeSecretsDialog, recordAbilityInstall, saveEdit, secretsDialogMode, secretsDialogTargetName, t],
 	);
 
 	const authorizeOAuth = useCallback(
@@ -394,34 +421,37 @@ export function useMcpSettingsModel(options?: McpSettingsModelOptions): McpSetti
 	const handleAddServer = useCallback(async () => {
 		if (!config || !isMcpFormValid(serverForm)) return;
 		const name = serverForm.name.trim();
-		await saveConfig({
-			...config,
-			mcpServers: {
-				...config.mcpServers,
-				[name]: formToServer(serverForm),
-			},
-		});
+		try {
+			await saveEdit({ before: {}, after: { [name]: formToServer(serverForm) } });
+		} catch (error) {
+			showToast({ variant: "error", message: String(error) });
+			return;
+		}
 		setAddingServer(false);
 		setServerForm({ ...emptyMcpServer });
 		recordSettingsUsage({ tab: "mcp", action: "added", target: "server", value: serverForm.transport });
-	}, [config, saveConfig, serverForm]);
+	}, [config, saveEdit, serverForm]);
 
 	const handleUpdateServer = useCallback(
 		async (oldName: string) => {
 			if (!config || !isMcpFormValid(serverForm)) return;
-			const existing = config.mcpServers[oldName];
-			if (existing && isBuiltinMcpServer(oldName, existing)) return;
-			const newServers = { ...config.mcpServers };
+			const existing = editBase.current;
+			if (!existing || isBuiltinMcpServer(oldName, existing)) return;
 			const name = serverForm.name.trim();
-			if (oldName !== name) {
-				delete newServers[oldName];
+			try {
+				await saveEdit({
+					before: { [oldName]: existing },
+					after: { [name]: formToServer(serverForm) },
+					mode: oldName === name ? undefined : "rename",
+				});
+			} catch (error) {
+				showToast({ variant: "error", message: String(error) });
+				return;
 			}
-			newServers[name] = formToServer(serverForm);
-			await saveConfig({ ...config, mcpServers: newServers });
 			closeEditor();
 			recordSettingsUsage({ tab: "mcp", action: "updated", target: "server", value: serverForm.transport });
 		},
-		[closeEditor, config, saveConfig, serverForm],
+		[closeEditor, config, saveEdit, serverForm],
 	);
 
 	const addBuiltinServer = useCallback(
@@ -452,6 +482,7 @@ export function useMcpSettingsModel(options?: McpSettingsModelOptions): McpSetti
 			if (!server) return;
 			const preset = providedPreset ?? matchBuiltinMcpPreset(name, server);
 			if (!preset?.secrets?.length) return;
+			pendingAbilityInstallRef.current = { expectedServer: server };
 			setSecretsDialogMode("configure");
 			setSecretsDialogTargetName(name);
 			setSecretsDialogInitial(existingSecretValues(preset, server));
@@ -467,8 +498,11 @@ export function useMcpSettingsModel(options?: McpSettingsModelOptions): McpSetti
 				setSecretsDialogError(t("mcpPresets.requiredConnectionParams"));
 				return;
 			}
-			await writeBuiltinPreset(secretsDialogPreset, values, pendingAbilityInstallRef.current);
-			pendingAbilityInstallRef.current = undefined;
+			try {
+				await writeBuiltinPreset(secretsDialogPreset, values, pendingAbilityInstallRef.current);
+			} catch (error) {
+				setSecretsDialogError(error instanceof Error ? error.message : String(error));
+			}
 		},
 		[secretsDialogPreset, t, writeBuiltinPreset],
 	);
@@ -499,16 +533,10 @@ export function useMcpSettingsModel(options?: McpSettingsModelOptions): McpSetti
 							},
 							values,
 						);
-			await saveConfig({
-				...current,
-				mcpServers: {
-					...current.mcpServers,
-					[name]: next,
-				},
-			});
+			await saveEdit({ before: { [name]: existing }, after: { [name]: next } });
 			recordSettingsUsage({ tab: "mcp", action: "updated", target: "managed-runtime-parameters", value: name });
 		},
-		[saveConfig, t],
+		[saveEdit, t],
 	);
 
 	const addRemoteServer = useCallback(
@@ -516,38 +544,33 @@ export function useMcpSettingsModel(options?: McpSettingsModelOptions): McpSetti
 			const config = configRef.current;
 			if (!config) return;
 			// 升级/重加时按字段合并，保留用户本地填的密钥、headers、停用与自动批准状态
-			const merged = mergeMarketServer(config.mcpServers[server.name], marketToServer(server));
-			const newServers = { ...config.mcpServers, [server.name]: merged };
-			await saveConfig({ ...config, mcpServers: newServers });
+			const existing = options ? options.expectedServer : config.mcpServers[server.name];
+			const merged = mergeMarketServer(existing, marketToServer(server));
+			await saveEdit({ before: existing ? { [server.name]: existing } : {}, after: { [server.name]: merged } });
 			await recordAbilityInstall(server.name, options);
 			recordSettingsUsage({ tab: "mcp", action: "added", target: "market-server" });
 		},
-		[recordAbilityInstall, saveConfig],
+		[recordAbilityInstall, saveEdit],
 	);
 
 	const removeServer = useCallback(
 		async (name: string) => {
 			const config = configRef.current;
 			if (!config) return;
-			const newServers = { ...config.mcpServers };
 			const existing = config.mcpServers[name];
-			delete newServers[name];
-			// 删除配置时一并清掉 OAuth 凭证，避免残留 token
-			if (existing && serverUsesOAuth(name, existing)) {
-				try {
-					await window.agent567.mcp.logout(name);
-				} catch {
-					// best-effort
-				}
-			}
-			await saveConfig({ ...config, mcpServers: newServers });
+			if (!existing) return;
+			await saveEdit({
+				before: { [name]: existing },
+				after: {},
+				mode: serverUsesOAuth(name, existing) ? "removeOAuth" : undefined,
+			});
 			if (editingServer === name) {
 				setEditingServer(null);
 				setServerForm({ ...emptyMcpServer });
 			}
 			recordSettingsUsage({ tab: "mcp", action: "deleted", target: "server" });
 		},
-		[editingServer, saveConfig],
+		[editingServer, saveEdit],
 	);
 
 	const handleToggleDisabled = useCallback(
@@ -556,16 +579,13 @@ export function useMcpSettingsModel(options?: McpSettingsModelOptions): McpSetti
 			if (!config) return;
 			const server = config.mcpServers[name];
 			if (!server) return;
-			await saveConfig({
-				...config,
-				mcpServers: {
-					...config.mcpServers,
-					[name]: { ...server, disabled: !server.disabled },
-				},
+			await saveEdit({
+				before: { [name]: server },
+				after: { [name]: { ...server, disabled: !server.disabled } },
 			});
 			recordSettingsUsage({ tab: "mcp", action: server.disabled ? "enabled" : "disabled", target: "server" });
 		},
-		[saveConfig],
+		[saveEdit],
 	);
 
 	const toggleEditServer = useCallback(
@@ -579,6 +599,7 @@ export function useMcpSettingsModel(options?: McpSettingsModelOptions): McpSetti
 				closeEditor();
 				return;
 			}
+			editBase.current = server;
 			setServerForm(serverToForm(name, server));
 			setEditingServer(name);
 			setAddingServer(false);
@@ -603,15 +624,15 @@ export function useMcpSettingsModel(options?: McpSettingsModelOptions): McpSetti
 
 	const handleJsonSave = useCallback(async () => {
 		const parsed = parseJsonConfig(jsonText);
-		if (!parsed) return;
+		if (!parsed || !config) return;
 		try {
 			setJsonError(null);
-			await saveConfig(parsed);
+			await saveEdit({ mode: "json", before: config.mcpServers, after: parsed.mcpServers });
 			recordSettingsUsage({ tab: "mcp", action: "saved", target: "json-config" });
 		} catch (error) {
 			setJsonError(t("jsonSaveError", { msg: error instanceof Error ? error.message : String(error) }));
 		}
-	}, [jsonText, parseJsonConfig, saveConfig, t]);
+	}, [config, jsonText, parseJsonConfig, saveEdit, t]);
 
 	const handleAddServersFromJson = useCallback(async (): Promise<boolean> => {
 		if (!config) return false;
@@ -622,10 +643,7 @@ export function useMcpSettingsModel(options?: McpSettingsModelOptions): McpSetti
 			return false;
 		}
 		try {
-			await saveConfig({
-				...config,
-				mcpServers: { ...config.mcpServers, ...parsed.mcpServers },
-			});
+			await saveEdit({ before: {}, after: parsed.mcpServers });
 			setJsonError(null);
 			setAddingServer(false);
 			setMode("visual");
@@ -640,7 +658,7 @@ export function useMcpSettingsModel(options?: McpSettingsModelOptions): McpSetti
 			setJsonError(t("jsonSaveError", { msg: error instanceof Error ? error.message : String(error) }));
 			return false;
 		}
-	}, [config, jsonText, parseJsonConfig, saveConfig, t]);
+	}, [config, jsonText, parseJsonConfig, saveEdit, t]);
 
 	const handleModeSwitch = useCallback((newMode: McpEditMode) => {
 		setMode(newMode);
@@ -694,6 +712,7 @@ export function useMcpSettingsModel(options?: McpSettingsModelOptions): McpSetti
 		onUpdateServer: handleUpdateServer,
 		onDeleteServer: removeServer,
 		onToggleDisabled: handleToggleDisabled,
+		onSetToolPinned: handleSetToolPinned,
 		onAddBuiltinServer: addBuiltinServer,
 		onConfigureBuiltinSecrets: configureBuiltinSecrets,
 		onCloseSecretsDialog: closeSecretsDialog,
@@ -809,8 +828,7 @@ function formToServer(form: McpServerFormState): McpServerConfigData {
 }
 
 /**
- * 市场 MCP 落盘后补记安装台账（ADR-0049）。mcp.json 由本模块整份覆写，
- * 主进程侧的 upsert 不在这条路径上，故显式补记，否则「可更新」永远不会出现。
+ * 市场 MCP 增量保存成功后补记安装台账（ADR-0049）。
  */
 async function recordMcpAbilityInstall(name: string, options: McpAbilityInstallOptions | undefined): Promise<void> {
 	if (!options?.abilityVersion?.trim()) return;
@@ -833,6 +851,7 @@ function mergeMarketServer(existing: McpServerConfigData | undefined, next: McpS
 	const localOnly = {
 		...(existing.disabled === undefined ? {} : { disabled: existing.disabled }),
 		...(existing.autoApprove === undefined ? {} : { autoApprove: [...existing.autoApprove] }),
+		...(existing.pinnedTools === undefined ? {} : { pinnedTools: [...existing.pinnedTools] }),
 		...(existing.resourceScope === undefined ? {} : { resourceScope: existing.resourceScope }),
 	};
 	if (isRemoteMcpServer(existing) && isRemoteMcpServer(next) && existing.type === next.type) {

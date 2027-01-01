@@ -9,10 +9,10 @@ export function register567ApiIpc(owner?: WebContents): () => void {
 	const service = NewApiService.getInstance();
 	if (owner) {
 		let reader: Promise<ReturnType<typeof createLocalUsageReader>> | undefined;
-		ipcMain.handle("agent567:usage:local", async (event) => {
+		ipcMain.handle("agent567:usage:local", async (event, refresh: unknown) => {
 			assertTrustedMainRenderer(event, owner);
 			reader ??= import("../conversations/local-usage-log.js").then((module) => module.createLocalUsageReader());
-			const data = await (await reader).list();
+			const data = await (await reader).list(refresh === true);
 			const groups = await service.getUsageGroupNames();
 			return { ...data, rows: data.rows.map((row) => ({ ...row, group: groups.get(row.provider) })) };
 		});
@@ -33,9 +33,14 @@ export function register567ApiIpc(owner?: WebContents): () => void {
 			assertTrustedMainRenderer(event, owner);
 			return service.readSiteUsage(query);
 		});
-		ipcMain.handle("agent567:usage:billed", (event) => {
+		ipcMain.handle("agent567:usage:billed", (event, year: unknown) => {
 			assertTrustedMainRenderer(event, owner);
-			return service.readBilledUsage();
+			if (
+				year !== undefined &&
+				(typeof year !== "number" || !Number.isInteger(year) || year < 2000 || year > new Date().getFullYear())
+			)
+				throw new Error("Invalid billing year");
+			return service.readBilledUsage(year);
 		});
 		ipcMain.handle("vetta:567api:sync-latest-models", (event) => {
 			assertTrustedMainRenderer(event, owner);

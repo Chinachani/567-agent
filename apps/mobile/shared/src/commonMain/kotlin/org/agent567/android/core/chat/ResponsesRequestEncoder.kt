@@ -78,17 +78,39 @@ object ResponsesRequestEncoder {
             }
         })
         (chatRequest["tools"] as? JsonArray)?.let { tools ->
-            put("tools", buildJsonArray { tools.forEach { value ->
-                val function = value.jsonObject.getValue("function").jsonObject
-                add(buildJsonObject {
-                    put("type", "function")
-                    function.forEach { (key, field) -> put(key, field) }
-                    // The existing optional action argument is intentionally non-strict.
-                    put("strict", false)
-                })
-            } })
-            chatRequest["tool_choice"]?.let { put("tool_choice", it) }
+            put("tools", buildJsonArray {
+                tools.forEach { value ->
+                    val function = functionDeclaration(value.jsonObject)
+                    add(buildJsonObject {
+                        put("type", "function")
+                        put("name", function.getValue("name"))
+                        function["description"]?.let { put("description", it) }
+                        function["parameters"]?.let { put("parameters", it) }
+                        // The existing optional action argument is intentionally non-strict.
+                        put("strict", false)
+                    })
+                }
+            })
+            chatRequest["tool_choice"]?.let { choice ->
+                if (choice is JsonObject && choice["type"] == JsonPrimitive("function")) {
+                    put("tool_choice", buildJsonObject {
+                        put("type", "function")
+                        put("name", functionDeclaration(choice).getValue("name"))
+                    })
+                } else {
+                    put("tool_choice", choice)
+                }
+            }
         }
+    }
+
+    private fun functionDeclaration(value: JsonObject): JsonObject {
+        val directName = value["name"] as? JsonPrimitive
+        if (directName?.isString == true && directName.content.isNotBlank()) return value
+        val nested = value.getValue("function").jsonObject
+        val name = nested["name"] as? JsonPrimitive
+        require(name?.isString == true && name.content.isNotBlank()) { "Missing function name" }
+        return nested
     }
 
     private fun encodeMessageItem(role: ChatRole, parts: List<ChatContentPart>): JsonObject = buildJsonObject {

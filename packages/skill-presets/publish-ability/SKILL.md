@@ -30,6 +30,13 @@ the built-in `vetta` MCP server. It is always available and needs no setup.
    | `mcp` | One entry in the user's `mcp.json` | none — config only |
    | `bundle` | A named group of already-published abilities | none — references only |
 
+   For a plugin created with plugin-workbench, use the checked output in
+   `release/{id}-{version}.567plugin`. Keep that file for desktop installation or a GitHub
+   Release. For the cloud uploader, make a byte-identical copy with a fresh `.zip` filename
+   and use that copy as `package_path`. Verify the root manifest and the version before the
+   dry run. Share the proposed destination and files with the user and get explicit approval
+   before uploading or publishing.
+
 2. **Source `detail` from the package. Do not invent it.** `name`, `description`, `author`, and
    `content` are all required and the submission is rejected without them. Read `plugin.json`
    (`name`/`description`/`author`), `SKILL.md` frontmatter, `README.md`, `LICENSE`. Ask the user

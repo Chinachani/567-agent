@@ -5,12 +5,7 @@ import {
 	getFileExplorerEntryNameIssue,
 	type FileExplorerEntryNameIssue,
 } from "@/preload/file-explorer-entry-name";
-import type {
-	FileExplorerEntryKind,
-	FileTransferAction,
-	FileTransferConflictPolicy,
-	FileTransferPlan,
-} from "@preload/fs-types";
+import type { FileExplorerEntryKind, FileTransferConflictPolicy, FileTransferPlan } from "@preload/fs-types";
 import { useNarrowScreen } from "@shared/hooks/useNarrowScreen";
 import { isWindows } from "@shared/lib/platform";
 import { isSubPath, pathBasename, pathDirname } from "@shared/lib/utils";
@@ -53,7 +48,7 @@ import { FileTree } from "../components/FileTree";
 import { FileExplorerSettings } from "../components/FileExplorerSettings";
 import { type FileExplorerClipboard, resolvePasteDirectory } from "../services/clipboard";
 import { resolveCreateParentDirectory } from "../services/create-entry";
-import { isProjectInternalDrop } from "../services/file-drop";
+import { useFileTreeMove } from "./useFileTreeMove";
 import { sortFileExplorerActions } from "../services/plugin-contributions";
 import { cacheAppFileDragIcons } from "../services/rasterize-app-file-icon";
 import { useFileExplorerSelection } from "./useFileExplorerSelection";
@@ -77,7 +72,7 @@ export function useFilesPanelModel(cwd?: string | null): FilesPanelViewProps {
 		collapseAll,
 		renameEntry,
 		deleteEntry,
-		moveEntry,
+		refreshMoves,
 		refreshDir,
 		revealPath,
 	} = useFileTree(cwd);
@@ -103,6 +98,7 @@ export function useFilesPanelModel(cwd?: string | null): FilesPanelViewProps {
 	const [deleteTargets, setDeleteTargets] = useState<FsEntry[] | null>(null);
 	const [errorToast, setErrorToast] = useState<string | null>(null);
 	const [transferPlan, setTransferPlan] = useState<FileTransferPlan | null>(null);
+	const dropRequest = useRef(0);
 	const [transferBusy, setTransferBusy] = useState(false);
 	const transferBusyRef = useRef(false);
 	const [conflictPolicy, setConflictPolicy] = useState<FileTransferConflictPolicy>("keep-both");
@@ -214,6 +210,8 @@ export function useFilesPanelModel(cwd?: string | null): FilesPanelViewProps {
 		setCreatingEntry(null);
 		setContextMenu(null);
 		setClipboard(null);
+		dropRequest.current++;
+		setTransferPlan(null);
 	}, [rootDir, setContextMenu]);
 
 	const getCreateNameError = useCallback(
@@ -335,17 +333,6 @@ export function useFilesPanelModel(cwd?: string | null): FilesPanelViewProps {
 	}, [narrow, previewCtx, rootDir, previewAvailable, cache, setPreview]);
 
 	useEffect(() => {
-		function handleMove(e: Event) {
-			const { srcPath, destDir } = (e as CustomEvent).detail as { srcPath: string; destDir: string };
-			void moveEntry(srcPath, destDir).catch((err: unknown) => {
-				setErrorToast(err instanceof Error ? err.message : t("fileExplorer.moveFailed"));
-			});
-		}
-		window.addEventListener("vetta:file-move", handleMove);
-		return () => window.removeEventListener("vetta:file-move", handleMove);
-	}, [moveEntry, t]);
-
-	useEffect(() => {
 		if (!errorToast) return;
 		const timer = setTimeout(() => setErrorToast(null), 3000);
 		return () => clearTimeout(timer);
@@ -382,42 +369,33 @@ export function useFilesPanelModel(cwd?: string | null): FilesPanelViewProps {
 		[setContextMenu],
 	);
 
-	const onFileMove = useCallback(
-		(srcPaths: readonly string[], destDir: string) => {
-			void (async () => {
-				for (const srcPath of srcPaths) {
-					try {
-						await moveEntry(srcPath, destDir);
-					} catch (err: unknown) {
-						setErrorToast(err instanceof Error ? err.message : t("fileExplorer.moveFailed"));
-						break;
-					}
-				}
-			})();
-		},
-		[moveEntry, t],
-	);
+	const onFileMove = useFileTreeMove(rootDir, refreshMoves);
 
 	const onExternalDrop = useCallback(
 		(files: readonly File[], destinationDirectory: string) => {
-			if (!rootDir || files.length === 0) return;
-			const paths = files.map((file) => window.agent567.fs.pathForFile(file)).filter(Boolean);
-			if (isProjectInternalDrop(paths, rootDir)) {
-				onFileMove(paths, destinationDirectory);
+			if (!rootDir || files.length === 0 || transferBusyRef.current) return;
+			const request = ++dropRequest.current;
+			if (rootDir.startsWith("ssh://") || files.some((file) => !window.agent567.fs.pathForFile(file))) {
+				setErrorToast(t("fileExplorer.transfer.prepareFailed"));
 				return;
 			}
 			void window.agent567.fs
 				.prepareDrop(files, destinationDirectory)
 				.then((plan) => {
+					if (!mountedRef.current || request !== dropRequest.current) {
+						void window.agent567.fs.cancelDrop(plan.id);
+						return;
+					}
 					setConflictPolicy("keep-both");
 					setTransferPlan(plan);
 				})
 				.catch((error: unknown) => {
+					if (!mountedRef.current || request !== dropRequest.current) return;
 					console.warn("[file-explorer] prepare drop failed", error);
 					setErrorToast(t("fileExplorer.transfer.prepareFailed"));
 				});
 		},
-		[onFileMove, rootDir, t],
+		[rootDir, t],
 	);
 
 	const onNativeDragStart = useCallback((paths: readonly string[]) => {
@@ -442,7 +420,6 @@ export function useFilesPanelModel(cwd?: string | null): FilesPanelViewProps {
 
 	const cancelTransfer = useCallback(() => {
 		if (!transferPlan || transferBusyRef.current) return;
-		void window.agent567.fs.cancelDrop(transferPlan.id);
 		setTransferPlan(null);
 	}, [transferPlan]);
 
@@ -453,12 +430,12 @@ export function useFilesPanelModel(cwd?: string | null): FilesPanelViewProps {
 	}, [transferPlan]);
 
 	const commitTransfer = useCallback(
-		async (action: FileTransferAction) => {
+		async () => {
 			if (!transferPlan || transferBusyRef.current) return;
 			transferBusyRef.current = true;
 			setTransferBusy(true);
 			try {
-				const result = await window.agent567.fs.commitDrop(transferPlan.id, action, conflictPolicy);
+				const result = await window.agent567.fs.commitDrop(transferPlan.id, "copy", conflictPolicy);
 				const failures = result.items.filter((item) => item.status === "failed");
 				if (failures.length > 0) {
 					setErrorToast(t("fileExplorer.transfer.failedCount", { count: failures.length }));
@@ -780,7 +757,7 @@ export function useFilesPanelModel(cwd?: string | null): FilesPanelViewProps {
 			conflictPolicy={conflictPolicy}
 			busy={transferBusy}
 			onConflictPolicyChange={setConflictPolicy}
-			onConfirm={(action) => void commitTransfer(action)}
+			onConfirm={() => void commitTransfer()}
 			onCancel={cancelTransfer}
 		/>
 	) : null;

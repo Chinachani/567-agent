@@ -13,7 +13,7 @@ import "./shared/host-api";
 import "./styles.css";
 
 initializeViteHmrDiagnostics();
-initializeRendererErrorMonitoring("main");
+if (!window.agent567.window.isSessionViewer) initializeRendererErrorMonitoring("main");
 
 // 在首个 React 节点挂载前同步恢复持久化主题与光标，保证窗口首次可见时已使用实际设计令牌。
 applyPlatformAttribute();
@@ -38,7 +38,10 @@ function BootLoadingScreen(): JSX.Element {
 
 	useEffect(() => {
 		const dispose = window.agent567.appLifecycle.onBootProgress(setProgress);
-		void window.agent567.appLifecycle.getBootProgress().then(setProgress).catch(() => {});
+		void window.agent567.appLifecycle
+			.getBootProgress()
+			.then(setProgress)
+			.catch(() => {});
 		return dispose;
 	}, []);
 
@@ -46,7 +49,8 @@ function BootLoadingScreen(): JSX.Element {
 		<AppBootLoadingView
 			progress={progress}
 			onRetry={() => {
-				void window.agent567.appLifecycle.retryBootMigrations();
+				if (window.agent567.window.isSessionViewer) window.location.reload();
+				else void window.agent567.appLifecycle.retryBootMigrations();
 			}}
 		/>
 	);
@@ -58,7 +62,7 @@ root.render(<BootLoadingScreen />);
 const bootPaintedPromise = new Promise<void>((resolve) => {
 	requestAnimationFrame(() => {
 		requestAnimationFrame(() => {
-			window.agent567.appLifecycle.reportRendererBootPainted();
+			if (!window.agent567.window.isSessionViewer) window.agent567.appLifecycle.reportRendererBootPainted();
 			resolve();
 		});
 	});

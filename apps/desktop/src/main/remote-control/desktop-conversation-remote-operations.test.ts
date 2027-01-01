@@ -575,10 +575,11 @@ describe("DesktopConversationRemoteOperations", () => {
 				});
 				subscriber?.({
 					type: "usage.update",
-					input: 100,
+					input: 70,
 					output: 25,
-					cacheRead: 0,
-					cacheWrite: 0,
+					cacheRead: 20,
+					cacheWrite: 10,
+					cacheUsageReporting: "read-write",
 					costTotal: 0,
 					contextPercent: 12,
 					contextWindow: 1000,
@@ -622,7 +623,10 @@ describe("DesktopConversationRemoteOperations", () => {
 			})),
 			{ type: "state", payload: { state: "retrying", attempt: 1, maxAttempts: 2 } },
 			{ type: "state", payload: { state: "compacting" } },
-			{ type: "state", payload: { state: "usage", input: 100, output: 25, total: 125, contextPercent: 12 } },
+			{
+				type: "state",
+				payload: { state: "usage", input: 100, output: 25, total: 125, cachedTokens: 20, contextPercent: 12 },
+			},
 			{ type: "state", payload: { state: "completed", stopReason: "stop" } },
 		]);
 	});

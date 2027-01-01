@@ -113,6 +113,32 @@ describe("remote desktop host negotiation", () => {
 		host.close();
 	});
 
+	it("announces only changed capabilities and ignores delayed input after channel loss", async () => {
+		const peer = fakePeerConnection();
+		const input = vi.fn();
+		const onInputClosed = vi.fn();
+		const host = new RemoteDesktopHost(
+			{ sessionId: "session", createPeerConnection: () => peer.connection },
+			() => {},
+			input,
+		);
+		await host.start(fakeStream(), { onInputClosed });
+		peer.channel.onopen?.(new Event("open"));
+		host.setInputEnabled(true);
+		host.setInputEnabled(true, "relative");
+		host.setInputEnabled(true, "relative");
+		expect(peer.channel.send).toHaveBeenCalledTimes(2);
+		peer.channel.onclose?.(new Event("close"));
+		peer.channel.onmessage?.(
+			new MessageEvent("message", { data: JSON.stringify({ type: "text", sequence: 1, text: "#" }) }),
+		);
+		host.setInputEnabled(false);
+		expect(input).not.toHaveBeenCalled();
+		expect(onInputClosed).toHaveBeenCalledOnce();
+		expect(peer.channel.send).toHaveBeenCalledTimes(2);
+		host.close();
+	});
+
 	it("tunes the negotiated sender from viewport feedback without enabling remote input", async () => {
 		const peer = fakePeerConnection();
 		const params: RTCRtpSendParameters = {

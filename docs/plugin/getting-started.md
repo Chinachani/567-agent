@@ -194,6 +194,8 @@ export default definePlugin({
 
 > **顶层禁用共享依赖（含 JSX）**：MF 的 react / jsx-runtime 是异步填充的，bootstrap 完成前为 `undefined`。模块顶层写 `const ICON = <svg/>` 会在求值时抛 `TypeError: ... is not a function`，整个插件加载失败。把这类 JSX 放进 `activate()` 或组件函数体内。详见 [styling-and-pitfalls.md](./styling-and-pitfalls.md)。
 
+`cleanup` 或 `deactivate()` 需要保存用户状态时，请在返回前等待写入完成。567 Agent 2.0.3 起，停用或卸载时旧实例最多有 5 秒可读写本插件的私有文件，限于已授予的 `storage.read` 和 `storage.write` 权限。撤权、关闭实例、重新启用或重装会提前结束保存窗口。大文件、Blob 和需要宿主参与的操作请在正常使用期间完成。
+
 ## 6. 构建与打包
 
 ```bash
@@ -203,6 +205,7 @@ bunx vite build      # 产出 dist/（mf-manifest.json + remoteEntry.js + style.
 发布需要一个 **`.567plugin` 插件包**。它使用 ZIP 容器，根目录放 `plugin.json`，其下 `dist/`。两种方式：
 
 - **自动**：`vettaPluginFederation({ ..., package: true })`，`vite build` 后自动产出 `release/<id>-<version>.567plugin`（打包 `plugin.json` + `dist/` + 清单声明的 `styles` / `agent.promptPaths` / `agent.skillPaths`；存在 `ability.json` 时也打包它和 `presentation/`）。
+- 从 `@vetta-org/plugin-vite` 0.2.6 起，插件根目录的 `README.md` 与 `README.zh-CN.md`、`README.en.md` 等语言版本也随包分发。仅收录普通文件，缺少说明文档时照常打包。
 - 命令辅助资源可放在 `scripts/` 或 `agent/cli/`，后者从 `@vetta-org/plugin-vite` 0.2.5 起随包保留。构建时先生成这些文件；目录中不要放凭据或仅供开发使用的文件。打包不会自动授予执行权限，运行仍使用原有命令权限与宿主校验。
 - **手动**：自行用 ZIP 容器打包 `plugin.json` 与 `dist/`，并使用 `.567plugin` 扩展名：
 
@@ -220,6 +223,8 @@ bunx vite build      # 产出 dist/（mf-manifest.json + remoteEntry.js + style.
 
 > 归档根目录必须有 `plugin.json`，或只含**一个**顶层文件夹、`plugin.json` 在其中。
 > 能力详情是可选的；需要 showcase、功能网格、图片或长篇 Markdown 时见 [ability-details.md](./ability-details.md)。
+
+`@vetta-org/plugin-cli` 0.1.9 起，新建工程包含 `.github/workflows/release-plugin.yml`。把工程放在 GitHub 仓库根目录，提交 npm 锁文件，确认 `plugin.json` 与 `package.json` 版本一致，再推送对应的 `v<版本>` 标签。例如 `v0.1.0-preview.1` 会创建预发布。工作流先检查版本、类型和清单，再构建并把插件包附到 GitHub Release。版本不符时构建停止。旧工程可以单独复制这份工作流。
 
 GitHub 能力市场有两种分发合同：schema v1/v2 从 `source.path` 目录直接安装，
 所以该目录必须包含构建后的 `dist/`；schema v3 从 `releases[]` 指向的固定 `.567plugin`

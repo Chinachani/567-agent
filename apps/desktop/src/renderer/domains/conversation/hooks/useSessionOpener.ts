@@ -547,7 +547,9 @@ export function useSessionOpener(): SessionOpenerController {
 				setCurrentUnsubscribe(unsubscribeFn);
 				subscribed = true;
 				perfSendMark("open-session-ready", interactionId);
-				if (cachedKey) setLastActiveSession({ cwd: createResult.listCwd ?? cwd, sessionPath: cachedKey });
+				if (cachedKey && !window.agent567.window?.isSessionWindow) {
+					setLastActiveSession({ cwd: createResult.listCwd ?? cwd, sessionPath: cachedKey });
+				}
 				// 只派发首条 Prompt，绝不等它跑完：session.prompt 的 IPC 要到整轮 turn
 				// 结束（或用户暂停）才 resolve。一旦 await，下面的 getState 回填
 				// （scenario / activeToolNames / 上下文用量 / 工作模式）和本次过渡的收尾

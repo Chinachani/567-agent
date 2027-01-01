@@ -263,7 +263,7 @@ export function FrameSizePanel({
 					{category.orientable ? <OrientationToggle value={orientation} onChange={setOrientation} /> : null}
 				</div>
 			</div>
-			<div role="tabpanel" className="flex min-h-0 flex-1 items-stretch gap-2 overflow-x-auto px-3 py-3">
+			<div role="tabpanel" data-vetd-wheel="horizontal" className="flex min-h-0 flex-1 items-stretch gap-2 overflow-x-auto px-3 py-3">
 				{category.presets.map((preset) => {
 					const size = presetSize(category, preset, orientation);
 					// 改尺寸模式下，与目标 frame 当前尺寸一致的那张卡标出来。

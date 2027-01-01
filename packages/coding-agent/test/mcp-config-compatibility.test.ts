@@ -65,7 +65,21 @@ describe("MCP config compatibility", () => {
 		}
 	});
 
+	it("round trips per-server pins through file loading without granting auto approval", async () => {
+		const fixture = await createFixture();
+		const config = {
+			mcpServers: {
+				local: { command: "demo", pinnedTools: ["find_doc"] },
+				remote: { type: "http", url: "https://example.test/mcp", pinnedTools: ["search"] },
+			},
+		};
+		await writeJson(join(fixture.agentDir, "mcp.json"), config);
+		expect(createConfigSource(fixture).loadMerged()).toEqual(config);
+	});
+
 	it.each([
+		[{ mcpServers: { broken: { command: "test", pinnedTools: [" "] } } }, "'pinnedTools'"],
+		[{ mcpServers: { broken: { command: "test", pinnedTools: "all" } } }, "'pinnedTools'"],
 		[{ invalid: true }, "Invalid MCP config: missing 'mcpServers' object"],
 		[{ mcpServers: { broken: { type: "socket", command: "test" } } }, '\'type\' must be "stdio", "http" or "sse"'],
 		[{ mcpServers: { broken: { command: "" } } }, "missing or invalid 'command'"],

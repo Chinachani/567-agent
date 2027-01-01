@@ -1,4 +1,6 @@
 {
+	"projectCollaborationRestarted": "桌面应用已重启，请检查已有结果后再决定是否继续。",
+	"projectCollaborationTaskChanged": "任务状态已变化，请刷新后核对可用操作。",
 	"projectCollaborationExternalCoordinator": "请使用 567 会话作为协调会话，外部客户端当前仅参与执行。",
 	"projectCollaborationExternalReadOnly": "该客户端不支持此任务的只读限制，请选择它实际支持的访问权限。",
 	"projectCollaborationExternalMissing": "暂时无法读取外部会话，请检查客户端启用状态和项目目录后重新加载。",
@@ -6,9 +8,9 @@
 	"screenControl": {
 		"title": "567 Agent · 本机屏幕",
 		"share": "允许视觉模型在本轮查看主屏吗？",
-		"privacy": "本轮可能多次截图并发送给当前模型服务商。请先隐藏密码、聊天和其他敏感信息。鼠标和键盘操作需单独确认。",
+		"privacy": "本轮可能多次将主屏截图和前台窗口的控件信息发送给当前模型服务商。请先隐藏密码、聊天和其他敏感信息。鼠标和键盘操作需单独确认。",
 		"review": "请核对当前窗口和操作。涉及账号、转账、删除或发送信息时请选择停止。连按两次 Esc 可结束本轮控制。",
-		"waylandPrivacy": "主屏截图将发送给当前模型服务商，请先隐藏敏感信息。请在系统窗口选择整个主屏并允许远程交互。多屏时仅能操作主屏鼠标。每次操作仍需你确认。可随时通过系统的共享指示器停止共享。",
+		"waylandPrivacy": "主屏截图和前台窗口的控件信息将发送给当前模型服务商，请先隐藏敏感信息。请在系统窗口选择整个主屏并允许远程交互。多屏时仅能操作主屏鼠标。每次操作仍需你确认。可随时通过系统的共享指示器停止共享。",
 		"waylandReview": "请核对前台窗口和操作，松开鼠标和键盘。涉及账号、转账、删除或发送信息时请选择停止。也可通过系统的共享指示器结束本轮控制。",
 		"stop": "停止本轮屏幕访问",
 		"once": "仅允许这一次",
@@ -142,6 +144,7 @@
 		"remoteScreenPermissionBoth": "{{device}} 打开了远程桌面，但 567 Agent 还没有「屏幕录制」和「辅助功能」权限。点击前往授权，授权后重启 567 Agent。"
 	},
 	"remote": {
+		"readsBusy": "电脑正在读取其他内容，请稍后重试。",
 		"conversationProject": "对话",
 		"questionUnavailable": "这条请求已结束或当前连接无法处理。请重新打开电脑会话查看。",
 		"invalidAnswer": "回答与当前问题不匹配，请重新选择后提交。",

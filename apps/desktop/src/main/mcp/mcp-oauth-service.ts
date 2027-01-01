@@ -1,12 +1,14 @@
 import { join } from "node:path";
 import { getAgent567HomePath } from "@567agent/action-rpc";
 import { McpDeviceCodeRequestError, runMcpBrowserOAuthFlow } from "@567agent/runtime-mcp";
+import type { McpOAuthStateStore, McpOAuthStoredState } from "@567agent/runtime-mcp/auth";
 import {
 	createMcpBrowserOAuthSdkSession,
 	FileMcpOAuthStateStore,
 	McpOAuthProvider,
 	runMcpDeviceAuthorizationFlow,
 } from "@567agent/runtime-node/mcp";
+import type { McpHttpServerConfigData } from "../../preload/api-types/mcp.js";
 import { mainT } from "../i18n/index.js";
 import { openExternalUrl } from "../open-external.js";
 import { createDeviceCodePresentation, createOAuthCallbackSession } from "./mcp-oauth-host-ui.js";
@@ -51,7 +53,39 @@ export class DesktopMcpOAuthService {
 		this.deviceFlow = options.deviceFlow ?? runMcpDeviceAuthorizationFlow;
 	}
 
-	async loginBrowser(options: DesktopMcpBrowserLoginOptions): Promise<void> {
+	/** First-time auth must not touch the named credential until the settings queue accepts the new server. */
+	async prepareInstall(serverName: string, server: McpHttpServerConfigData): Promise<() => () => void> {
+		let pending: McpOAuthStoredState | undefined;
+		const staging: McpOAuthStateStore = {
+			load: () => pending,
+			save: (_, state) => {
+				pending = state;
+			},
+			clear: () => {
+				pending = undefined;
+			},
+			hasTokens: () => Boolean(pending?.tokens?.access_token || pending?.tokens?.refresh_token),
+		};
+		const serverUrl = server.url.trim();
+		const clientId = server.oauthClientId?.trim();
+		if (server.oauthDeviceFlow) {
+			if (!clientId) throw new Error("Missing oauthClientId for device flow");
+			await this.loginDevice({ serverName, serverUrl, clientId, scopes: server.oauthScopes }, staging);
+		} else {
+			await this.loginBrowser({ serverName, serverUrl, oauthClientId: clientId }, staging);
+		}
+		return () => {
+			if (!pending) return () => {};
+			const previous = this.store.load(serverName);
+			this.store.save(serverName, pending);
+			return () => {
+				if (previous) this.store.save(serverName, previous);
+				else this.store.clear(serverName);
+			};
+		};
+	}
+
+	async loginBrowser(options: DesktopMcpBrowserLoginOptions, store: McpOAuthStateStore = this.store): Promise<void> {
 		await this.browserFlow({
 			serverName: options.serverName,
 			serverUrl: options.serverUrl,
@@ -66,7 +100,7 @@ export class DesktopMcpOAuthService {
 					serverUrl,
 					redirectUri,
 					onRedirect,
-					store: this.store,
+					store,
 					clientName: CLIENT_NAME,
 					clientId: options.oauthClientId,
 				});
@@ -81,7 +115,7 @@ export class DesktopMcpOAuthService {
 		});
 	}
 
-	async loginDevice(options: DesktopMcpDeviceLoginOptions): Promise<void> {
+	async loginDevice(options: DesktopMcpDeviceLoginOptions, store: McpOAuthStateStore = this.store): Promise<void> {
 		try {
 			await this.deviceFlow({
 				serverName: options.serverName,
@@ -89,7 +123,7 @@ export class DesktopMcpOAuthService {
 				clientId: options.clientId,
 				scopes: options.scopes,
 				fallbackIssuer: DEVICE_FLOW_FALLBACK_ISSUER,
-				store: this.store,
+				store,
 				createPresentation: createDeviceCodePresentation,
 				openUrl: this.options.openUrl,
 			});

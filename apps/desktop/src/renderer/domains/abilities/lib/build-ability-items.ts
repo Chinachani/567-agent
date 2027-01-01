@@ -96,6 +96,15 @@ function ledgerEntryMatchesCatalog(
 }
 
 function catalogSourceFromLedger(entry: AbilityLedgerEntry | undefined): AbilityCatalogSource {
+	if (entry?.origin?.kind === "github-repository") {
+		const { repository, repositoryId } = entry.origin;
+		return {
+			kind: "github",
+			id: `repository:${repositoryId}`,
+			name: repository.slice("https://github.com/".length),
+			repository,
+		};
+	}
 	if (entry?.origin?.kind === "github-marketplace") {
 		return {
 			kind: "github",
@@ -187,6 +196,7 @@ export function buildSkillAbilities(market: MarketAbility[], state: LocalAbility
 			id,
 			slug: name,
 			catalogSource: catalogSourceFromLedger(ledgerEntry),
+			repositoryOrigin: ledgerEntry?.origin?.kind === "github-repository" ? ledgerEntry.origin : undefined,
 			title: local.alias || name,
 			description: local.source === "custom" ? local.description : (local.marketDescription ?? ""),
 			category: "",
@@ -576,6 +586,10 @@ export function buildPluginAbilities(
 			...item,
 			id: ledgerEntry?.catalogId ?? item.id,
 			catalogSource: plugin.source === "system" ? BUILTIN_SOURCE : catalogSourceFromLedger(ledgerEntry),
+			repositoryOrigin:
+				plugin.source === "remote" && ledgerEntry?.origin?.kind === "github-repository"
+					? ledgerEntry.origin
+					: undefined,
 		});
 	}
 	return items;

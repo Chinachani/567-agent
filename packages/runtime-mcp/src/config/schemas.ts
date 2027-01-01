@@ -8,8 +8,11 @@ const LegacyStringMapSchema = Type.Union([
 	Type.Null(),
 ]);
 
+const PinnedToolsSchema = Type.Array(Type.String({ pattern: "\\S" }));
+
 const McpServerCommonConfigProperties = {
 	disabled: Type.Optional(Type.Boolean()),
+	pinnedTools: Type.Optional(PinnedToolsSchema),
 	autoApprove: Type.Optional(Type.Array(Type.Unknown())),
 	startupTimeout: Type.Optional(Type.Number()),
 	debug: Type.Optional(Type.Boolean()),
@@ -113,6 +116,9 @@ function validateServerConfig(name: string, value: unknown): void {
 	}
 	if (value.disabled !== undefined && !Value.Check(Type.Boolean(), value.disabled)) {
 		throw new Error(`Invalid server config for '${name}': 'disabled' must be a boolean`);
+	}
+	if (value.pinnedTools !== undefined && !Value.Check(PinnedToolsSchema, value.pinnedTools)) {
+		throw new Error(`Invalid server config for '${name}': 'pinnedTools' must be an array of non-blank names`);
 	}
 	if (value.autoApprove !== undefined && !Value.Check(Type.Array(Type.Unknown()), value.autoApprove)) {
 		throw new Error(`Invalid server config for '${name}': 'autoApprove' must be an array`);

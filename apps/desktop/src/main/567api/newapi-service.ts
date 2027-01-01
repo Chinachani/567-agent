@@ -7,6 +7,7 @@ import type { DeviceGrantRequest, DeviceGrantState } from "../../shared/device-g
 import type { Api567BilledSnapshot, Api567SiteUsage } from "../../shared/local-usage-log.js";
 import { DEFAULT_CHAT_INFERENCE_API } from "../../shared/model-inference-api.js";
 import { isImageOnlyGroup, supportsConversation } from "../../shared/model-output-kind.js";
+import { isRevokedSessionWindow, revokeSessionWindow, sessionWindowTargets } from "../session-window-target.js";
 import { isAccountResponseRejected } from "./access-token-refresh.js";
 import { AccountCenter, centerAccess } from "./account-center.js";
 import { DeviceNotes } from "./account-details.js";
@@ -781,6 +782,10 @@ export class NewApiService {
 			}
 			return config;
 		});
+	}
+
+	public canViewSessionHistory(): boolean {
+		return !!getApi567RouteStore().selectedRoute && this.currentSession.isLoggedIn;
 	}
 
 	public async getStatus(includeBilling = false): Promise<Api567Status> {
@@ -1630,7 +1635,14 @@ export class NewApiService {
 		const status = await this.getStatus();
 		try {
 			for (const win of BrowserWindow.getAllWindows?.() ?? []) {
-				if (!win.isDestroyed()) {
+				if (win.isDestroyed() || isRevokedSessionWindow(win.webContents)) continue;
+				if (sessionWindowTargets.get(win.webContents)?.mode === "viewer") {
+					win.webContents.send("vetta:567api:status-changed", { isLoggedIn: status.isLoggedIn });
+					if (!status.isLoggedIn) {
+						revokeSessionWindow(win.webContents);
+						win.close();
+					}
+				} else {
 					win.webContents.send("vetta:567api:status-changed", status);
 				}
 			}
@@ -2954,7 +2966,7 @@ export class NewApiService {
 		}
 		return this.billingRate?.pending ?? this.currentBilling();
 	}
-	public async readBilledUsage(): Promise<Api567BilledSnapshot> {
+	public async readBilledUsage(year?: number): Promise<Api567BilledSnapshot> {
 		if (!this.currentSession.isLoggedIn) return { status: "signed-out" };
 		const reader = this.billedUsage;
 		const server = this.baseServer;
@@ -2979,6 +2991,7 @@ export class NewApiService {
 				return response;
 			},
 			Math.max(this.rateLimitedUntil, this.billingRate?.limitedUntil ?? 0),
+			year,
 		);
 		if (reader !== this.billedUsage || server !== this.baseServer) return { status: "unavailable" };
 		if (bill.quota == null) return bill;

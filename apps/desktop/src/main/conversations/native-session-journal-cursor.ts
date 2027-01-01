@@ -79,6 +79,7 @@ export async function readNativeSessionJournal(
 	previous: NativeSessionJournalCursor | undefined,
 	startProjection: (appending: boolean) => (entry: HistoryEntry) => void,
 	incompleteOnly = false,
+	maxChunkBytes = stamp.size,
 ): Promise<{ incomplete: boolean; cursor: NativeSessionJournalCursor } | undefined> {
 	const sessionId = resolveSessionIdFromPath(dirname(path), path);
 	if (!sessionId) return undefined;
@@ -99,29 +100,36 @@ export async function readNativeSessionJournal(
 			}
 		}
 		const visitHistory = startProjection(base !== undefined);
-		const offset = base?.watermark ?? 0;
-		const bytes = Buffer.allocUnsafe(stamp.size - offset);
-		await readBytes(file, bytes, offset, bytes.length);
-		const completeLength = bytes.lastIndexOf(10) + 1;
-		const incomplete = completeLength !== bytes.length;
-		if (incompleteOnly && !incomplete) return undefined;
-		if (!completeLength) return base ? { incomplete, cursor: { ...base, stamp } } : undefined;
-		const completeBytes = bytes.subarray(0, completeLength);
-		try {
-			const state = replayNativeSessionJournal(sessionId, completeBytes, base?.state, visitHistory);
-			if (!state) return undefined;
-			return {
-				incomplete,
-				cursor: {
-					stamp,
-					state,
-					watermark: offset + completeLength,
-					digest: hash.update(completeBytes).digest("hex"),
-				},
-			};
-		} catch {
-			return undefined;
+		let offset = base?.watermark ?? 0;
+		let state = base?.state;
+		// Only complete records advance the cursor. A record split at a chunk
+		// boundary is read again from its start, including any split UTF-8 bytes.
+		while (offset < stamp.size) {
+			const bytes = Buffer.allocUnsafe(Math.min(maxChunkBytes, stamp.size - offset));
+			await readBytes(file, bytes, offset, bytes.length);
+			const length = bytes.lastIndexOf(10) + 1;
+			const last = offset + bytes.length === stamp.size;
+			if (last && incompleteOnly && length === bytes.length) return undefined;
+			if (!length) {
+				if (!last) return undefined;
+				break;
+			}
+			const complete = bytes.subarray(0, length);
+			try {
+				state = replayNativeSessionJournal(sessionId, complete, state, visitHistory);
+				if (!state) return undefined;
+			} catch {
+				return undefined;
+			}
+			offset += length;
+			hash.update(complete);
+			if (last) break;
 		}
+		if (!state) return undefined;
+		return {
+			incomplete: offset !== stamp.size,
+			cursor: { stamp, state, watermark: offset, digest: hash.digest("hex") },
+		};
 	} finally {
 		await file.close();
 	}

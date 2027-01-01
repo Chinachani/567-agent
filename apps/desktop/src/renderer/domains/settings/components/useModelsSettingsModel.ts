@@ -78,6 +78,7 @@ export interface ModelsSettingsModel {
 	onCancelEditProvider: () => void;
 	onUpdateProvider: (oldName: string) => Promise<void>;
 	onDeleteProvider: (name: string) => Promise<void>;
+	onDuplicateProvider: (name: string) => Promise<void>;
 	onCopyProviderApiKey: (name: string) => Promise<void>;
 	onToggleProvider: (name: string) => void;
 	onStartAddModel: (providerName: string) => void;
@@ -329,6 +330,26 @@ export function useModelsSettingsModel(): ModelsSettingsModel {
 			recordSettingsUsage({ tab: "models", action: "updated", target: "provider", value: providerForm.api });
 		},
 		[config, providerForm.api, providerForm.name, providerFormToData, saveConfig, t],
+	);
+
+	const duplicateProvider = useCallback(
+		async (name: string) => {
+			if (savingRef.current) return;
+			savingRef.current = true;
+			setSaving(true);
+			try {
+				const copy = await window.agent567.models.duplicateProvider(name);
+				await modelCatalog.revalidate({ force: true, sources: ["local"] });
+				if (!editingProvider && !addingModelFor && !editingModel) setExpandedProvider(copy);
+				showToast({ variant: "success", message: t("modelSettingsFeedback.copied", { name: copy }) });
+			} catch {
+				showToast({ variant: "error", message: t("modelSettingsFeedback.copyFailed") });
+			} finally {
+				savingRef.current = false;
+				setSaving(false);
+			}
+		},
+		[addingModelFor, editingModel, editingProvider, t],
 	);
 
 	const deleteProvider = useCallback(
@@ -620,6 +641,7 @@ export function useModelsSettingsModel(): ModelsSettingsModel {
 		},
 		onUpdateProvider: handleUpdateProvider,
 		onDeleteProvider: handleDeleteProvider,
+		onDuplicateProvider: duplicateProvider,
 		onCopyProviderApiKey: handleCopyProviderApiKey,
 		onToggleProvider: (name: string) => setExpandedProvider(expandedProvider === name ? null : name),
 		onStartAddModel: (providerName: string) => {

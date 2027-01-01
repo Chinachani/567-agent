@@ -10,7 +10,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useModelsSettingsModel } from "./useModelsSettingsModel";
 import { ModelsSettingsView } from "./ModelsSettingsView";
 import type { ImageGenerationSettingsModel } from "./useImageGenerationSettingsModel";
-import type { PresetProvidersSectionModel } from "./usePresetProvidersSectionModel";
 import { localModelsConfigAtom, modelCatalog } from "../../../shared/store/model-catalog";
 import type { ModelsConfigData } from "../../../../preload/api";
 
@@ -41,6 +40,30 @@ beforeEach(async () => {
 	});
 });
 
+it("loads the preset catalog only on first visit and reuses the visited panel", async () => {
+	const list = vi.fn(async () => ({ providers: [], catalogSource: "live" as const }));
+	window.agent567.models.listPresets = list;
+	window.agent567.models.onPresetsUpdated = () => () => {};
+	function Page({ source }: { source: "local" | "presets" }) {
+		return (
+			<ModelsSettingsView
+				model={useModelsSettingsModel()}
+				imageGeneration={{} as ImageGenerationSettingsModel}
+				tabs={{ value: source, onValueChange: vi.fn() }}
+			/>
+		);
+	}
+	const view = render(<Page source="local" />);
+	await screen.findByRole("button", { name: "添加服务商" });
+	expect(list).not.toHaveBeenCalled();
+	view.rerender(<Page source="presets" />);
+	await waitFor(() => expect(list).toHaveBeenCalledOnce());
+	view.rerender(<Page source="local" />);
+	view.rerender(<Page source="presets" />);
+	expect(list).toHaveBeenCalledOnce();
+	view.unmount();
+});
+
 it("shows the model sync progress, updates the reasoning selector, and supports retry after partial sync", async () => {
 	const provider = "567api_gpt_pro";
 	const modelId = "gateway-test-model";
@@ -59,7 +82,6 @@ it("shows the model sync progress, updates the reasoning selector, and supports 
 		return (
 			<ModelsSettingsView
 				model={useModelsSettingsModel()}
-				presets={{} as PresetProvidersSectionModel}
 				imageGeneration={{} as ImageGenerationSettingsModel}
 				tabs={{ value: "local", onValueChange: vi.fn() }}
 			/>

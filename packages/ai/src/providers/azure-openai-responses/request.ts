@@ -1,6 +1,7 @@
 import { AzureOpenAI } from "openai";
 import type { ResponseCreateParamsStreaming } from "openai/resources/responses/responses.js";
 import type { Context, Model } from "../../types.js";
+import { responsesToolChoice } from "../../utils/function-tool.js";
 import { convertResponsesMessages, convertResponsesTools } from "../openai-responses/messages.js";
 import { resolveProviderMaxRetries } from "../retry-policy.js";
 import { sseHeaders } from "../sse.js";
@@ -56,6 +57,7 @@ export function buildAzureOpenAIResponsesParams(
 	if (options?.maxTokens) params.max_output_tokens = options.maxTokens;
 	if (options?.temperature !== undefined) params.temperature = options.temperature;
 	if (context.tools) params.tools = convertResponsesTools(context.tools);
+	if (options?.toolChoice) params.tool_choice = responsesToolChoice(options.toolChoice);
 
 	if (model.reasoning) {
 		if (options?.reasoningEffort || options?.reasoningSummary) {

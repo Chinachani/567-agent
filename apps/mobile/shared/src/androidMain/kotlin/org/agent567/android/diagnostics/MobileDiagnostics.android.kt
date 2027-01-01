@@ -173,13 +173,5 @@ object MobileDiagnostics {
     private fun timestamp(): String =
         SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS Z", Locale.US).format(Date())
 
-    private fun redact(input: String): String {
-        var value = input
-        value = value.replace(Regex("(?i)(Bearer\\s+)[A-Za-z0-9._~+/-]+=*")) { "${it.groupValues[1]}[REDACTED]" }
-        value = value.replace(Regex("(?i)(authorization|cookie|set-cookie|access[_-]?token|refresh[_-]?token|password|secret|api[_-]?key)(\\s*[=:]\\s*)[^\\s,;]+")) {
-            "${it.groupValues[1]}${it.groupValues[2]}[REDACTED]"
-        }
-        value = value.replace(Regex("(?i)([?&](?:token|key|secret|password|auth|code)=)[^&\\s]+")) { "${it.groupValues[1]}[REDACTED]" }
-        return value
-    }
+    private fun redact(input: String): String = redactDiagnosticText(input)
 }

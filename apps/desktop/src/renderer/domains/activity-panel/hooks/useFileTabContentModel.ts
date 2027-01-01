@@ -4,6 +4,7 @@ import { revealFileExplorerPath } from "@shared/lib/file-explorer-host";
 import {
 	activityPanelPreviewAvailableAtom,
 	closeInlineFilePreviewAtom,
+	explicitInlinePreviewAtom,
 	type FilePreviewContext,
 	type FilePreviewItem,
 	inlineFilePreviewAtom,
@@ -58,7 +59,8 @@ export function useFileTabContentModel(): FileTabContentModel {
 	});
 	const onClosePreview = useCallback(() => closePreview(), [closePreview]);
 
-	const showPreview = previewCtx !== null && previewAvailable;
+	const explicit = useAtomValue(explicitInlinePreviewAtom);
+	const showPreview = previewCtx !== null && (explicit || previewAvailable);
 	const [previewMounted, setPreviewMounted] = useState(false);
 	useEffect(() => {
 		if (!showPreview) {

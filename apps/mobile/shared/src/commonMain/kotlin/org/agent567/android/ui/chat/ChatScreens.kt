@@ -2064,6 +2064,7 @@ internal fun MessageBubble(
                     text = buildString {
                         append(Str.tokensUsed)
                         usage.totalTokens?.let { append(" $it") }
+                        usage.cacheHitPercent?.let { append(" · ${Str.cacheHit} $it%") }
                         message.contextPercent?.let { append(" · ${Str.contextUsed} ${org.agent567.android.ui.formatting.formatContextPercent(it)}") }
                     },
                     style = MaterialTheme.typography.labelSmall,

@@ -14,6 +14,7 @@ export function retryAfter(value: string | string[] | undefined, now: number): n
 }
 
 export class BilledUsageReader {
+	private readonly annual = new Map<number, BilledUsageReader>();
 	private snapshot?: Api567BilledSnapshot;
 	private inFlight?: Promise<Api567BilledSnapshot>;
 	private day = 0;
@@ -23,7 +24,15 @@ export class BilledUsageReader {
 	async read(
 		load: (from: number, to: number) => Promise<BillResponse>,
 		cooldown: number,
+		year?: number,
 	): Promise<Api567BilledSnapshot> {
+		if (year !== undefined) {
+			const reader = this.annual.get(year) ?? new BilledUsageReader();
+			this.annual.set(year, reader);
+			const start = Math.floor(new Date(year, 0, 1).getTime() / 1000);
+			const end = Math.floor(new Date(year + 1, 0, 1).getTime() / 1000) - 1;
+			return reader.read((_from, now) => load(start, Math.min(end, now)), cooldown);
+		}
 		const now = Date.now();
 		const day = new Date(now).setHours(0, 0, 0, 0);
 		if (this.inFlight) {

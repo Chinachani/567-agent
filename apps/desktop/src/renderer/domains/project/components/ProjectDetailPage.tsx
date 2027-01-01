@@ -2,6 +2,7 @@ import { CurrentScenarioActivityPanel } from "@domains/activity-panel/components
 import { ProjectCollaborationView, ProjectDetailPageView } from "@vetta-org/theme-ui/project";
 import { motion } from "motion/react";
 import { BatchQueueStatus } from "./BatchQueueStatus";
+import { CollaborationRunDialog } from "./CollaborationRunDialog";
 import { ManagedWorktreesDialog } from "./ManagedWorktreesDialog";
 import { useProjectDetailPageModel } from "../hooks/useProjectDetailPageModel";
 import { useActiveSessionRuntimeIds } from "@shared/workspace/active-session-runtime";
@@ -66,6 +67,9 @@ export function ProjectDetailPage(): JSX.Element {
 							/>
 					)}
 				</ProjectDetailPageView>
+				{!model.isRemote && model.activeSection === "collaboration" && model.collaboration.selectedRun && (
+					<CollaborationRunDialog key={model.collaboration.selectedRun.summary.id} model={model.collaboration} />
+				)}
 				<CurrentScenarioActivityPanel
 					workspace={createActivityWorkspace(model.decodedCwd, model.decodedCwd, activeRuntimeIds)}
 				/>

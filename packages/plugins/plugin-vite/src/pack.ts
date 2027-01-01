@@ -216,6 +216,11 @@ async function collectRuntimeFiles(
 	};
 
 	addFile(manifestPath);
+	for (const entry of await readdir(rootDir, { withFileTypes: true })) {
+		if (entry.isFile() && /^README(?:\.[a-z]{2,3}(?:-[a-z0-9]{2,8})*)?\.md$/i.test(entry.name)) {
+			addFile(resolve(rootDir, entry.name));
+		}
+	}
 
 	// 插件详情跟随插件包发布；ability.json 缺省兼容，存在时必须与 plugin.json 身份一致。
 	const abilityDescriptorPath = resolve(rootDir, "ability.json");

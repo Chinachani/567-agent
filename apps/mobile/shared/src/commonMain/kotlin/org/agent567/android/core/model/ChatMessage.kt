@@ -181,4 +181,12 @@ data class TokenUsage(
     val promptTokens: Int? = null,
     val completionTokens: Int? = null,
     val totalTokens: Int? = null,
-)
+    val cachedTokens: Int? = null,
+) {
+    val cacheHitPercent: Int?
+        get() {
+            val input = promptTokens?.takeIf { it > 0 } ?: return null
+            val cached = cachedTokens?.takeIf { it in 0..input } ?: return null
+            return ((cached * 100L + input / 2) / input).toInt()
+        }
+}

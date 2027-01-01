@@ -3,7 +3,10 @@ import { PLUGIN_CAPABILITY_PERMISSIONS, type PluginCapabilitySessionAccess } fro
 
 export const pluginStorageMethods = {
 	listStorage(this: PluginCapabilitySessionAccess, sessionId: string, prefix?: string): Promise<string[]> {
-		const session = this.session(sessionId, { permission: PLUGIN_CAPABILITY_PERMISSIONS.STORAGE_READ });
+		const session = this.session(sessionId, {
+			storageFile: true,
+			permission: PLUGIN_CAPABILITY_PERMISSIONS.STORAGE_READ,
+		});
 		return session.access.client.invoke(FOUNDATION_STORAGE_CAPABILITIES.LIST, {
 			namespace: session.pluginId,
 			...(prefix === undefined ? {} : { prefix }),
@@ -16,7 +19,10 @@ export const pluginStorageMethods = {
 		path: string,
 		encoding: "utf8" | "base64",
 	): Promise<string | null> {
-		const session = this.session(sessionId, { permission: PLUGIN_CAPABILITY_PERMISSIONS.STORAGE_READ });
+		const session = this.session(sessionId, {
+			storageFile: true,
+			permission: PLUGIN_CAPABILITY_PERMISSIONS.STORAGE_READ,
+		});
 		return session.access.client.invoke(FOUNDATION_STORAGE_CAPABILITIES.READ_FILE, {
 			namespace: session.pluginId,
 			path,
@@ -30,7 +36,10 @@ export const pluginStorageMethods = {
 		paths: readonly string[],
 		encoding: "utf8" | "base64",
 	): Promise<{ revision: string; files: Record<string, string | null> }> {
-		const session = this.session(sessionId, { permission: PLUGIN_CAPABILITY_PERMISSIONS.STORAGE_READ });
+		const session = this.session(sessionId, {
+			storageFile: true,
+			permission: PLUGIN_CAPABILITY_PERMISSIONS.STORAGE_READ,
+		});
 		return session.access.client.invoke(FOUNDATION_STORAGE_CAPABILITIES.READ_SNAPSHOT, {
 			namespace: session.pluginId,
 			paths,
@@ -67,12 +76,19 @@ export const pluginStorageMethods = {
 		)[],
 		expectedRevision?: string,
 	): Promise<{ revision: string; changedPaths: string[] }> {
-		const session = this.session(sessionId, { permission: PLUGIN_CAPABILITY_PERMISSIONS.STORAGE_WRITE });
-		return session.access.client.invoke(FOUNDATION_STORAGE_CAPABILITIES.COMMIT, {
-			namespace: session.pluginId,
-			changes,
-			...(expectedRevision === undefined ? {} : { expectedRevision }),
+		const session = this.session(sessionId, {
+			storageFile: true,
+			permission: PLUGIN_CAPABILITY_PERMISSIONS.STORAGE_WRITE,
 		});
+		return session.access.client.invoke(
+			FOUNDATION_STORAGE_CAPABILITIES.COMMIT,
+			{
+				namespace: session.pluginId,
+				changes,
+				...(expectedRevision === undefined ? {} : { expectedRevision }),
+			},
+			session.cleanup ? { deadline: session.cleanup.expiresAt } : undefined,
+		);
 	},
 
 	putStorageBlob(this: PluginCapabilitySessionAccess, sessionId: string, input: unknown): Promise<StorageBlobRef> {

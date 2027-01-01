@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 
+import { DefaultChatView } from "@domains/conversation/components/chat-view/DefaultChatView";
+import userEvent from "@testing-library/user-event";
 import { activityPanelOpenAtom, planModeStateBySessionAtom, todoItemsBySessionAtom } from "@shared/store/atoms";
 import { createActivityWorkspace } from "@shared/workspace/activity-workspace";
 import { act, cleanup, render, screen } from "@testing-library/react";
@@ -8,6 +10,8 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ActivityPanel } from "./ActivityPanel";
 
+vi.mock("@domains/bottom-panel/components/BottomPanelHost", () => ({ BottomPanelHost: () => null }));
+vi.mock("@domains/conversation/components/ChatExportHost", () => ({ ChatExportHost: () => null }));
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock("motion/react", () => {
 	const motion = new Proxy({}, { get: () => ({ children }: { children: ReactNode }) => <div>{children}</div> });
@@ -29,12 +33,43 @@ class NoopResizeObserver {
 beforeEach(() => vi.stubGlobal("ResizeObserver", NoopResizeObserver));
 afterEach(() => {
 	cleanup();
+	localStorage.clear();
 	vi.unstubAllGlobals();
 });
 
 describe("activity panel tabs driven by live session state", () => {
 	// 工作区对象在一次会话里是稳定的：tab 的出现只能靠各自的数据变化驱动，不能指望面板被外部重渲。
 	const workspace = createActivityWorkspace("/work/project", "/work/project", ["runtime-1"]);
+
+	it("switches between dock, full workspace and floating chat without replacing the composer, and restores per session", async () => {
+		const store = createStore();
+		const user = userEvent.setup();
+		store.set(activityPanelOpenAtom, true);
+		const conversation = (key: string) => (
+			<Provider store={store}>
+				<DefaultChatView messages={[]} workspace={workspace} workSurface={{ key, cwd: workspace.cwd }}>
+					<input aria-label="Draft" />
+				</DefaultChatView>
+			</Provider>
+		);
+		const view = render(conversation("a"));
+		const draft = screen.getByRole("textbox") as HTMLInputElement;
+		await user.type(draft, "draft");
+		await user.click(screen.getByRole("button", { name: "workbenchLayout.expand" }));
+		expect(screen.getByRole("complementary").style.width).toBe("100%");
+		await user.click(screen.getByRole("button", { name: "workbenchLayout.float" }));
+		expect(screen.getByRole("textbox")).toBe(draft);
+		expect(draft.value).toBe("draft");
+		await user.click(screen.getByRole("button", { name: "workbenchLayout.chat" }));
+		expect(screen.getByRole("button", { name: "workbenchLayout.chat" }).getAttribute("aria-pressed")).toBe("true");
+		await user.click(screen.getAllByRole("tab")[0]);
+		expect(screen.getByRole("button", { name: "workbenchLayout.float" })).toBeTruthy();
+		view.rerender(conversation("b"));
+		expect(screen.getByRole("button", { name: "workbenchLayout.expand" })).toBeTruthy();
+		view.rerender(conversation("a"));
+		await user.click(screen.getByRole("button", { name: "workbenchLayout.split" }));
+		expect(screen.getByRole("button", { name: "workbenchLayout.expand" })).toBeTruthy();
+	});
 
 	it("adds the todo and plan tabs as soon as the running session produces them", () => {
 		const store = createStore();

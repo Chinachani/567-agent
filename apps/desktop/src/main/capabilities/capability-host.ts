@@ -7,6 +7,7 @@ import { ArtifactStore } from "../artifacts/artifact-store.js";
 import { getBrowserAutomationService } from "../browser-automation/index.js";
 import { JobManager } from "../jobs/job-manager.js";
 import { getAppLogger } from "../logger.js";
+import { onPluginAccessChanged } from "../plugins/plugin-access-changes.js";
 import { listPlugins } from "../plugins/plugin-catalog.js";
 import { registerDesktopDomainProviders } from "./domain-providers.js";
 import { registerDesktopFoundationProviders } from "./foundation-providers.js";
@@ -46,7 +47,7 @@ function createDesktopCapabilityHost(): DesktopCapabilityHost {
 	const pluginAdapter = new PluginCapabilityAdapter(access, {
 		resolvePermissions: (pluginId) => {
 			const plugin = listPlugins().find((candidate) => candidate.id === pluginId);
-			if (!plugin || !plugin.enabled) return [];
+			if (!plugin || !plugin.enabled) return undefined;
 			return plugin.permissions.filter((permission) => plugin.grantedPermissions.includes(permission));
 		},
 		resolveBrowserAllowedHosts: (pluginId) => {
@@ -70,12 +71,14 @@ function createDesktopCapabilityHost(): DesktopCapabilityHost {
 		// renderer capability session. They must survive renderer reloads so the
 		// replacement session can reconcile an in-flight media operation.
 	});
+	const unsubscribePluginAccess = onPluginAccessChanged((change) => pluginAdapter.updateAccess(change));
 	const themeAdapter = new ThemeCapabilityAdapter(access);
 	return {
 		access,
 		adapters: Object.freeze({ plugin: pluginAdapter, theme: themeAdapter }),
 		hub,
 		dispose: () => {
+			unsubscribePluginAccess();
 			pluginAdapter.dispose();
 			themeAdapter.dispose();
 			domainRegistration.dispose();

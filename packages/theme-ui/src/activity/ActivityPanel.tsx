@@ -117,7 +117,7 @@ export const ActivityPanelDesktop = forwardRef<HTMLElement, ActivityPanelDesktop
 			className={cn("relative flex h-full min-h-0 shrink-0 flex-col overflow-visible", className)}
 			style={{
 				...style,
-				width: isOpen ? displayedWidth : 0,
+				width: isOpen ? (style?.width ?? displayedWidth) : 0,
 				transition: isResizing ? "none" : "width 0.2s ease-in-out",
 			}}
 			{...props}
@@ -138,13 +138,14 @@ export const ActivityPanelSurface = forwardRef<HTMLDivElement, ActivityPanelSurf
 	return (
 		<div
 			ref={forwardedRef}
+			inert={!isOpen}
 			aria-hidden={!isOpen}
 			className={cn(
 				"flex h-full min-h-0 flex-col transition-opacity duration-150",
 				isOpen ? "opacity-100" : "pointer-events-none opacity-0",
 				className,
 			)}
-			style={{ ...style, width: displayedWidth }}
+			style={{ width: displayedWidth, ...style }}
 			{...props}
 		>
 			{children}

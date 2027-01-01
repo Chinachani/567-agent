@@ -118,6 +118,7 @@ class RelayRemoteConversationGateway(
     private var deviceStatusJob: Job? = null
     private var connectionStateJob: Job? = null
     private var metricsJob: Job? = null
+    private val statusRevision = MutableStateFlow(0L)
     private var reconnectJob: Job? = null
     private var activeTargets: List<String> = emptyList()
     private var pairingTargets: List<PairedDesktopTarget> = emptyList()
@@ -256,8 +257,7 @@ class RelayRemoteConversationGateway(
         val url = normalizeRelayUrl(target)
         observeConnection(next, target, generation, reconnectEnabled = true)
         val connectedAtEpochMs = now()
-        val diagnostics = requestDiagnostics(next)
-        // Diagnostics can finish after a disconnect. Publish the latest state, even on the first frame.
+        // The handshake is sufficient for interaction. Diagnostics may take several seconds.
         val snapshot = next.snapshot()
         if (generation != connectionGeneration || connection !== next) return false
         _devices.value =
@@ -265,35 +265,36 @@ class RelayRemoteConversationGateway(
                 DesktopDevice(
                     id = snapshot.peerDeviceId ?: "desktop",
                     name = snapshot.peerDeviceId ?: "Desktop",
-                    osLabel = diagnostics?.osLabel ?: "Desktop",
+                    osLabel = "Desktop",
                     host = url,
                     status = if (snapshot.state == RemoteConnectionState.Online) DeviceStatus.Online else DeviceStatus.Connecting,
                     channel = ConnectChannel.Remote,
                     temporary = mobileDeviceId == null,
                     latencyMs = snapshot.lastRttMs?.toIntOrNull(),
                     connectedDuration = org.agent567.android.ui.formatting.formatElapsedDuration(now() - connectedAtEpochMs),
-                    activeConversation = diagnostics?.activeConversation,
-                    cpu = diagnostics?.cpu,
-                    ram = diagnostics?.ram,
                 ),
             )
         metricsJob = scope.launch {
-            var nextDiagnosticsAt = now() + METRICS_DIAGNOSTICS_INTERVAL_MS
-            var latestDiagnostics = diagnostics
-            while (isActive) {
+            var nextDiagnosticsAt = now()
+            var sampledConnection: RemoteConnection? = null
+            while (isActive && generation == connectionGeneration) {
                 val current = connection ?: break
-                if (current.state.value == RemoteConnectionState.Online && now() >= nextDiagnosticsAt) {
-                    requestDiagnostics(current)?.let { latestDiagnostics = it
-                        if (connection === current && generation == connectionGeneration) _devices.update { devices -> devices.map { device -> device.copy(activeConversation = it.activeConversation) } }
-                    }
+                val revision = statusRevision.value
+                val diagnostics = if (current.state.value == RemoteConnectionState.Online &&
+                    (sampledConnection !== current || now() >= nextDiagnosticsAt)) {
+                    sampledConnection = current
+                    val sample = requestDiagnostics(current)
                     nextDiagnosticsAt = now() + METRICS_DIAGNOSTICS_INTERVAL_MS
-                }
+                    sample
+                } else null
                 val latest = current.snapshot()
-                if (generation != connectionGeneration || connection !== current) break
+                if (generation != connectionGeneration) break
+                if (connection !== current) continue
                 _devices.updateMetrics(
                     connectedDuration = org.agent567.android.ui.formatting.formatElapsedDuration(now() - connectedAtEpochMs),
                     latencyMs = latest.lastRttMs?.toIntOrNull(),
-                    diagnostics = latestDiagnostics,
+                    diagnostics = diagnostics,
+                    revision = revision,
                 )
                 delay(METRICS_REFRESH_INTERVAL_MS)
             }
@@ -1145,9 +1146,13 @@ class RelayRemoteConversationGateway(
                         questionUpdates.emit(sessionId to update)
                     }
                 }
-                if (event.name == RemoteEventName.DeviceStatus) {
+                if (event.name == RemoteEventName.DeviceStatus && reconnectEnabled && next.state.value == RemoteConnectionState.Online) {
                     val active = (event.payload as? JsonObject)?.get("activeConversation").toActiveConversation()
-                    _devices.update { devices -> devices.map { it.copy(activeConversation = active) } }
+                    statusRevision.update { it + 1 }
+                    _devices.update { devices ->
+                        if (connection !== next || generation != connectionGeneration || next.state.value != RemoteConnectionState.Online) devices
+                        else devices.map { if (it.activeConversation == active) it else it.copy(activeConversation = active) }
+                    }
                 }
             }
         }
@@ -1715,7 +1720,7 @@ class RelayRemoteConversationGateway(
     private suspend fun requestDiagnostics(connection: RemoteConnection): DeviceDiagnostics? {
         return try {
             connection
-                .request(method = org.agent567.android.domain.remote.protocol.RemoteRequestMethod.DiagnosticsSnapshot)
+                .request(method = RemoteRequestMethod.DiagnosticsSnapshot, timeoutMs = METRICS_DIAGNOSTICS_INTERVAL_MS)
                 .toDeviceDiagnostics()
         } catch (error: Throwable) {
             if (error is CancellationException) throw error
@@ -1736,7 +1741,10 @@ class RelayRemoteConversationGateway(
     }
 
     private fun MutableStateFlow<List<DesktopDevice>>.updateStatus(status: DeviceStatus) {
-        update { devices -> devices.map { device -> device.copy(status = status, activeConversation = if (status != DeviceStatus.Offline) device.activeConversation else null) } }
+        update { devices -> devices.map { device ->
+            if (device.status == status) device
+            else device.copy(status = status, activeConversation = device.activeConversation.takeIf { status == DeviceStatus.Online })
+        } }
     }
 
     private fun MutableStateFlow<List<DesktopDevice>>.updateLatency(latencyMs: Int?) {
@@ -1748,6 +1756,7 @@ class RelayRemoteConversationGateway(
         connectedDuration: String,
         latencyMs: Int?,
         diagnostics: DeviceDiagnostics?,
+        revision: Long,
     ) {
         update { devices ->
             devices.map { device ->
@@ -1757,6 +1766,8 @@ class RelayRemoteConversationGateway(
                     osLabel = diagnostics?.osLabel ?: device.osLabel,
                     cpu = diagnostics?.cpu ?: device.cpu,
                     ram = diagnostics?.ram ?: device.ram,
+                    activeConversation = if (diagnostics != null && revision == statusRevision.value && device.status == DeviceStatus.Online)
+                        diagnostics.activeConversation else device.activeConversation,
                 )
             }
         }
@@ -1889,6 +1900,7 @@ private fun decodeConversationEvent(name: RemoteEventName, payload: JsonElement?
                         promptTokens = objectValue.longValue("input")?.toIntOrNull(),
                         completionTokens = objectValue.longValue("output")?.toIntOrNull(),
                         totalTokens = objectValue.longValue("total")?.toIntOrNull(),
+                        cachedTokens = objectValue.longValue("cachedTokens")?.toIntOrNull(),
                     )
                 } else null,
                 contextPercent = objectValue.longValue("contextPercent")?.toIntOrNull(),

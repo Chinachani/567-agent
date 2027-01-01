@@ -37,6 +37,8 @@ export interface McpToolAnnotations {
 
 export interface McpServerCommonConfig {
 	disabled?: boolean;
+	/** Original server tool names to expose immediately, subject to the session's tool policy. */
+	pinnedTools?: string[];
 	autoApprove?: string[];
 	startupTimeout?: number;
 	debug?: boolean;

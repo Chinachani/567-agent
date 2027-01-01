@@ -3,6 +3,7 @@ import { supportsConversation } from "../../../shared/model-output-kind.js";
 import type { ModelDefinition } from "../model-settings-service.js";
 import { parseProviderModels } from "../parse-provider-models.js";
 import type { PresetProviderDef } from "./catalog.js";
+import { type CatalogValidators, conditionalHeaders, readValidators } from "./catalog-validators.js";
 import { type PresetError, PresetFetchError, toPresetError } from "./errors.js";
 
 /** 注入的 fetch 实现——运行时传 electron 的 net.fetch,测试里传桩。 */
@@ -11,6 +12,7 @@ export type FetchImpl = (url: string, init?: RequestInit) => Promise<Response>;
 export interface PresetModelsResult {
 	models: ModelDefinition[];
 	error?: PresetError;
+	unchanged?: boolean;
 }
 
 /** 多页拉取的上限,防止上游 token 循环把主进程拖死。 */
@@ -30,14 +32,16 @@ export async function fetchPresetModels(
 ): Promise<PresetModelsResult> {
 	try {
 		const raw = await fetchByAdapter(def, apiKey, fetchImpl, signal);
-		const models = raw
-			.filter((model) => def.isChatModel(model.id, model.name))
-			.sort((a, b) => a.id.localeCompare(b.id));
-		if (models.length === 0) return { models: [], error: { code: "empty-models" } };
-		return { models };
+		return selectChatModels(def, raw);
 	} catch (err) {
 		return { models: [], error: toPresetError(err, timeoutMs) };
 	}
+}
+
+function selectChatModels(def: PresetProviderDef, raw: ModelDefinition[]): PresetModelsResult {
+	const models = raw.filter((model) => def.isChatModel(model.id, model.name)).sort((a, b) => a.id.localeCompare(b.id));
+	if (models.length === 0) return { models: [], error: { code: "empty-models" } };
+	return { models };
 }
 
 function fetchByAdapter(
@@ -211,6 +215,39 @@ async function fetchOpenAICompatibleModels(
 		signal,
 		headers: { Accept: "application/json", Authorization: `Bearer ${apiKey}` },
 	});
+	return readCompatibleModels(response, url);
+}
+
+export async function fetchMagpieModels(
+	def: PresetProviderDef,
+	apiKey: string,
+	fetchImpl: FetchImpl,
+	signal: AbortSignal,
+	timeoutMs: number,
+	cached?: { models: ModelDefinition[]; validators: CatalogValidators },
+): Promise<PresetModelsResult & { validators?: CatalogValidators }> {
+	const url = `${trimSlash(def.baseUrl)}/models`;
+	const conditions = conditionalHeaders(cached?.validators);
+	try {
+		const response = await fetchImpl(url, {
+			method: "GET",
+			signal,
+			redirect: "error",
+			headers: { Accept: "application/json", Authorization: `Bearer ${apiKey}`, ...conditions },
+		});
+		const validators = readValidators(response, cached?.validators);
+		if (response.status === 304 && cached && Object.keys(conditions).length) {
+			return { models: cached.models, validators, unchanged: true };
+		}
+		const listed = await readCompatibleModels(response, url);
+		const unique = new Map(listed.map((model) => [model.id, model]));
+		return { ...selectChatModels(def, [...unique.values()]), validators };
+	} catch (err) {
+		return { models: [], error: toPresetError(err, timeoutMs) };
+	}
+}
+
+async function readCompatibleModels(response: Response, url: string): Promise<ModelDefinition[]> {
 	const body = (await readJson(response, url, AUTH_STATUSES)) as { data?: unknown; models?: unknown };
 	const list = Array.isArray(body.data) ? body.data : Array.isArray(body.models) ? body.models : [];
 	const models: ModelDefinition[] = [];

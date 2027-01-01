@@ -139,6 +139,8 @@ export default definePlugin({
   </Tab>
 </Tabs>
 
+新建的独立插件工程包含 GitHub Actions 发布流程。将工程放在仓库根目录，提交 `package-lock.json`，核对 `plugin.json` 与 `package.json` 的版本，推送对应的 `v<版本>` 标签即可生成附带插件包的 GitHub Release。
+
 ## 发布多个能力：能力市场仓库
 
 一个仓库要上架多个能力（插件、MCP、Skill）时，用市场骨架：

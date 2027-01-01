@@ -1,37 +1,44 @@
-import { PluginWorkspaceViewSurface } from "@domains/plugins/components/PluginWorkspaceViewRoute";
 import { useThemeSurface } from "@vetta-org/theme-sdk/appearance";
 import { WorkspacePageHeader } from "@vetta-org/theme-ui/shared";
 import type { SettingsTab } from "@shared/store/atoms";
 import { lazy, Suspense, type ComponentType, type LazyExoticComponent } from "react";
 import { useTranslation } from "react-i18next";
-import { BrowserConnectionSettings } from "./BrowserConnectionSettings";
-import { ScreenControlSettings } from "./ScreenControlSettings";
 import { SettingsPageView } from "./SettingsPageView";
-import { SETTINGS_TAB_LOADERS } from "./settings-tab-loaders";
+import { loadSettingsTab } from "./settings-tab-loaders";
 import { AGENT_BRIDGE_SETTINGS_VIEW, SCREEN_CONTROL_SETTINGS_VIEW } from "./useExtensionsSettingsModel";
 import { useSettingsPageModel } from "./useSettingsPageModel";
 import "./settings-highlight.css";
 
 /** MCP 已迁至扩展 → 连接器；`mcp` 保留在 SettingsTab 供 analytics / 旧链接重定向，此处不渲染。 */
 const SETTINGS_CONTENT: Record<Exclude<SettingsTab, "mcp">, LazyExoticComponent<ComponentType>> = {
-	sshHosts: lazy(SETTINGS_TAB_LOADERS.sshHosts),
-	general: lazy(SETTINGS_TAB_LOADERS.general),
-	appearance: lazy(SETTINGS_TAB_LOADERS.appearance),
-	account: lazy(SETTINGS_TAB_LOADERS.account),
-	models: lazy(SETTINGS_TAB_LOADERS.models),
-	environment: lazy(SETTINGS_TAB_LOADERS.environment),
-	extensions: lazy(SETTINGS_TAB_LOADERS.extensions),
-	permissions: lazy(SETTINGS_TAB_LOADERS.permissions),
-	im: lazy(SETTINGS_TAB_LOADERS.im),
-	webhook: lazy(SETTINGS_TAB_LOADERS.webhook),
-	shortcuts: lazy(SETTINGS_TAB_LOADERS.shortcuts),
-	appshot: lazy(SETTINGS_TAB_LOADERS.appshot),
-	archive: lazy(SETTINGS_TAB_LOADERS.archive),
-	team: lazy(SETTINGS_TAB_LOADERS.team),
-	context: lazy(SETTINGS_TAB_LOADERS.context),
-	knowledge: lazy(SETTINGS_TAB_LOADERS.knowledge),
-	remote: lazy(SETTINGS_TAB_LOADERS.remote),
+	sshHosts: lazy(() => loadSettingsTab("sshHosts")),
+	general: lazy(() => loadSettingsTab("general")),
+	appearance: lazy(() => loadSettingsTab("appearance")),
+	account: lazy(() => loadSettingsTab("account")),
+	models: lazy(() => loadSettingsTab("models")),
+	environment: lazy(() => loadSettingsTab("environment")),
+	extensions: lazy(() => loadSettingsTab("extensions")),
+	permissions: lazy(() => loadSettingsTab("permissions")),
+	im: lazy(() => loadSettingsTab("im")),
+	webhook: lazy(() => loadSettingsTab("webhook")),
+	shortcuts: lazy(() => loadSettingsTab("shortcuts")),
+	appshot: lazy(() => loadSettingsTab("appshot")),
+	archive: lazy(() => loadSettingsTab("archive")),
+	team: lazy(() => loadSettingsTab("team")),
+	context: lazy(() => loadSettingsTab("context")),
+	knowledge: lazy(() => loadSettingsTab("knowledge")),
+	remote: lazy(() => loadSettingsTab("remote")),
 };
+
+const PluginWorkspaceViewSurface = lazy(async () => ({
+	default: (await import("@domains/plugins/components/PluginWorkspaceViewRoute")).PluginWorkspaceViewSurface,
+}));
+const BrowserConnectionSettings = lazy(async () => ({
+	default: (await import("./BrowserConnectionSettings")).BrowserConnectionSettings,
+}));
+const ScreenControlSettings = lazy(async () => ({
+	default: (await import("./ScreenControlSettings")).ScreenControlSettings,
+}));
 
 const AgentBridgePage = lazy(async () => ({
 	default: (await import("@domains/agent-bridge/AgentBridgePage")).AgentBridgePage,
@@ -53,9 +60,7 @@ export function SettingsPage(): JSX.Element {
 	const content = model.activeNavigationKey === SCREEN_CONTROL_SETTINGS_VIEW ? (
 		<ScreenControlSettings />
 	) : embeddedAgentBridge ? (
-		<Suspense fallback={null}>
-			<AgentBridgePage onFindConnectors={model.onFindAgentConnectors} />
-		</Suspense>
+		<AgentBridgePage onFindConnectors={model.onFindAgentConnectors} />
 	) : embedded ? (
 		isBrowserConsole ? (
 			<div className="mx-auto w-full min-w-0 max-w-[800px] px-5 pt-6 pb-8 sm:px-8">
@@ -86,17 +91,18 @@ export function SettingsPage(): JSX.Element {
 			/>
 		)
 	) : (
-		<Suspense fallback={null}>
-			{/* key=tab：切换侧栏时重挂载，避免不同 tab 复用同一组件实例的残留状态 */}
-			<div key={activeTab} className="w-full min-h-0">
-				<Content />
-			</div>
-		</Suspense>
+		<div key={activeTab} className="w-full min-h-0">
+			<Content />
+		</div>
 	);
 
 	return (
 		<SettingsPageView
-			content={content}
+			content={
+				<Suspense fallback={<p role="status" className="py-4 text-[13px] text-muted-foreground">{t("loading")}</p>}>
+					{content}
+				</Suspense>
+			}
 			contentSurfaceRootClassName={contentSurface?.rootClassName}
 			fillContent={embeddedAgentBridge || (Boolean(embedded) && !isBrowserConsole)}
 			model={model}

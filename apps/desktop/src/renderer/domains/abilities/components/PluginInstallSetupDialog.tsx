@@ -92,7 +92,10 @@ export function PluginInstallSetupDialog({
 		>
 			<DialogContent className="max-w-md">
 				<DialogHeader>
-					<DialogTitle>{t("plugin.setupDialog")}</DialogTitle>
+					<DialogTitle>
+						{t("plugin.setupDialog")}
+						{item.title && <span className="ml-2 break-all text-muted-foreground">{item.title}</span>}
+					</DialogTitle>
 					<DialogDescription>
 						{isUpdate ? t("plugin.updateSetupDialogHint") : t("plugin.setupDialogHint")}
 					</DialogDescription>

@@ -1,5 +1,6 @@
 import { readFile, stat } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { getAgent567HomePath } from "@567agent/action-rpc";
 import { CONFIG_DIR_NAME } from "@567agent/coding-agent/config";
 import { FileMcpConfigSource } from "@567agent/runtime-node/mcp";
@@ -19,6 +20,8 @@ import { recordAbilityInstall, removeAbilityLedgerEntry } from "../abilities/abi
 import { stopOpenMarketplaceManagedMcpRuntime } from "../abilities/open-marketplace/open-marketplace-mcp-runtime-host.js";
 import { recordAppMonitorEvent } from "../app-monitor/app-monitor-service.js";
 import { validateMcpConfig } from "../mcp-config-validation.js";
+import { mergeMcpEdit, parseMcpEdit } from "./mcp-config-edit.js";
+import type { DesktopMcpOAuthService } from "./mcp-oauth-service.js";
 import { ensureMcpFileMigrations } from "./migrations/index.js";
 
 /** 配置落在哪个文件：全局 `agent/mcp.json`，或项目根下的 `.567agent/mcp.json`。 */
@@ -260,6 +263,41 @@ export class McpSettingsService {
 		return this.options.readConfig(target);
 	}
 
+	async applyEdit(
+		input: unknown,
+		oauth?: Pick<DesktopMcpOAuthService, "prepareInstall" | "logout">,
+	): Promise<McpConfigData> {
+		const edit = parseMcpEdit(input);
+		let publish: (() => () => void) | undefined;
+		if (edit.mode === "oauth") {
+			const [name, server] = Object.entries(edit.after)[0];
+			if (!oauth || server.type !== "http") throw new Error("Invalid OAuth install");
+			// Authorization can take minutes. Keep the queue free and check the name again at commit.
+			mergeMcpEdit(await this.getConfig(), edit);
+			publish = await oauth.prepareInstall(name, server);
+		}
+		return this.runMutation(async () => {
+			const current = await this.options.readConfig(GLOBAL_TARGET);
+			const next = mergeMcpEdit(current, edit);
+			const rollback = publish?.();
+			if (isDeepStrictEqual(current, next)) return current;
+			try {
+				await this.options.writeConfig(next, GLOBAL_TARGET);
+			} catch (error) {
+				rollback?.();
+				throw error;
+			}
+			if (edit.mode === "removeOAuth") {
+				try {
+					oauth?.logout(Object.keys(edit.before)[0]);
+				} catch {
+					// Best effort after a successful removal, before the name can be reused.
+				}
+			}
+			return next;
+		});
+	}
+
 	async replaceConfig(config: unknown): Promise<void> {
 		await this.runMutation(async () => {
 			await this.options.writeConfig(validateMcpConfig(config), GLOBAL_TARGET);
@@ -346,6 +384,26 @@ export class McpSettingsService {
 				options?.abilityVersion ? "market" : existing ? undefined : "custom",
 			);
 			return redactServer(name, next, explicitTarget(options) ? { scope: target.scope } : undefined);
+		});
+	}
+
+	async setToolPinned(name: string, toolName: string, pinned: boolean): Promise<McpConfigData> {
+		return this.runMutation(async () => {
+			const config = await this.options.readConfig(GLOBAL_TARGET);
+			if (!Object.hasOwn(config.mcpServers, name)) throw new Error("MCP server not found");
+			const server = config.mcpServers[name];
+			if (pinned && server.disabled) throw new Error("MCP server disabled");
+			const names = new Set(server.pinnedTools);
+			if (names.has(toolName) === pinned) return config;
+			if (pinned) names.add(toolName);
+			else names.delete(toolName);
+			const updated = { ...server };
+			if (names.size) updated.pinnedTools = [...names];
+			else delete updated.pinnedTools;
+			const next = validateMcpConfig({ mcpServers: { ...config.mcpServers, [name]: updated } });
+			await this.options.writeConfig(next, GLOBAL_TARGET);
+			this.recordLifecycle(name, "updated");
+			return next;
 		});
 	}
 

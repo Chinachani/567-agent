@@ -118,6 +118,9 @@ it("allows workbench/collaboration operations from the main frame and rejects pr
 			expect(() => handler(event as IpcMainInvokeEvent, ...args)).toThrow(/Untrusted/);
 		expect(count()).toBe(1);
 	}
+	const finish = { action: "finish", taskId: "step" };
+	await fake.handlers.get(PROJECT_COLLABORATION_CHANNELS.control)!(valid, "/project", finish);
+	expect(fake.collaboration.control).toHaveBeenLastCalledWith("/project", finish, "desktop");
 	for (const cleanup of cleanups) cleanup();
 	expect(fake.handlers.size).toBe(0);
 });

@@ -77,6 +77,17 @@ export function ModelsProviderRow({ name, model }: { name: string; model: Models
 						<span className="icon-[solar--pen-2-linear] h-3.5 w-3.5" />
 					</Button>
 					<Button
+						type="button"
+						variant="ghost"
+						size="icon-sm"
+						disabled={model.saving}
+						onClick={() => void model.onDuplicateProvider(name)}
+						title={t("modelSettingsFeedback.copyProvider", { name })}
+						aria-label={t("modelSettingsFeedback.copyProvider", { name })}
+					>
+						<span aria-hidden="true" className="icon-[solar--copy-linear] h-3.5 w-3.5" />
+					</Button>
+					<Button
 						variant="ghost"
 						size="icon-sm"
 						onClick={(e) => {

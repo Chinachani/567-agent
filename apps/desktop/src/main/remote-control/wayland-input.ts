@@ -82,9 +82,10 @@ export function createWaylandInputAdapter(
 			return current?.absolute ? "absolute" : "relative";
 		},
 		setCaptureTarget(target) {
-			if (JSON.stringify(target) === JSON.stringify(captureTarget)) return;
+			if (JSON.stringify(target) === JSON.stringify(captureTarget)) return true;
 			disable();
 			captureTarget = target;
+			return true;
 		},
 		onGrantedChange(listener) {
 			listeners.add(listener);
@@ -386,7 +387,7 @@ async function inject(
 		const code = waylandKeycode(message.code);
 		if (code !== undefined) await portal.NotifyKeyboardKeycode(session, {}, code, message.action === "down" ? 1 : 0);
 	} else if (message.type === "text") {
-		let events = waylandTypingKeys(message.text);
+		let events = waylandTypingKeys(message.text, 32, true);
 		if (!events) {
 			if (!writeText) throw new Error("Remote text paste is unavailable");
 			// Unicode keysyms are not consistently supported by compositors or input methods.

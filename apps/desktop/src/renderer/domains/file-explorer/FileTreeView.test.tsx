@@ -1,10 +1,14 @@
 // @vitest-environment jsdom
 
+import { i18n, initI18n } from "@shared/i18n";
 import type { FileExplorerEntry, FileTreeViewProps } from "@vetta-org/theme-ui/file-explorer";
 import { FileTreeView, findFileTreeElement } from "@vetta-org/theme-ui/file-explorer";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { FilesPanel } from "./components/FilesPanel";
+import { useFileTreeDrag } from "./hooks/useFileTreeDrag";
 
 type MockVirtuosoProps = {
 	readonly data: readonly { readonly key: string }[];
@@ -111,7 +115,9 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	cleanup();
 	vi.restoreAllMocks();
+	vi.unstubAllGlobals();
 });
 
 describe("FileTreeView marquee selection", () => {
@@ -126,6 +132,7 @@ describe("FileTreeView marquee selection", () => {
 		fireEvent.mouseDown(scroller, { button: 0, clientX: 4, clientY: 24 * 100 + 2 });
 		fireEvent.mouseMove(window, { clientX: 80, clientY: 24 * 100 + 20 });
 		fireEvent.mouseUp(window);
+		fireEvent.click(scroller);
 
 		expect(onSelectPaths).toHaveBeenLastCalledWith(["/proj/f-100.ts"]);
 	});
@@ -146,6 +153,7 @@ describe("FileTreeView marquee selection", () => {
 		fireEvent.mouseDown(scroller, { button: 0, clientX: 4, clientY: 26 });
 		fireEvent.mouseMove(window, { clientX: 80, clientY: 46 });
 		fireEvent.mouseUp(window);
+		fireEvent.click(scroller);
 
 		expect(onSelectPaths).toHaveBeenLastCalledWith(["/proj/y.ts"]);
 	});
@@ -257,14 +265,157 @@ describe("FileTreeView keyboard focus", () => {
 		const { rerender } = render(<FileTreeView {...props} />);
 		const tree = screen.getByRole("tree");
 		fireEvent.keyDown(tree, { key: "Enter" });
-		expect(onSelectEntry).toHaveBeenCalledWith(
-			expect.objectContaining({ path: "/proj/f-3.ts" }),
-			{ toggle: false, range: false, activate: true },
-		);
+		expect(onSelectEntry).toHaveBeenCalledWith(expect.objectContaining({ path: "/proj/f-3.ts" }), {
+			toggle: false,
+			range: false,
+			activate: true,
+		});
 
 		onSelectEntry.mockClear();
 		rerender(<FileTreeView {...props} onTreeKeyDown={(event) => event.preventDefault()} />);
 		fireEvent.keyDown(tree, { key: "Enter" });
 		expect(onSelectEntry).not.toHaveBeenCalled();
 	});
+});
+
+function DesktopTree(props: FileTreeViewProps) {
+	const drag = useFileTreeDrag(props);
+	return (
+		<div {...drag.capture}>
+			<FileTreeView {...props} />
+		</div>
+	);
+}
+
+function mountDesktopTree(rootDir: string) {
+	const folder = rootDir + "/docs";
+	const props = makeProps({
+		rootDir,
+		cache: new Map([
+			[rootDir, [file(rootDir + "/source"), { ...file(folder), isDirectory: true }]],
+			[folder, [file(folder + "/inside")]],
+		]),
+		expandedDirs: new Set([folder]),
+	});
+	render(<DesktopTree {...props} />);
+	return props;
+}
+
+it("keeps clicks through small movements and starts native drag only when leaving the tree", () => {
+	const props = mountDesktopTree("/proj");
+	const source = screen.getByText("source");
+	fireEvent.mouseDown(source);
+	fireEvent.mouseMove(source, { buttons: 1, clientX: 9 });
+	fireEvent.mouseUp(source);
+	fireEvent.click(source, { detail: 1 });
+	expect(props.onSelectEntry).toHaveBeenCalledOnce();
+	expect(props.onNativeDragStart).not.toHaveBeenCalled();
+	fireEvent.mouseDown(source);
+	fireEvent.mouseMove(source, { buttons: 1, clientX: 11 });
+	expect(props.onNativeDragStart).not.toHaveBeenCalled();
+	fireEvent.mouseMove(document.body, { buttons: 1, clientX: 40 });
+	fireEvent.dragStart(source);
+	fireEvent.click(source, { detail: 1 });
+	expect(props.onNativeDragStart).toHaveBeenCalledExactlyOnceWith(["/proj/source"]);
+	expect(props.onSelectEntry).toHaveBeenCalledOnce();
+});
+
+it("moves only the rows grabbed inside the tree, ignoring a path supplied by an external drop", () => {
+	const props = mountDesktopTree("/proj");
+	const source = screen.getByText("source");
+	const inside = screen.getByText("inside");
+	fireEvent.mouseDown(source);
+	fireEvent.mouseMove(inside, { buttons: 1, clientX: 18 });
+	fireEvent.mouseUp(inside);
+	expect(props.onFileMove).toHaveBeenCalledExactlyOnceWith(["/proj/source"], "/proj/docs");
+	expect(props.onNativeDragStart).not.toHaveBeenCalled();
+	const files = [new File(["data"], "source")];
+	const dataTransfer = {
+		files,
+		types: ["Files", "application/agent567-path"],
+		getData: () => "/proj/source",
+		dropEffect: "none",
+	};
+	fireEvent.dragOver(inside, { dataTransfer });
+	expect(dataTransfer.dropEffect).toBe("copy");
+	fireEvent.drop(inside, { dataTransfer });
+	expect(props.onFileMove).toHaveBeenCalledOnce();
+	expect(props.onExternalDrop).toHaveBeenCalledExactlyOnceWith(files, "/proj/docs");
+});
+
+it("offers only a copy when the system drops a file from the same project", async () => {
+	initI18n();
+	const fs = {
+		readDir: vi.fn().mockResolvedValue([file("/proj/source"), { ...file("/proj/docs"), isDirectory: true }]),
+		watchDir: vi.fn(),
+		unwatchDir: vi.fn(),
+		onDirChanged: () => vi.fn(),
+		pathForFile: () => "/proj/source",
+		moveTreeEntries: vi.fn().mockResolvedValue({ moved: [], failed: 0, conflicts: 0 }),
+		prepareDrop: vi.fn().mockResolvedValue({
+			id: "copy-plan",
+			destinationDirectory: "/proj/docs",
+			items: [{ name: "source", isDirectory: false, hasConflict: true }],
+		}),
+		commitDrop: vi.fn().mockResolvedValue({ items: [{ status: "copied" }] }),
+		cancelDrop: vi.fn(),
+	};
+	vi.stubGlobal("agent567", { fs });
+	const { rerender } = render(<FilesPanel cwd="/proj" />);
+	const files = [new File(["body"], "source")];
+	const docs = await screen.findByText("docs");
+	await act(async () => {
+		fireEvent.drop(docs, { dataTransfer: { files, types: ["Files"], getData: () => "" } });
+	});
+	expect(fs.moveTreeEntries).not.toHaveBeenCalled();
+	expect(fs.prepareDrop).toHaveBeenCalledExactlyOnceWith(files, "/proj/docs");
+	expect(screen.queryByRole("button", { name: i18n.t("chat:fileExplorer.transfer.move") })).toBeNull();
+	await act(async () => {
+		fireEvent.click(screen.getByRole("button", { name: i18n.t("chat:fileExplorer.transfer.copy") }));
+	});
+	expect(fs.commitDrop).toHaveBeenCalledExactlyOnceWith("copy-plan", "copy", "keep-both");
+
+	fs.prepareDrop.mockResolvedValueOnce({ id: "stale", destinationDirectory: "/proj/docs", items: [] });
+	fireEvent.drop(screen.getByText("docs"), { dataTransfer: { files, types: ["Files"] } });
+	await act(async () => rerender(<FilesPanel cwd="/other" />));
+	expect(fs.cancelDrop).toHaveBeenCalledWith("stale");
+	expect(screen.queryByRole("dialog")).toBeNull();
+	expect(fs.commitDrop).toHaveBeenCalledOnce();
+});
+
+it("routes a file row to its parent, a folder to itself and the background to the root", () => {
+	const props = mountDesktopTree("/proj");
+	const files = [new File(["test"], "source")];
+	const dataTransfer = { files, types: ["Files"], getData: () => "" };
+	const inside = screen.getByText("inside");
+	const docs = screen.getByText("docs");
+	fireEvent.dragOver(inside, { dataTransfer });
+	expect(docs.closest("[data-drop-target]")).not.toBeNull();
+	fireEvent.drop(inside, { dataTransfer });
+	fireEvent.drop(docs, { dataTransfer });
+	fireEvent.drop(screen.getByRole("tree"), { dataTransfer });
+	expect(vi.mocked(props.onExternalDrop).mock.calls).toEqual([
+		[files, "/proj/docs"],
+		[files, "/proj/docs"],
+		[files, "/proj"],
+	]);
+	expect(props.onFileMove).not.toHaveBeenCalled();
+});
+
+it("moves within an SSH tree without native drag, ignoring self and same-directory drops", () => {
+	const props = mountDesktopTree("ssh://host/p");
+	const source = screen.getByText("source");
+	const inside = screen.getByText("inside");
+	for (const [from, to] of [
+		[source, source],
+		[inside, inside],
+		[screen.getByText("docs"), inside],
+		[source, inside],
+	]) {
+		fireEvent.mouseDown(from);
+		fireEvent.mouseMove(to, { buttons: 1, clientX: 20 });
+		fireEvent.mouseUp(to);
+	}
+	expect(props.onNativeDragStart).not.toHaveBeenCalled();
+	expect(props.onFileMove).toHaveBeenCalledExactlyOnceWith(["ssh://host/p/source"], "ssh://host/p/docs");
 });

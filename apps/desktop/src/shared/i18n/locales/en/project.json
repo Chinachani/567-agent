@@ -402,6 +402,10 @@
 	},
 	"detail": {
 		"typeBatch": "Batch Task",
+		"remoteHost": "SSH host",
+		"unknownHost": "Unregistered SSH host",
+		"remoteLocation": "{{host}} · {{directory}}",
+		"remoteTitle": "{{name}} · {{location}}",
 		"showInFinder": "Reveal in Finder",
 		"showInExplorer": "Show in Explorer",
 		"finder": "Finder",
@@ -585,6 +589,20 @@
 		}
 	},
 	"collaboration": {
+		"run": {
+			"title": "Collaboration steps and results",
+			"stop": "Stop this branch",
+			"stopRun": "Stop this run",
+			"stopRunConfirm": "Stop all steps in this run? Saved results will be kept and other runs will continue.",
+			"stopping": "Waiting for active steps to stop…",
+			"skip": "Skip step",
+			"skipped": "Skipped",
+			"skipConfirm": "This step will never run. Other steps will continue as planned.",
+			"finish": "Finish early",
+			"finished": "Finished early",
+			"finishConfirm": "Keep existing results, stop active steps and close all remaining steps in this run. This cannot be undone.",
+			"continueConfirm": "Check the existing results first. Continuing resumes collaboration and may call the model again."
+		},
 		"externalHelp": "Add external conversations from this project and save their responsibilities, with a 567 conversation coordinating. Sending uses your external-agent setting and client approvals. Read-only access is offered where supported. Click history-only conversations to view them.",
 		"discoveryWarning": "Some clients could not be loaded. Reload to try again.",
 		"discardDraft": "Refreshing will discard unsaved collaboration roles. Continue?",

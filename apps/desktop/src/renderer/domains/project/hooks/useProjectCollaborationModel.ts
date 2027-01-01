@@ -6,7 +6,6 @@ import { useNavigate } from "@tanstack/react-router";
 import type {
 	ProjectCollaborationCandidateView,
 	ProjectCollaborationMemberView,
-	ProjectCollaborationTaskView,
 	ProjectCollaborationViewLabels,
 	ProjectCollaborationViewProps,
 } from "@vetta-org/theme-ui/project";
@@ -16,12 +15,34 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
 	ProjectCollaborationCandidate,
 	ProjectCollaborationConfig,
+	ProjectCollaborationControl,
 	ProjectCollaborationMember,
 	ProjectCollaborationSnapshot,
 	ProjectCollaborationTask,
 } from "@/shared/project-collaboration";
 
-type ProjectCollaborationViewModel = ProjectCollaborationViewProps;
+import { type CollaborationStep, collaborationRuns } from "./collaboration-runs";
+
+type ControlAction = ProjectCollaborationControl["action"];
+type ProjectCollaborationViewModel = ProjectCollaborationViewProps & {
+	selectedRun?: ReturnType<typeof collaborationRuns>[number];
+	closeRun: () => void;
+	runAction: (action: ControlAction, taskId: string) => Promise<void>;
+	controlAction: ControlAction | null;
+	runLabels: Record<
+		| "title"
+		| "stop"
+		| "stopRun"
+		| "stopRunConfirm"
+		| "stopping"
+		| "skip"
+		| "finish"
+		| "skipConfirm"
+		| "finishConfirm"
+		| "continueConfirm",
+		string
+	>;
+};
 type ProjectOperation = { cwd: string; generation: number };
 
 function operationIsCurrent(operation: ProjectOperation | null, cwd: string, generation: number): boolean {
@@ -144,12 +165,12 @@ export function useProjectCollaborationModel(
 	const [baseRevision, setBaseRevision] = useState<number | null>(null);
 	const [loading, setLoading] = useState(true);
 	const [saving, setSaving] = useState(false);
-	const [control, setControl] = useState<"pause" | "resume" | "stop" | "continue" | null>(null);
+	const [control, setControl] = useState<ControlAction | null>(null);
 	const [controlTaskId, setControlTaskId] = useState<string | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [statusMessage, setStatusMessage] = useState<string | null>(null);
 	const [search, setSearch] = useState("");
-	const [expandedTaskIds, setExpandedTaskIds] = useState<string[]>([]);
+	const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
 	const requestVersion = useRef(0);
 	const savingOperationRef = useRef<ProjectOperation | null>(null);
 	const controlOperationRef = useRef<ProjectOperation | null>(null);
@@ -244,7 +265,7 @@ export function useProjectCollaborationModel(
 	useEffect(() => {
 		void cwd;
 		setSearch("");
-		setExpandedTaskIds([]);
+		setSelectedRunId(null);
 	}, [cwd]);
 
 	const isDirty = Boolean(snapshot && draft && !sameConfig(draft, snapshot.config));
@@ -311,9 +332,10 @@ export function useProjectCollaborationModel(
 	}, [baseRevision, commitMutationSnapshot, cwd, draft, isDirty, snapshot, t]);
 
 	const onControl = useCallback(
-		async (action: "pause" | "resume" | "stop", taskId?: string) => {
+		async (action: ControlAction, taskId?: string) => {
 			if (
 				!snapshot ||
+				currentCwdRef.current !== cwd ||
 				snapshot.cwd !== cwd ||
 				operationIsCurrent(controlOperationRef.current, cwd, cwdGenerationRef.current) ||
 				saving ||
@@ -336,47 +358,6 @@ export function useProjectCollaborationModel(
 					action,
 					...(taskId ? { taskId } : {}),
 				});
-				if (!isCurrentOperation()) return;
-				commitMutationSnapshot(updated);
-			} catch (cause) {
-				if (isCurrentOperation())
-					setError(cause instanceof Error ? cause.message : t("collaboration.controlFailed"));
-			} finally {
-				if (controlOperationRef.current === operation) {
-					controlOperationRef.current = null;
-					if (isCurrentOperation()) {
-						setControl(null);
-						setControlTaskId(null);
-					}
-				}
-			}
-		},
-		[commitMutationSnapshot, cwd, isDirty, saving, snapshot, t],
-	);
-
-	const onContinueTask = useCallback(
-		async (taskId: string) => {
-			if (
-				!snapshot ||
-				snapshot.cwd !== cwd ||
-				operationIsCurrent(controlOperationRef.current, cwd, cwdGenerationRef.current) ||
-				saving ||
-				operationIsCurrent(savingOperationRef.current, cwd, cwdGenerationRef.current) ||
-				isDirty
-			)
-				return;
-			const operation = { cwd, generation: cwdGenerationRef.current };
-			const operationCwd = cwd;
-			const operationGeneration = cwdGenerationRef.current;
-			const isCurrentOperation = () =>
-				currentCwdRef.current === operationCwd && cwdGenerationRef.current === operationGeneration;
-			controlOperationRef.current = operation;
-			setControl("continue");
-			setControlTaskId(taskId);
-			setError(null);
-			setStatusMessage(null);
-			try {
-				const updated = await window.agent567.project.controlCollaboration(cwd, { action: "continue", taskId });
 				if (!isCurrentOperation()) return;
 				commitMutationSnapshot(updated);
 			} catch (cause) {
@@ -432,7 +413,7 @@ export function useProjectCollaborationModel(
 	const candidateNames = new Map(candidates.map((candidate) => [candidate.sessionId, candidate.name]));
 	const projectSessions = sessionsMap.get(cwd) ?? [];
 	const projectSessionById = new Map(projectSessions.map((session) => [session.id, session]));
-	const tasks: ProjectCollaborationTaskView[] = (snapshot?.tasks ?? []).map((task: ProjectCollaborationTask) => {
+	const steps: CollaborationStep[] = (snapshot?.tasks ?? []).map((task: ProjectCollaborationTask) => {
 		const targetName =
 			candidateNames.get(task.targetSessionId) ??
 			projectSessionById.get(task.targetSessionId)?.name ??
@@ -443,6 +424,9 @@ export function useProjectCollaborationModel(
 			task.sourceSessionId;
 		return {
 			id: task.id,
+			rootId: task.rootId,
+			started: task.startedAt !== undefined,
+			endReason: task.endReason,
 			kind: task.kind,
 			sourceSessionId: task.sourceSessionId,
 			targetSessionId: task.targetSessionId,
@@ -454,7 +438,12 @@ export function useProjectCollaborationModel(
 			sourceName,
 			kindLabel: t(`collaboration.taskKind.${task.kind}`),
 			status: task.status,
-			statusLabel: t(`collaboration.taskStatus.${task.status}`),
+			statusLabel:
+				task.endReason === "skip"
+					? t("collaboration.run.skipped")
+					: task.status === "running" && task.endReason
+						? t("collaboration.run.stopping")
+						: t(`collaboration.taskStatus.${task.status}`),
 			result: task.result ?? null,
 			error: task.error ?? null,
 			updatedAt: task.finishedAt ?? task.startedAt ?? task.createdAt,
@@ -465,21 +454,39 @@ export function useProjectCollaborationModel(
 		};
 	});
 
+	const runs = collaborationRuns(steps, t);
 	return {
 		enabled: draft?.enabled ?? false,
 		paused: draft?.paused ?? false,
 		memberCount: draft?.members.length ?? 0,
-		runningTaskCount:
-			snapshot?.tasks.filter((task) => task.status === "running" || task.status === "waiting").length ?? 0,
+		runningTaskCount: runs.filter((run) =>
+			run.steps.some((step) => step.status === "running" || step.status === "waiting"),
+		).length,
 		coordinatorSessionId: draft?.coordinatorSessionId ?? null,
 		members,
 		candidates,
-		tasks,
+		tasks: runs.map((run) => run.summary),
 		search,
-		expandedTaskIds,
+		expandedTaskIds: [],
+		selectedRun: snapshot?.cwd === cwd ? runs.find((run) => run.summary.id === selectedRunId) : undefined,
+		closeRun: () => setSelectedRunId(null),
+		runAction: onControl,
+		controlAction: control,
+		runLabels: {
+			title: t("collaboration.run.title"),
+			stop: t("collaboration.run.stop"),
+			stopRun: t("collaboration.run.stopRun"),
+			stopRunConfirm: t("collaboration.run.stopRunConfirm"),
+			stopping: t("collaboration.run.stopping"),
+			skip: t("collaboration.run.skip"),
+			finish: t("collaboration.run.finish"),
+			skipConfirm: t("collaboration.run.skipConfirm"),
+			finishConfirm: t("collaboration.run.finishConfirm"),
+			continueConfirm: t("collaboration.run.continueConfirm"),
+		},
 		loading,
 		saving: saving || control != null,
-		control,
+		control: control === "skip" || control === "finish" ? null : control,
 		controlTaskId,
 		error,
 		statusMessage,
@@ -539,24 +546,25 @@ export function useProjectCollaborationModel(
 		},
 		onToggleEnabled: (enabled) => updateDraft((current) => ({ ...current, enabled })),
 		onControl,
-		onContinueTask,
-		onToggleTask: (taskId) =>
-			setExpandedTaskIds((current) =>
-				current.includes(taskId) ? current.filter((id) => id !== taskId) : [...current, taskId],
-			),
+		onContinueTask: (taskId) => onControl("continue", taskId),
+		onToggleTask: setSelectedRunId,
 		onSave,
 		onOpenSession: (sessionId) => {
 			const candidate = candidateMap.get(sessionId);
 			if (candidate?.external) {
 				const { scope, session, clientName } = candidate.external;
 				if (!session.targetId) return;
+				setSelectedRunId(null);
 				rememberExternalSession(store, { scope, session, clientName, targetId: session.targetId });
 				void navigate(externalSessionRoute(cwd, session.targetId));
 				return;
 			}
 			const session = projectSessionById.get(sessionId);
 			const path = candidate?.path ?? session?.path;
-			if (path && openSessionFnRef.current) void openSessionFnRef.current(cwd, path);
+			if (path && openSessionFnRef.current) {
+				setSelectedRunId(null);
+				void openSessionFnRef.current(cwd, path);
+			}
 		},
 		onReload: () => {
 			const reload = () => {

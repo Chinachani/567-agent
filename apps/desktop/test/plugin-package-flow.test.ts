@@ -45,16 +45,21 @@ describe("plugin package distribution", () => {
 				const events: string[] = [];
 				const service = new PluginPackageOpenService({
 					revealApp: () => events.push("reveal"),
-					inspect: async (file) => readPluginManifestFromArchive(await readFile(file)),
-					confirm: async (_file, manifest) => {
+					inspect: async (file) => {
+						const archive = await readFile(file);
+						return { archive, manifest: readPluginManifestFromArchive(archive) };
+					},
+					confirm: async (file, manifest) => {
 						expect(manifest.id).toBe("demo");
+						// Simulate a replacement while the native prompt is open.
+						await writeFile(file, "changed after inspection");
 						events.push("confirm");
 						return true;
 					},
-					install: async (file, inspected) => {
-						await extractPluginArchive(await readFile(file), join(root, "extract"));
+					install: async (_file, inspected) => {
+						await extractPluginArchive(inspected.archive, join(root, "extract"));
 						const { manifest, sourceDir } = await findPluginManifest(join(root, "extract"));
-						expect(manifest).toEqual(inspected);
+						expect(manifest).toEqual(inspected.manifest);
 						validatePluginPackageResources(sourceDir, manifest);
 						await copyPluginPackage(sourceDir, join(root, "plugins"), manifest.id, manifest.version);
 						events.push("installed");

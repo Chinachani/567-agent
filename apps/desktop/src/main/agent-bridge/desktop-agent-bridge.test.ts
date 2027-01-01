@@ -9,15 +9,21 @@ import type { AgentProcessSpec, LineProcess, LineProcessExit } from "@567agent/a
 import { spawnAgentLineProcess } from "@567agent/agent-bridge/node";
 import { formatSshProjectUri, SshConnection, type SshHost, type SshProcessRunner } from "@567agent/ssh-transport";
 import type { WebContents } from "electron";
-import { afterEach, beforeAll, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { DesktopAgentScope } from "../../shared/agent-bridge-ipc.js";
 import { initializeMainMessages } from "../i18n/messages.js";
 import { DesktopAgentApprovalBroker } from "./desktop-agent-approval-broker.js";
 import { DesktopAgentBridge } from "./desktop-agent-bridge.js";
-import { localSessionFiles } from "./session-files.js";
+import { localSessionFiles as hostFiles } from "./session-files.js";
 import { openSshAgentProcess } from "./ssh-line-process.js";
 
 beforeAll(() => initializeMainMessages("en"));
+
+let localSessionFiles: typeof hostFiles;
+beforeEach(async () => {
+	const profile = await directory();
+	localSessionFiles = { ...hostFiles, codexRoot: async () => profile };
+});
 
 it("runs collaboration through durable receipts and enforces Codex read-only without approving writes", async () => {
 	const cwd = await directory();
@@ -78,6 +84,7 @@ it("accepts an equivalent registered project path when resolving a bridge scope"
 it("keeps the last local catalog visible when a later session listing times out", async () => {
 	const cwd = await directory();
 	const root = await directory();
+	const files = { ...localSessionFiles, codexRoot: async () => root };
 	let unavailable = false;
 	const open = vi.fn(async (spec: AgentProcessSpec) => {
 		if (unavailable) throw new Error("thread/list timed out");
@@ -89,7 +96,7 @@ it("keeps the last local catalog visible when a later session listing times out"
 		projects: async () => [{ path: cwd }],
 		hosts: async () => [],
 		clients: () => TEST_CLIENTS,
-		execution: () => ({ files: localSessionFiles, open }),
+		execution: () => ({ files, open }),
 	});
 	const scope = { project: cwd, hostId: null, client: "codex" } as const;
 	let now = Date.now();
@@ -112,8 +119,53 @@ it("keeps the last local catalog visible when a later session listing times out"
 		});
 		now += 2 * 60_000;
 		await expect(bridge.catalog(scope)).rejects.toThrow("thread/list timed out");
+		unavailable = false;
+		await writeFile(join(root, "auth.json"), "first test profile");
+		await bridge.catalog(scope);
+		unavailable = true;
+		await writeFile(join(root, "auth.json"), "another test profile");
+		await expect(bridge.catalog(scope)).rejects.toThrow("thread/list timed out");
 	} finally {
 		clock.mockRestore();
+		bridge.stop();
+	}
+});
+
+it("keeps live Codex pagination available without reusing a catalog when the profile cannot be inspected", async () => {
+	const cwd = await directory();
+	const root = await directory();
+	const files = {
+		...localSessionFiles,
+		codexRoot: async () => root,
+		identity: async () => {
+			throw new Error("profile metadata unavailable");
+		},
+	};
+	let unavailable = false;
+	const bridge = new DesktopAgentBridge({
+		root,
+		canSend: () => true,
+		projects: async () => [{ path: cwd }],
+		hosts: async () => [],
+		clients: () => TEST_CLIENTS,
+		execution: () => ({
+			files,
+			open: async (spec) => {
+				if (unavailable) throw new Error("listing unavailable");
+				return localProcess(spec, { onPrompt: () => {}, catalogCursor: "more" });
+			},
+		}),
+	});
+	const scope = { project: cwd, hostId: null, client: "codex" } as const;
+	try {
+		await writeFile(join(root, "auth.json"), "sample");
+		const first = await bridge.catalog(scope);
+		expect(first.nextCursor).toBeTruthy();
+		const second = await bridge.catalog(scope, first.nextCursor);
+		expect(second.nextCursor).toBeUndefined();
+		unavailable = true;
+		await expect(bridge.catalog(scope)).rejects.toThrow("listing unavailable");
+	} finally {
 		bridge.stop();
 	}
 });
@@ -266,6 +318,9 @@ it("discovers OpenCode legacy sessions during migration, paginates, and reads hi
 			sessions: [{ displayId: "legacy-50" }, { displayId: "legacy-51" }],
 		});
 		await expect(bridge.catalog({ ...scope, project: elsewhere }, first.nextCursor)).rejects.toThrow(/expired/i);
+		vi.stubEnv("OPENCODE_DB", join(home, "other.db"));
+		await expect(bridge.catalog(scope, first.nextCursor)).rejects.toThrow(/expired/i);
+		vi.stubEnv("OPENCODE_DB", path);
 		await bridge.setSaved(scope, first.sessions[1]!.selectionId, true);
 		database.prepare("INSERT INTO session_v2 VALUES ('legacy-1', ?, 'Migrated', NULL, 501, NULL)").run(cwd);
 		const mixed = await bridge.catalog(scope);
@@ -307,6 +362,93 @@ it("discovers OpenCode legacy sessions during migration, paginates, and reads hi
 		expect(open).not.toHaveBeenCalled();
 	} finally {
 		database.close();
+	}
+});
+
+it("isolates locked Antigravity stores, reuses only this project's last page and rechecks history", async () => {
+	const cwd = await directory();
+	const other = await directory();
+	const home = await directory();
+	const open = vi.fn(async () => {
+		throw new Error("Unexpected ACP process");
+	});
+	const bridge = new DesktopAgentBridge({
+		root: home,
+		canSend: () => true,
+		projects: async () => [{ path: cwd }, { path: other }],
+		hosts: async () => [],
+		clients: () => [{ id: "antigravity", label: "Antigravity" }],
+		execution: () => ({ files: { ...localSessionFiles, home: async () => home }, open }),
+	});
+	const scope = { project: cwd, hostId: null, client: "antigravity" } as const;
+	const writers: DatabaseSync[] = [];
+	try {
+		for (const source of ["antigravity-cli", "antigravity"]) {
+			const folder = join(home, ".gemini", source);
+			await mkdir(folder, { recursive: true });
+			const writer = new DatabaseSync(join(folder, "conversation_summaries.db"));
+			writers.push(writer);
+			writer.exec(
+				"CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, last_modified_time TEXT, workspace_uris TEXT)",
+			);
+			const insert = writer.prepare("INSERT INTO conversation_summaries VALUES (?, ?, ?, ?)");
+			insert.run(ID, source, "2026-12-31T12:10:00Z", JSON.stringify([pathToFileURL(cwd).href]));
+			if (source === "antigravity") {
+				insert.run(OTHER, "elsewhere", "2026-12-31T12:20:00Z", JSON.stringify([pathToFileURL(other).href]));
+			}
+		}
+		const first = await bridge.catalog(scope);
+		const cli = first.sessions.find((item) => item.sendable)!;
+		expect(cli.title).toBe("antigravity-cli");
+		writers[0]!.exec("BEGIN EXCLUSIVE");
+		writers[1]!.exec("UPDATE conversation_summaries SET title = 'changed'");
+		const during = await bridge.catalog(scope);
+		expect(during.sessions.find((item) => item.sendable)).toMatchObject({
+			targetId: cli.targetId,
+			observedAt: cli.observedAt,
+			stateFreshness: "cached_snapshot",
+		});
+		expect(during.sessions.find((item) => item.readOnly)?.title).toBe("changed");
+		const independent = await bridge.catalog({ ...scope, project: other });
+		expect(independent.sessions).toMatchObject([{ displayId: OTHER, readOnly: true }]);
+		const insert = writers[1]!.prepare("INSERT INTO conversation_summaries VALUES (?, ?, ?, ?)");
+		for (let index = 0; index < 52; index++) {
+			const id = `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
+			insert.run(id, "desktop", "2026-12-30T12:15:00Z", JSON.stringify([pathToFileURL(other).href]));
+		}
+		const otherScope = { ...scope, project: other };
+		const page = await bridge.catalog(otherScope);
+		expect(page.sessions).toHaveLength(50);
+		expect(page.nextCursor).toBeDefined();
+		const lateFolder = join(home, ".gemini", "antigravity-insiders");
+		await mkdir(lateFolder, { recursive: true });
+		const late = new DatabaseSync(join(lateFolder, "conversation_summaries.db"));
+		writers.push(late);
+		late.exec(
+			"CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, last_modified_time TEXT, workspace_uris TEXT)",
+		);
+		late
+			.prepare("INSERT INTO conversation_summaries VALUES (?, ?, ?, ?)")
+			.run(ID, "late", "2026-12-29T12:15:00Z", JSON.stringify([pathToFileURL(other).href]));
+		const rest = await bridge.catalog(otherScope, page.nextCursor);
+		expect(rest.sessions).toHaveLength(3);
+		expect(new Set([...page.sessions, ...rest.sessions].map((item) => item.displayId)).size).toBe(53);
+		await expect(bridge.history(scope, cli.selectionId)).rejects.toThrow(/database/i);
+		writers[0]!.exec("UPDATE conversation_summaries SET title = 'committed'");
+		const release = setTimeout(() => writers[0]!.exec("COMMIT"), 12);
+		try {
+			expect((await bridge.catalog(scope)).sessions.find((item) => item.sendable)?.title).toBe("committed");
+		} finally {
+			clearTimeout(release);
+		}
+		writers[0]!.exec("DELETE FROM conversation_summaries");
+		expect((await bridge.catalog(scope)).sessions).toMatchObject([{ title: "changed" }]);
+		writers[0]!.exec("BEGIN EXCLUSIVE");
+		expect((await bridge.catalog(scope)).sessions).toMatchObject([{ title: "changed" }]);
+		expect(open).not.toHaveBeenCalled();
+	} finally {
+		for (const writer of writers) writer.close();
+		bridge.stop();
 	}
 });
 
@@ -421,6 +563,7 @@ function wire(
 		activeWriter?: boolean;
 		resumeFailure?: () => "closing" | "occupied" | undefined;
 		catalogIds?: () => readonly string[];
+		catalogCursor?: string;
 		legacyHistory?: "mode" | "missing-method";
 		rolloutPath?: string;
 		turnStatus?: () => string;
@@ -469,6 +612,7 @@ function wire(
 				}
 				const knownIds = options.catalogIds?.();
 				reply({
+					nextCursor: request.params.cursor ? undefined : options.catalogCursor,
 					data: knownIds
 						? knownIds.map((id) => ({
 								id,

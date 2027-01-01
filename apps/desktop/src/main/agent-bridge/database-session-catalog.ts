@@ -1,6 +1,7 @@
 import { lstat } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import type * as Sqlite from "node:sqlite";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import {
 	type AgentCatalogSession,
@@ -25,6 +26,7 @@ type HistoryRole = AgentHistoryMessage["role"];
 
 export interface DatabaseCatalogSession extends AgentCatalogSession {
 	readonly database: string;
+	readonly databaseIdentity: string;
 	readonly source: SessionSource;
 	readonly updatedAt: number;
 	readonly readOnly: boolean;
@@ -73,7 +75,7 @@ function agyWorkspaceMatches(files: SessionFiles, cwd: string, value: unknown): 
 	);
 }
 
-async function databasePath(files: SessionFiles, source: SessionSource): Promise<string | undefined> {
+async function locateDatabase(files: SessionFiles, source: SessionSource) {
 	const home = await files.home();
 	let path: string;
 	if (source === "session" || source === "session_v2") {
@@ -91,27 +93,40 @@ async function databasePath(files: SessionFiles, source: SessionSource): Promise
 	}
 	try {
 		const canonical = await files.realPath(path);
-		if (!(await lstat(canonical)).isFile()) throw new Error(mainT("agentBridge.localCatalogUnavailable"));
-		return canonical;
+		const stat = await lstat(canonical, { bigint: true });
+		if (!stat.isFile()) throw new Error(mainT("agentBridge.localCatalogUnavailable"));
+		return { path: canonical, identity: [stat.dev, stat.ino, stat.birthtimeNs].join(":") };
 	} catch (error) {
 		if (isMissing(error)) return undefined;
 		throw error;
 	}
 }
 
-function readDatabase<T>(path: string, read: (database: Sqlite.DatabaseSync) => T): T {
-	try {
-		const sqlite: typeof Sqlite | undefined = process.getBuiltinModule("node:sqlite");
-		if (!sqlite) throw new Error("SQLite unavailable");
-		const database = new sqlite.DatabaseSync(path, { readOnly: true });
+function isBusy(cause: unknown): boolean {
+	const code = record(cause).errcode;
+	if (typeof code !== "number") return false;
+	// Extended SQLite error codes carry the primary result in the low byte.
+	const primary = code & 0xff;
+	return primary === 5 || primary === 6;
+}
+
+async function readDatabase<T>(path: string, read: (database: Sqlite.DatabaseSync) => T): Promise<T> {
+	for (let attempt = 0; ; attempt++) {
 		try {
-			database.exec("PRAGMA trusted_schema = OFF; BEGIN");
-			return read(database);
-		} finally {
-			database.close();
+			const sqlite: typeof Sqlite | undefined = process.getBuiltinModule("node:sqlite");
+			if (!sqlite) throw new Error("SQLite unavailable");
+			const database = new sqlite.DatabaseSync(path, { readOnly: true });
+			try {
+				database.exec("PRAGMA trusted_schema = OFF; BEGIN");
+				return read(database);
+			} finally {
+				database.close();
+			}
+		} catch (cause) {
+			if (!isBusy(cause) || attempt >= 2) throw new Error(mainT("agentBridge.localCatalogUnavailable"), { cause });
+			// Release the read transaction before yielding to the writer and main loop.
+			await delay(25 * (attempt + 1));
 		}
-	} catch (cause) {
-		throw new Error(mainT("agentBridge.localCatalogUnavailable"), { cause });
 	}
 }
 
@@ -174,7 +189,7 @@ function withSource<T>(
 	path: string,
 	source: SessionSource,
 	read: (database: Sqlite.DatabaseSync, query: string, source: SessionSource) => T,
-): T[] {
+): Promise<T[]> {
 	return readDatabase(path, (database) => {
 		if (source === "session" || source === "session_v2") {
 			database.function("project_match", (directory) => Number(sameWorkspace(files, cwd, directory)));
@@ -230,63 +245,124 @@ function historyUsageSummary(
 	};
 }
 
-export async function listDatabaseSessions(
-	files: SessionFiles,
-	client: AcpCatalogClient,
-	cwd: string,
-	limit: number,
-	after?: DatabaseCatalogSession,
-	ids?: readonly string[],
-): Promise<DatabaseCatalogSession[]> {
-	const stores: readonly SessionSource[] = client === "opencode" ? ["session"] : AGY_STORES;
-	const pages = await Promise.all(
-		stores.map(async (store) => {
-			const path = await databasePath(files, store);
-			if (!path) return [];
-			return withSource(files, cwd, path, store, (database, query, source) => {
-				const pastCursor = after
-					? `AND (updated_at < ? OR (updated_at = ? AND id ${source > after.source ? ">=" : ">"} ?))`
-					: "";
-				const rows = database
-					.prepare(`SELECT * FROM (${query}) WHERE updated_at IS NOT NULL ${pastCursor}
+export type DatabaseSnapshots = Map<string, { observedAt: number; sessions: DatabaseCatalogSession[] }>;
+
+interface CatalogStore {
+	readonly source: SessionSource;
+	readonly path: string;
+	readonly identity: string;
+}
+
+export interface DatabaseCursor {
+	readonly last: DatabaseCatalogSession;
+	readonly stores: readonly CatalogStore[];
+}
+
+interface CatalogQuery {
+	readonly files: SessionFiles;
+	readonly cwd: string;
+	readonly limit: number;
+	readonly after?: DatabaseCursor;
+	readonly ids?: readonly string[];
+}
+
+async function readStorePage(selection: CatalogQuery, store: SessionSource, file: { path: string; identity: string }) {
+	const { files, cwd, ids } = selection;
+	const limit = selection.limit + 1;
+	const { path, identity } = file;
+	const after = selection.after?.last;
+	const page = await withSource(files, cwd, path, store, (database, query, source) => {
+		const pastCursor = after
+			? `AND (updated_at < ? OR (updated_at = ? AND id ${source > after.source ? ">=" : ">"} ?))`
+			: "";
+		const rows = database
+			.prepare(`SELECT * FROM (${query}) WHERE updated_at IS NOT NULL ${pastCursor}
 				${ids ? "AND id IN (SELECT value FROM json_each(?))" : ""}
 				ORDER BY updated_at DESC, id COLLATE BINARY LIMIT ?`)
-					.all(
-						...(after ? [after.updatedAt, after.updatedAt, after.externalSessionId] : []),
-						...(ids ? [JSON.stringify(ids)] : []),
-						limit,
-					);
-				return rows.flatMap((row): DatabaseCatalogSession[] => {
-					const id = text(row.id);
-					if (!id || typeof row.updated_at !== "number") return [];
-					const readOnly = source === "antigravity" || source === "antigravity-insiders";
-					return [
-						{
-							database: path,
-							source,
-							cwd,
-							externalSessionId: id,
-							title: text(row.title),
-							updatedAt: row.updated_at,
-							readOnly,
-							section: readOnly
-								? {
-										id: source,
-										name: mainT(
-											source === "antigravity"
-												? "agentBridge.antigravityDesktop"
-												: "agentBridge.antigravityInsiders",
-										),
-									}
-								: undefined,
-							...model(row.model),
-						},
-					];
-				});
-			}).flat();
+			.all(
+				...(after ? [after.updatedAt, after.updatedAt, after.externalSessionId] : []),
+				...(ids ? [JSON.stringify(ids)] : []),
+				limit,
+			);
+		return rows.flatMap((row): DatabaseCatalogSession[] => {
+			const id = text(row.id);
+			if (!id || typeof row.updated_at !== "number") return [];
+			const readOnly = source === "antigravity" || source === "antigravity-insiders";
+			return [
+				{
+					database: path,
+					databaseIdentity: identity,
+					source,
+					cwd,
+					externalSessionId: id,
+					title: text(row.title),
+					updatedAt: row.updated_at,
+					readOnly,
+					section: readOnly
+						? {
+								id: source,
+								name: mainT(
+									source === "antigravity"
+										? "agentBridge.antigravityDesktop"
+										: "agentBridge.antigravityInsiders",
+								),
+							}
+						: undefined,
+					...model(row.model),
+				},
+			];
+		});
+	});
+	const observedAt = Date.now();
+	return page.flat().map((session) => ({ ...session, observedAt }));
+}
+
+export async function listDatabaseSessions(
+	client: AcpCatalogClient,
+	options: CatalogQuery & { snapshots?: DatabaseSnapshots; scopeKey?: string },
+) {
+	const { files, cwd, after, ids, limit } = options;
+	const snapshots = after || ids ? undefined : options.snapshots;
+	const stores: readonly SessionSource[] =
+		after?.stores.map(({ source }) => source) ?? (client === "opencode" ? ["session"] : AGY_STORES);
+	const pages = await Promise.allSettled(
+		stores.map(async (store, index) => {
+			const file = await locateDatabase(files, store);
+			const previous = after?.stores[index];
+			if (previous && (previous.identity !== file?.identity || previous.path !== file.path)) {
+				throw new Error(mainT("agentBridge.catalogExpired"));
+			}
+			if (!file) return;
+			const location = { source: store, ...file };
+			const { path, identity } = file;
+			const key = JSON.stringify([options.scopeKey, cwd, store, path, identity]);
+			try {
+				const sessions = await readStorePage(options, store, file);
+				if (snapshots) {
+					snapshots.delete(key);
+					if (sessions.length) snapshots.set(key, { sessions, observedAt: sessions[0]!.observedAt });
+					if (snapshots.size > 64) snapshots.delete(snapshots.keys().next().value!);
+				}
+				return { location, sessions };
+			} catch (error) {
+				const cached = snapshots?.get(key);
+				if (cached && error instanceof Error && isBusy(error.cause) && Date.now() - cached.observedAt < 600_000) {
+					return { location, sessions: cached.sessions };
+				}
+				throw error;
+			}
 		}),
 	);
-	return pages.flat().sort(compareSessions).slice(0, limit);
+	const available = pages.flatMap((page) => (page.status === "fulfilled" && page.value ? [page.value] : []));
+	const sessions = available.flatMap((page) => page.sessions);
+	const failure = pages.find((page) => page.status === "rejected");
+	if (failure && (after || !sessions.length)) throw failure.reason;
+	// Only paginate sources readable on the first page. A recovered store
+	// joins on refresh, starting at its newest row, never mid-list.
+	sessions.sort(compareSessions);
+	const last = sessions[limit - 1];
+	const next = sessions.length > limit && last ? { last, stores: available.map((page) => page.location) } : undefined;
+	return { sessions: sessions.slice(0, limit), next };
 }
 
 async function withSelection<T>(
@@ -295,9 +371,11 @@ async function withSelection<T>(
 	session: DatabaseCatalogSession,
 	read: (database: Sqlite.DatabaseSync, source: SessionSource) => T,
 ): Promise<T> {
-	const path = await databasePath(files, session.source);
-	if (!path || !files.samePath(path, session.database)) throw new Error(mainT("agentBridge.sessionMoved"));
-	const result = withSource(files, cwd, path, session.source, (database, query, source) => {
+	const file = await locateDatabase(files, session.source);
+	if (!file || !files.samePath(file.path, session.database) || session.databaseIdentity !== file.identity) {
+		throw new Error(mainT("agentBridge.sessionMoved"));
+	}
+	const results = await withSource(files, cwd, file.path, session.source, (database, query, source) => {
 		if (
 			!database
 				.prepare(`SELECT 1 FROM (${query}) WHERE id = ? AND updated_at IS NOT NULL`)
@@ -305,7 +383,8 @@ async function withSelection<T>(
 		)
 			return undefined;
 		return { value: read(database, source) };
-	}).find((entry) => entry !== undefined);
+	});
+	const result = results.find((entry) => entry !== undefined);
 	if (!result) throw new Error(mainT("agentBridge.sessionMoved"));
 	return result.value;
 }

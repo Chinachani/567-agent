@@ -6,6 +6,7 @@ import type {
 } from "@vetta-org/theme-ui/file-explorer";
 import { FileTreeView } from "@vetta-org/theme-ui/file-explorer";
 import type { KeyboardEvent } from "react";
+import { useFileTreeDrag } from "../hooks/useFileTreeDrag";
 import { useFileTreeViewModel } from "../hooks/useFileTreeViewModel";
 
 interface FileTreeProps {
@@ -34,5 +35,13 @@ interface FileTreeProps {
 
 export function FileTree(props: FileTreeProps): JSX.Element {
 	const model = useFileTreeViewModel(props);
-	return <FileTreeView {...model} />;
+	const drag = useFileTreeDrag(model);
+	return (
+		<div
+			className="h-full min-h-0 rounded-xl data-[drop-target]:bg-primary/5 data-[drop-target]:ring-1 data-[drop-target]:ring-inset data-[drop-target]:ring-primary/25 [&_[data-drop-target]]:bg-primary/10 [&_[data-drop-target]]:ring-1 [&_[data-drop-target]]:ring-inset [&_[data-drop-target]]:ring-primary/25"
+			{...drag.capture}
+		>
+			<FileTreeView {...model} />
+		</div>
+	);
 }

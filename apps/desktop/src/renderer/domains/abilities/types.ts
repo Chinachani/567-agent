@@ -5,6 +5,7 @@
 import type {
 	AddMarketplaceSourceInput,
 	GitHubMarketplaceOrigin,
+	GitHubRepositoryOrigin,
 	InstalledPlugin,
 	MarketplaceSource,
 	OpenMarketplaceCatalog,
@@ -114,6 +115,7 @@ export interface AbilityBase {
 	fromMarket: boolean;
 	/** 仅 GitHub 开源市场能力携带；服务端市场与本地能力为空。 */
 	origin?: GitHubMarketplaceOrigin;
+	repositoryOrigin?: GitHubRepositoryOrigin;
 	market?: MarketAbility;
 	/** 随应用分发的详情介绍；市场条目仍以 market.detail 为准。 */
 	detail?: AbilityDetail;

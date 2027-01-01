@@ -10,15 +10,58 @@ import type {
 	RuntimeMcpClientFactory,
 	RuntimeMcpClientFactoryOptions,
 } from "@567agent/runtime-mcp";
-import { createMcpToolResultPolicy, DEFAULT_MCP_MAX_INLINE_RESULT_BYTES } from "@567agent/runtime-mcp";
+import {
+	createMcpRuntimeTool,
+	createMcpToolResultPolicy,
+	DEFAULT_MCP_MAX_INLINE_RESULT_BYTES,
+} from "@567agent/runtime-mcp";
 import { createNodeMcpSupervisor, NodeMcpToolResultArtifactStore } from "@567agent/runtime-node/mcp";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { EcosystemHookAwareRuntimeTool } from "../src/adapters/ecosystem/tool-interceptor-adapter.js";
 import { createCodingAgentMcpRuntimeToolSource } from "../src/mcp/runtime/tool-source.js";
+import { createCodingAgentToolProjectionPipeline } from "../src/tool-policy/tool-projection-policy.js";
 
 afterEach(() => vi.unstubAllEnvs());
 
 describe("Coding Agent native MCP runtime source", () => {
+	it("passes false, zero and empty strings to MCP and omits optional arguments", async () => {
+		const client = new FakeClient();
+		const call = vi.spyOn(client, "callTool");
+		const tool = createMcpRuntimeTool(
+			{
+				name: "lookup",
+				inputSchema: {
+					type: "object",
+					properties: {
+						query: { type: "string" },
+						flag: { anyOf: [{ type: "null" }, { type: "boolean" }] },
+						offset: { anyOf: [{ type: "null" }, { type: "integer" }] },
+						label: { anyOf: [{ type: "null" }, { type: "string" }] },
+						limit: { type: "integer" },
+					},
+					required: ["query"],
+				},
+			},
+			client,
+			"search",
+		);
+		const context = { sessionId: "session", turnId: "turn", signal: new AbortController().signal };
+		const tools = new Map([[tool.name, tool]]);
+		const projected = createCodingAgentToolProjectionPipeline()
+			.projectTools(tools, {
+				...context,
+				messages: [],
+				frame: { instructions: [], tools },
+			})
+			.get(tool.name);
+		if (!projected?.validateInput) throw new Error("Expected model input validation");
+		expect(() => projected.validateInput?.({})).toThrow(/query/);
+		const args = { query: "example", flag: false, offset: 0, label: "" };
+		const input = projected.validateInput({ ...args, description: "Look up a value" });
+		await projected.execute({ ...context, toolCallId: "call", input });
+		expect(call).toHaveBeenCalledWith("lookup", args, expect.objectContaining({ signal: context.signal }));
+	});
+
 	it("composes configured MCP servers without auto-contacting the retired builtin, preserving tool lifecycle", async () => {
 		vi.stubEnv("API567_BASE_URL", "https://retired-service.invalid");
 		vi.stubEnv("API567_API_TOKEN", "synthetic-account-token");

@@ -13,9 +13,10 @@ export interface RenderMcpToolsPromptSectionOptions {
 }
 
 export function renderMcpToolsPromptSection(
-	tools: readonly McpRuntimeToolDescriptor[],
+	catalog: readonly McpRuntimeToolDescriptor[],
 	options: RenderMcpToolsPromptSectionOptions,
 ): string {
+	const tools = options.deferred ? catalog.filter((tool) => !tool.pinned) : catalog;
 	if (tools.length === 0) return "";
 	const compactThreshold = options.compactThreshold ?? DEFAULT_MCP_COMPACT_PROMPT_THRESHOLD;
 	const compact = options.deferred && tools.length > compactThreshold;

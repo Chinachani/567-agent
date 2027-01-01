@@ -189,7 +189,7 @@ class QuestionPromptTest {
     }
 
     @Test
-    fun scrollsThroughMarkdownQuestionsAndKeepsSubmitVisibleWhileSelectingRows() {
+    fun pagesThroughQuestionsAndKeepsSelectionsUntilExplicitSubmission() {
         val one = ChatQuestion(
             "**发布环境**",
             options = listOf(ChatQuestionOption("本地"), ChatQuestionOption("**预览**", "查看 **预览站点**")),
@@ -227,18 +227,28 @@ class QuestionPromptTest {
         }
         awaitText("发布环境")
         awaitText("查看 预览站点")
-        awaitText("图片")
+        rule.onNodeWithText("图片").assertDoesNotExist()
+        rule.onNodeWithText(Str.nextQuestion).assertIsNotEnabled()
         rule.onNodeWithText("单选").assertIsDisplayed()
         rule.onNodeWithText("本地").performScrollTo().performClick()
         rule.onNodeWithText("查看 预览站点").performScrollTo().assertHeightIsAtLeast(48.dp)
             .performTouchInput { click(Offset(width * 0.9f, height * 0.5f)) }
         rule.onNodeWithText("本地").assertIsNotSelected()
         rule.onNodeWithText("预览").assertIsSelected().performClick().assertIsSelected()
+        rule.onNodeWithText(Str.nextQuestion).assertIsEnabled().performClick()
+        awaitText("图片")
         rule.onNodeWithText(Str.submitAnswer).assertIsDisplayed().assertIsNotEnabled()
         rule.onNodeWithText("多选").performScrollTo().assertIsDisplayed()
         rule.onNodeWithText("说明").performScrollTo().performClick().assertIsOn()
         rule.onNodeWithText("图片").performScrollTo().performClick().assertIsOn()
         rule.onNodeWithText("说明").performScrollTo().performClick().assertIsOff()
+        rule.onNodeWithText(Str.previousQuestion).performClick()
+        awaitText("预览")
+        rule.onNodeWithText("预览").assertIsSelected()
+        rule.onNodeWithText(Str.nextQuestion).performClick()
+        awaitText("图片")
+        rule.onNodeWithText("图片").assertIsOn()
+        rule.runOnIdle { assertEquals(0, submitted.size) }
         rule.onNodeWithText(Str.submitAnswer).assertIsDisplayed().assertIsEnabled().performClick()
         rule.onNodeWithText(Str.submittingAnswer).assertIsNotEnabled()
         rule.onNodeWithText("图片").assertIsNotEnabled()

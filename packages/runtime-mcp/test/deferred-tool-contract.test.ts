@@ -8,6 +8,62 @@ import {
 } from "../src/index.js";
 
 describe("MCP deferred tool contract", () => {
+	it("exposes only selected pins immediately and keeps search activation independent across turns", async () => {
+		const controller = createMcpDeferredToolController({ sessionId: "session", threshold: 1 });
+		const lookup = { name: "mcp_docs_lookup", description: "docs", pinned: true };
+		const edit = { name: "mcp_docs_edit", description: "docs" };
+		const forbidden = { name: "mcp_secret_lookup", description: "docs", pinned: true };
+		controller.refresh({ revision: 1, tools: [lookup, edit, forbidden] });
+		controller.setToolFilter((tool) => tool.name !== forbidden.name);
+		const visibility = controller.bindToolVisibility();
+		expect(visibility(lookup.name)).toBe(true);
+		expect(visibility(edit.name)).toBe(false);
+		expect(controller.isToolVisible(forbidden.name)).toBe(false);
+		const signal = new AbortController().signal;
+		const feature = await controller.createFeature().prepare({ signal });
+		const provider = (await feature.contribute({ signal })).modelCallProviders![0]!;
+		const bound = await provider.bindForTurn!({ sessionId: "session", operationId: "turn", reason: "turn", signal });
+		controller.refresh({ revision: 2, tools: [{ ...lookup, pinned: false }, edit] });
+		expect(controller.isToolVisible(lookup.name)).toBe(false);
+		expect(visibility(lookup.name)).toBe(true);
+		const contribution = await bound.contribute({ sessionId: "session", turnId: "turn", signal });
+		expect(contribution.instructions?.[0]?.content).toContain(edit.name);
+		expect(contribution.instructions?.[0]?.content).not.toContain(lookup.name);
+		const result = await contribution.tools![0]!.execute({
+			sessionId: "session",
+			turnId: "turn",
+			toolCallId: "search",
+			input: { query: "docs" },
+			signal,
+		});
+		expect(result.details).toMatchObject({ activated: [edit], totalDeferred: 1 });
+		expect(visibility(edit.name)).toBe(true);
+		expect(controller.isToolVisible(lookup.name)).toBe(false);
+		expect(controller.isToolVisible(edit.name)).toBe(true);
+		await feature.dispose();
+	});
+
+	it("defers unpinned siblings in a small catalog, skips empty search and respects explicit selection", () => {
+		const controller = createMcpDeferredToolController({ sessionId: "session" });
+		const first = { name: "first", description: "first" };
+		const other = { name: "other", description: "other" };
+		controller.refresh({ revision: 1, tools: [first, other] });
+		expect(controller.isToolVisible(other.name)).toBe(true);
+		const mixed = { revision: 2, tools: [{ ...first, pinned: true }, other] };
+		controller.refresh(mixed);
+		expect(controller.isToolVisible(other.name)).toBe(false);
+		controller.refresh({ revision: 3, tools: [{ ...first, pinned: true }] });
+		expect(controller.isDeferred()).toBe(false);
+		expect(controller.isToolVisible(other.name)).toBe(false);
+		const explicit = createMcpDeferredToolController({
+			sessionId: "other",
+			explicitToolNames: new Set([other.name]),
+		});
+		explicit.refresh(mixed);
+		expect(explicit.bindToolVisibility()(first.name)).toBe(false);
+		expect(explicit.readPromptState()).toEqual({ tools: [other], deferred: false });
+	});
+
 	it("keeps server restrictions and the search catalog fixed for an admitted Turn", async () => {
 		const controller = createMcpDeferredToolController({ sessionId: "session", threshold: 0 });
 		controller.refresh({

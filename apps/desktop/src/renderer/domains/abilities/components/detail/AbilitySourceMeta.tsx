@@ -21,6 +21,17 @@ export function AbilitySourceMetaRow({ item }: { item: AbilityItem }): JSX.Eleme
 			<dt className="w-20 shrink-0 text-[11px] text-muted-foreground/60">{t("detail.source.title")}</dt>
 			<dd className="min-w-0 flex-1 text-muted-foreground">
 				<span className="block text-foreground/80">{"name" in source ? source.name : t(source.nameKey)}</span>
+				{item.repositoryOrigin && (
+					<span className="block break-all">
+						{[
+							item.repositoryOrigin.releaseTag ?? item.repositoryOrigin.ref,
+							item.repositoryOrigin.directory,
+							item.repositoryOrigin.commit?.slice(0, 12),
+						]
+							.filter(Boolean)
+							.join(" / ")}
+					</span>
+				)}
 				{source.repository ? (
 					<a
 						href={source.repository}
@@ -95,9 +106,7 @@ export function AbilitySourceRelations({
 											iconClassName="h-3.5 w-3.5"
 										/>
 										<span className="min-w-0 flex-1">
-											<span className="block truncate text-[12px] font-medium text-foreground">
-												{text.title}
-											</span>
+											<span className="block truncate text-[12px] font-medium text-foreground">{text.title}</span>
 											<span className="block truncate text-[10px] text-muted-foreground/60">
 												{sourceName(candidate, t)}
 											</span>

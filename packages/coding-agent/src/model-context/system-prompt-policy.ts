@@ -137,6 +137,7 @@ const URL_LINK_GUIDANCE =
 export interface McpToolInfo {
 	name: string;
 	description: string;
+	pinned?: boolean;
 }
 
 export interface BuildSystemPromptOptions {

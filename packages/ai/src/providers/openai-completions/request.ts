@@ -3,6 +3,7 @@ import type { ChatCompletionMessageParam } from "openai/resources/chat/completio
 import { getEnvApiKey } from "../../env-api-keys.js";
 import { requireProviderCredential } from "../../provider-kit/index.js";
 import type { Context, FetchFunction, Message, Model } from "../../types.js";
+import { chatToolChoice } from "../../utils/function-tool.js";
 import { buildCopilotDynamicHeaders, hasCopilotVisionInput } from "../github-copilot-headers.js";
 import { resolveProviderMaxRetries } from "../retry-policy.js";
 import { sseHeaders } from "../sse.js";
@@ -66,7 +67,7 @@ export function buildOpenAICompletionsParams(
 	if (options?.temperature !== undefined) params.temperature = options.temperature;
 	if (context.tools) params.tools = convertTools(context.tools, compat);
 	else if (hasToolHistory(context.messages)) params.tools = [];
-	if (options?.toolChoice) params.tool_choice = options.toolChoice;
+	if (options?.toolChoice) params.tool_choice = chatToolChoice(options.toolChoice);
 
 	applyThinkingOptions(params, model, options, compat.thinkingFormat, compat.supportsReasoningEffort);
 	applyRoutingOptions(params, model);

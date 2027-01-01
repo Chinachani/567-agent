@@ -209,6 +209,7 @@ export function rollbackImportedProjectCollaboration(
 
 function interruptActiveTask(task: ProjectCollaborationTask): ProjectCollaborationTask {
 	if (!isPendingCollaborationTask(task)) return task;
+	if (task.endReason) return { ...task, status: "cancelled", deliveredToSource: true };
 	const { startedAt: _startedAt, finishedAt: _finishedAt, result: _result, ...rest } = task;
 	return {
 		...rest,

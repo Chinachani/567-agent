@@ -1,6 +1,8 @@
 import { chatUrlTransform } from "../markdown/markdown-link";
 import { MarkdownHostProvider } from "../markdown/host";
 import type { MarkdownHost } from "../markdown/host";
+import { rehypeReadmeMarkup } from "../markdown/readme-markup";
+import { rehypeMarkdownLayout, tableColumn } from "../markdown/layout";
 import { MarkdownImage } from "../markdown/MarkdownImage";
 import { memo, useMemo, type JSX, type MouseEvent } from "react";
 import { SafeMarkdown } from "../markdown/SafeMarkdown";
@@ -16,7 +18,7 @@ import {
 } from "../shared/MarkdownTable";
 import { useMarkdownDefinition } from "../markdown/definition";
 import { BuiltinCodeBlock, Formula } from "../markdown/builtin-renderers";
-import { richRemarkPlugins } from "../markdown/rich-syntax";
+import { previewRemarkPlugins } from "../markdown/rich-syntax";
 import { SvgPreview } from "../markdown/SvgPreview";
 import { WebsiteIcon } from "../markdown/WebsiteIcon";
 import { defaultRichContentLabels } from "../markdown/rich-labels";
@@ -86,7 +88,7 @@ function Frontmatter({ entries }: { entries: FrontmatterEntry[] }): JSX.Element 
 }
 
 const EXTERNAL_LINK_PROTOCOLS = new Set(["http:", "https:", "mailto:", "tel:"]);
-const MARKDOWN_REMARK_PLUGINS = [remarkGfm, ...richRemarkPlugins];
+const MARKDOWN_REMARK_PLUGINS = [remarkGfm, ...previewRemarkPlugins];
 const DEFAULT_LABELS: MarkdownLabels = { copy: "Copy code", copied: "Copied" };
 
 function isExternalLink(href: string | undefined): href is string {
@@ -117,17 +119,27 @@ export const MarkdownPreviewView = memo(function MarkdownPreviewView({
 		};
 
 		return {
-			h1: ({ children }) => (
-				<h1 className="mb-3 mt-4 text-[18px] font-bold leading-tight text-foreground">{children}</h1>
+			h1: ({ children, style }) => (
+				<h1 style={style} className="mb-3 mt-4 text-[18px] font-bold leading-tight text-foreground">
+					{children}
+				</h1>
 			),
-			h2: ({ children }) => (
-				<h2 className="mb-2 mt-3.5 text-[16px] font-bold leading-tight text-foreground">{children}</h2>
+			h2: ({ children, style }) => (
+				<h2 style={style} className="mb-2 mt-3.5 text-[16px] font-bold leading-tight text-foreground">
+					{children}
+				</h2>
 			),
-			h3: ({ children }) => (
-				<h3 className="mb-2 mt-3 text-[14px] font-semibold leading-tight text-foreground">{children}</h3>
+			h3: ({ children, style }) => (
+				<h3 style={style} className="mb-2 mt-3 text-[14px] font-semibold leading-tight text-foreground">
+					{children}
+				</h3>
 			),
 			h4: ({ children }) => <h4 className="mb-1.5 mt-2.5 text-[13px] font-semibold text-foreground">{children}</h4>,
-			p: ({ children }) => <p className="my-1.5 text-[13px] leading-[1.6] text-foreground">{children}</p>,
+			p: ({ children, style }) => (
+				<p style={style} className="my-1.5 text-[13px] leading-[1.6] text-foreground">
+					{children}
+				</p>
+			),
 			ul: ({ children }) => (
 				<ul className="md-bullet-list my-1.5 text-[13px] leading-[1.6] text-foreground">{children}</ul>
 			),
@@ -137,20 +149,34 @@ export const MarkdownPreviewView = memo(function MarkdownPreviewView({
 				</ol>
 			),
 			li: ({ children }) => <li>{children}</li>,
-			img: ({ src, alt, title }) => <MarkdownImage src={src} alt={alt} title={title} labels={labels} />,
+			img: ({ src, alt, title, width, node }) => (
+				<MarkdownImage
+					inline={node?.properties.dataInlineImage === true}
+					linked={node?.properties.dataLinked === true}
+					width={typeof width === "number" ? width : undefined}
+					src={src}
+					alt={alt}
+					title={title}
+					labels={labels}
+				/>
+			),
 			code: ({ className, children }) => {
 				const raw = String(children);
 				if (className?.includes("math-inline") || className?.includes("math-display")) {
-					return <Formula source={raw.replace(/\n$/, "")} display={className.includes("math-display")} labels={labels} />;
+					return (
+						<Formula
+							source={raw.replace(/\n$/, "")}
+							display={className.includes("math-display")}
+							labels={labels}
+						/>
+					);
 				}
 				const isBlock = (className?.startsWith("language-") ?? false) || raw.includes("\n");
 				if (isBlock) {
 					const lang = className?.replace("language-", "") ?? "";
 					const code = raw.replace(/\n$/, "");
 					const CodeBlock = definition.codeBlock ?? BuiltinCodeBlock;
-					return (
-						<CodeBlock lang={lang} code={code} theme={theme} labels={labels} />
-					);
+					return <CodeBlock lang={lang} code={code} theme={theme} labels={labels} />;
 				}
 				return <code className="rounded bg-muted px-1 py-0.5 text-[12px] text-foreground">{children}</code>;
 			},
@@ -160,12 +186,27 @@ export const MarkdownPreviewView = memo(function MarkdownPreviewView({
 					{children}
 				</blockquote>
 			),
-			table: ({ children }) => <MarkdownTable fontSizeClass="text-[12px]">{children}</MarkdownTable>,
+			table: ({ children }) => (
+				<MarkdownTable
+					labels={{ ...labels.table, copy: labels.copyTable ?? labels.copy, copied: labels.copied }}
+					fontSizeClass="text-[12px]"
+				>
+					{children}
+				</MarkdownTable>
+			),
 			thead: ({ children }) => <MarkdownTableHead>{children}</MarkdownTableHead>,
 			tbody: ({ children }) => <MarkdownTableBody>{children}</MarkdownTableBody>,
 			tr: ({ children }) => <MarkdownTableRow>{children}</MarkdownTableRow>,
-			th: ({ children, style }) => <MarkdownTableHeaderCell style={style}>{children}</MarkdownTableHeaderCell>,
-			td: ({ children, style }) => <MarkdownTableCell style={style}>{children}</MarkdownTableCell>,
+			th: ({ children, style, node }) => (
+				<MarkdownTableHeaderCell column={tableColumn(node?.properties.dataColumn)} style={style}>
+					{children}
+				</MarkdownTableHeaderCell>
+			),
+			td: ({ children, style, node }) => (
+				<MarkdownTableCell column={tableColumn(node?.properties.dataColumn)} style={style}>
+					{children}
+				</MarkdownTableCell>
+			),
 			hr: () => <hr className="my-3 border-border" />,
 			a: ({ href, children }) => (
 				<a
@@ -188,7 +229,9 @@ export const MarkdownPreviewView = memo(function MarkdownPreviewView({
 			"agent567-svg": ({ node }: { node?: HastElement }) => {
 				const source = node?.properties?.source;
 				const rich = labels.rich ?? defaultRichContentLabels;
-				return typeof source === "string" ? <SvgPreview source={source} label={rich.svg} failed={rich.failed} /> : null;
+				return typeof source === "string" ? (
+					<SvgPreview source={source} label={rich.svg} failed={rich.failed} />
+				) : null;
 			},
 			...definition.components,
 			...definition.elements,
@@ -196,16 +239,18 @@ export const MarkdownPreviewView = memo(function MarkdownPreviewView({
 	}, [theme, onOpenExternal, definition, labels]);
 
 	return (
-		<MarkdownHostProvider host={host}><div className="markdown-body break-words p-4">
-			{parsed && parsed.entries.length > 0 && <Frontmatter entries={parsed.entries} />}
-			<SafeMarkdown
-				urlTransform={chatUrlTransform}
-				remarkPlugins={[...MARKDOWN_REMARK_PLUGINS, ...(definition.remarkPlugins ?? [])]}
-				rehypePlugins={definition.rehypePlugins}
-				components={components}
-			>
-				{body}
-			</SafeMarkdown>
-		</div></MarkdownHostProvider>
+		<MarkdownHostProvider host={host}>
+			<div className="markdown-body break-words p-4">
+				{parsed && parsed.entries.length > 0 && <Frontmatter entries={parsed.entries} />}
+				<SafeMarkdown
+					urlTransform={chatUrlTransform}
+					remarkPlugins={[...MARKDOWN_REMARK_PLUGINS, ...(definition.remarkPlugins ?? [])]}
+					rehypePlugins={[rehypeReadmeMarkup, rehypeMarkdownLayout, ...(definition.rehypePlugins ?? [])]}
+					components={components}
+				>
+					{body}
+				</SafeMarkdown>
+			</div>
+		</MarkdownHostProvider>
 	);
 });

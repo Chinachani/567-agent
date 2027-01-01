@@ -10,7 +10,7 @@ import {
 	windowsInputType,
 	windowsPointerInput,
 } from "./system-input.js";
-import { matchX11Primary } from "./x11-primary.js";
+import { matchX11Primary, resolveX11CaptureBounds } from "./x11-primary.js";
 
 afterEach(() => vi.unstubAllEnvs());
 
@@ -35,6 +35,40 @@ it("matches the actual X11 primary pixels with a left-hand and rotated upper dis
 		[left, { ...primary, primary: 0 }, top],
 	])
 		expect(matchX11Primary(monitors, expected, displays)).toBeUndefined();
+});
+
+it("maps fractional X11 primary boundaries to the shared pixels and rejects ambiguous roots", () => {
+	const bounds = { x: 0, y: 0, width: 1707, height: 960 };
+	const primary = { scaleFactor: 1.5, bounds } as Electron.Display;
+	const displays = [primary, { bounds: { x: -911, y: 0 } }] as Electron.Display[];
+	const left = { x: 0, y: 0, width: 1366, height: 768, primary: 0 };
+	const right = { x: 1366, y: 0, width: 2560, height: 1440, primary: 1 };
+	const root = { width: 3926, height: 1440 };
+	const read = () => [left, right];
+	expect(resolveX11CaptureBounds(bounds, primary, displays, root, read)).toEqual({
+		x: 1366,
+		y: 0,
+		width: 2560,
+		height: 1440,
+	});
+	expect(resolveX11CaptureBounds(bounds, primary, displays, { ...root, width: 3925 }, read)).toBeUndefined();
+	expect(resolveX11CaptureBounds({ ...bounds, x: 1 }, primary, displays, root, read)).toBeUndefined();
+	expect(matchX11Primary(read(), { ...primary, scaleFactor: NaN }, displays)).toBeUndefined();
+	expect(matchX11Primary([left, { ...right, width: NaN }], primary, displays)).toBeUndefined();
+});
+
+it("only falls back to the entire X root for a verified single display when RandR is missing", () => {
+	const bounds = { x: 0, y: 0, width: 1536, height: 864 };
+	const primary = { scaleFactor: 1.25, bounds } as Electron.Display;
+	const root = { width: 1920, height: 1080 };
+	const unavailable = vi.fn(() => {
+		throw new Error("No RandR");
+	});
+	expect(resolveX11CaptureBounds(bounds, primary, [primary], root, unavailable)).toEqual({ x: 0, y: 0, ...root });
+	expect(unavailable).not.toHaveBeenCalled();
+	expect(resolveX11CaptureBounds(bounds, primary, [primary], { ...root, width: 3840 }, unavailable)).toBeUndefined();
+	expect(resolveX11CaptureBounds(bounds, primary, [primary, primary], root, unavailable)).toBeUndefined();
+	expect(resolveX11CaptureBounds(bounds, primary, [primary, primary], root, () => [])).toBeUndefined();
 });
 
 describe("createSystemInputAdapter", () => {

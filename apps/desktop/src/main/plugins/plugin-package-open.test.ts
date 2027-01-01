@@ -13,6 +13,7 @@ const manifest: PluginManifest = {
 	commands: ["demo.run"],
 };
 
+const inspected = { manifest, archive: Buffer.from("confirmed") };
 const installed = {
 	id: "demo",
 	name: "Demo",
@@ -21,7 +22,7 @@ const installed = {
 
 function harness(confirm = true) {
 	const dependencies = {
-		inspect: vi.fn(async () => manifest),
+		inspect: vi.fn(async () => inspected),
 		confirm: vi.fn(async () => confirm),
 		install: vi.fn(async () => installed),
 		notifyInstalled: vi.fn(async () => {}),
@@ -46,7 +47,7 @@ describe("PluginPackageOpenService", () => {
 
 			expect(dependencies.inspect).toHaveBeenCalledWith(filePath);
 			expect(dependencies.confirm).toHaveBeenCalledWith(filePath, manifest);
-			expect(dependencies.install).toHaveBeenCalledWith(filePath, manifest);
+			expect(dependencies.install).toHaveBeenCalledWith(filePath, inspected);
 			expect(dependencies.notifyInstalled).toHaveBeenCalledWith(installed);
 			expect(dependencies.revealApp).toHaveBeenCalledOnce();
 		},
@@ -75,7 +76,7 @@ describe("PluginPackageOpenService", () => {
 			expect.objectContaining({ message: "invalid package" }),
 			undefined,
 		);
-		expect(dependencies.install).toHaveBeenCalledWith("C:/Downloads/demo.vettapkg", manifest);
+		expect(dependencies.install).toHaveBeenCalledWith("C:/Downloads/demo.vettapkg", inspected);
 	});
 
 	it("keeps the inspected identity when package installation fails", async () => {

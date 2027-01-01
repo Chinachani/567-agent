@@ -73,7 +73,7 @@ export function ResourceMenu({
 									aria-hidden
 									className={`${kind === "file" ? "icon-[solar--document-linear]" : "icon-[solar--global-linear]"} h-3.5 w-3.5 text-muted-foreground`}
 								/>
-								{kind === "url" ? words.openUrl : words.openFile}
+								{kind === "image" ? (labels.rich?.enlarge ?? "Enlarge") : kind === "url" ? words.openUrl : words.openFile}
 							</ContextMenu.Item>
 						)}
 						{host?.revealFile && kind === "file" && (

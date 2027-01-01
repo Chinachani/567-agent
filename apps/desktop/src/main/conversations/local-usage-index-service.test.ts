@@ -91,8 +91,9 @@ it("refreshes in latest-session order and excludes revoked history from the work
 
 		allowed.delete(sessions[1].path);
 		expect(await localUsage.detail(first.rows[0].id)).toBeNull();
-		clock.mockReturnValue(timestamp + 30_001);
-		const refreshed = await localUsage.list();
+		expect(await localUsage.list()).toBe(first);
+		const [refreshed, concurrent] = await Promise.all([localUsage.list(true), localUsage.list(true)]);
+		expect(concurrent).toBe(refreshed);
 		expect(refreshed.rows).toEqual([first.rows[1]]);
 		const snapshots = requests.filter((request) => request.kind === "snapshot");
 		expect(snapshots).toHaveLength(2);

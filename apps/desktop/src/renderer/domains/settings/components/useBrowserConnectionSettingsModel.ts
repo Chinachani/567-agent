@@ -12,6 +12,7 @@ import {
 import {
 	BROWSER_EXTENSION_GUIDE_URL,
 	BROWSER_EXTENSION_URL,
+	CURRENT_BROWSER_SERVER_NAME,
 	readCurrentBrowserConnection,
 	updateCurrentBrowserConnection,
 } from "../mcp/current-browser-connection";
@@ -168,7 +169,14 @@ export function useBrowserConnectionSettingsModel(): BrowserConnectionSettingsMo
 				displayName: t("browserConnection.title"),
 				description: t("browserConnection.description"),
 			});
-			await window.agent567.mcp.set(next);
+			const name = CURRENT_BROWSER_SERVER_NAME;
+			const existing = current.mcpServers[name];
+			if (next !== current) {
+				await window.agent567.mcp.edit({
+					before: existing ? { [name]: existing } : {},
+					after: { [name]: next.mcpServers[name] },
+				});
+			}
 			if (!mounted.current) return;
 			setEnabled(nextEnabled);
 			if (browser) setSavedTarget(target);

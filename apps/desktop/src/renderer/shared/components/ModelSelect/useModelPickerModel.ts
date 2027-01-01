@@ -1,5 +1,6 @@
 import { api567StatusAtom } from "@domains/api567/store/api567-atoms";
 import { isNonChatModelKey } from "@shared/lib/chat-model";
+import { waitForCommittedPaint } from "@shared/lib/committed-paint";
 import { modelLabels } from "@shared/lib/model-labels";
 import { favoriteModelsAtom } from "@shared/store/atoms";
 import { modelCatalog, modelCatalogSyncErrorAtom } from "@shared/store/model-catalog";
@@ -44,6 +45,7 @@ export interface UseModelPickerModelOptions {
 }
 
 export interface ModelPickerModel {
+	readonly nonChatSelection: boolean;
 	/** 目录为空、没有选中值、也没有空值项：没东西可画。 */
 	readonly empty: boolean;
 	readonly options: readonly ModelOption[];
@@ -86,7 +88,8 @@ export function useModelPickerModel({
 		labelFor,
 	} = useModelOptions();
 	const blocked = (key: string) => nonChatKeys?.has(key) || isNonChatModelKey(key, config);
-	const value = requestedValue && blocked(requestedValue) ? null : requestedValue;
+	const nonChatSelection = Boolean(requestedValue && blocked(requestedValue));
+	const value = nonChatSelection ? null : requestedValue;
 	const options = useMemo(
 		() => (filterModel ? allOptions.filter(filterModel) : allOptions),
 		[allOptions, filterModel],
@@ -146,11 +149,22 @@ export function useModelPickerModel({
 	);
 	const handleReasoningSelect = useCallback((level: string) => reasoningChangeRef.current?.(level), []);
 	// 打开菜单时按 TTL 后台重校验目录，服务端增删模型无需重启即可看到。
+	const openRevision = useRef(0);
+	useEffect(
+		() => () => {
+			openRevision.current++;
+		},
+		[],
+	);
 	const handleOpenChange = useCallback((nextOpen: boolean) => {
+		const revision = ++openRevision.current;
 		onOpenChangeRef.current?.(nextOpen);
 		if (!nextOpen) return;
-		void modelCatalog.revalidate();
-		void window.agent567?.api567?.refreshGroupsInBackground?.().catch(() => undefined);
+		void waitForCommittedPaint().then(() => {
+			if (revision !== openRevision.current) return;
+			void modelCatalog.revalidate();
+			void window.agent567?.api567?.refreshGroupsInBackground?.().catch(() => undefined);
+		});
 	}, []);
 
 	const [refreshing, setRefreshing] = useState(false);
@@ -201,7 +215,10 @@ export function useModelPickerModel({
 	}, [t]);
 
 	const offline = isCatalogOffline(api567Status, catalogSyncError);
-	const availability = assessModelAvailability({ modelKey: value, config, options: allOptions, api567Status });
+	const availability = useMemo(
+		() => assessModelAvailability({ modelKey: value, config, options: allOptions, api567Status }),
+		[value, config, allOptions, api567Status],
+	);
 	const statusNotice = useMemo<ModelSelectorViewProps["statusNotice"]>(() => {
 		if (availability.status === "confirmed-removed") {
 			return {
@@ -323,6 +340,7 @@ export function useModelPickerModel({
 	);
 
 	return {
+		nonChatSelection,
 		empty: options.length === 0 && !value && !emptyOption && !offline,
 		options,
 		globalDefaultKey,

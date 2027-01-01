@@ -51,6 +51,8 @@ import { createCodexRolloutReader } from "./codex-rollout-file.js";
 import {
 	checkDatabaseSession,
 	type DatabaseCatalogSession,
+	type DatabaseCursor,
+	type DatabaseSnapshots,
 	listDatabaseSessions,
 	readDatabaseHistory,
 } from "./database-session-catalog.js";
@@ -105,7 +107,7 @@ interface CatalogCursor {
 	readonly scopeKey: string;
 	readonly state:
 		| { readonly native: string }
-		| { readonly database: DatabaseCatalogSession }
+		| { readonly database: DatabaseCursor }
 		| { readonly files: readonly FileCatalogSession[]; readonly offset: number };
 }
 
@@ -144,6 +146,26 @@ class CatalogHandles<T> {
 
 function hash(parts: readonly unknown[]): string {
 	return createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+}
+
+// Bind only transient list state to the local profile. Saved thread IDs and
+// delivery receipts must remain addressable after a credential refresh.
+async function catalogScope(context: ScopeContext, client: DesktopAgentScope["client"]) {
+	const { files, key } = context;
+	if (client !== "codex" || !context.local) return { key, cacheable: true };
+	const root = (await files.codexRoot?.()) ?? files.join(await files.home(), ".codex");
+	const scope = [key, context.executable, root];
+	const liveOnly = { key: hash([...scope, "live-only"]), cacheable: false };
+	if (!files.identity) return liveOnly;
+	try {
+		const path = await files.realPath(files.join(root, "auth.json"));
+		const identity = await files.identity(path);
+		if (identity?.kind !== "file") return liveOnly;
+		return { key: hash([...scope, path, identity.stamp]), cacheable: true };
+	} catch (error) {
+		// Without a readable stamp, allow only the native current-account query.
+		return isMissing(error) ? { key: hash([...scope, "missing"]), cacheable: true } : liveOnly;
+	}
 }
 
 function savedSource(client: DesktopAgentScope["client"], selection: Selection): SavedAgentSession["source"] {
@@ -211,6 +233,7 @@ function historySnapshot(history: AgentSessionHistory, selection: Selection): Ag
 export class DesktopAgentBridge {
 	private readonly sessions = new CatalogHandles<Selection>();
 	private readonly cursors = new CatalogHandles<CatalogCursor>();
+	private readonly databaseSnapshots: DatabaseSnapshots = new Map();
 	private readonly catalogSnapshots = new Map<
 		string,
 		{ readonly sessions: readonly AgentCatalogSession[]; readonly expiresAt: number }
@@ -266,19 +289,26 @@ export class DesktopAgentBridge {
 
 	async catalog(scope: DesktopAgentScope, cursor?: string): Promise<DesktopAgentCatalog> {
 		const context = await this.resolve(scope);
+		const { key: catalogKey, cacheable } = await catalogScope(context, scope.client);
 		const page = cursor ? this.cursors.get(cursor) : undefined;
-		if (cursor && page?.scopeKey !== context.key) throw new Error(mainT("agentBridge.catalogExpired"));
+		if (cursor && page?.scopeKey !== catalogKey) throw new Error(mainT("agentBridge.catalogExpired"));
 		const { client } = scope;
 		const { cwd, key, registration } = context;
 		if (client === "codex" || client === "opencode" || client === "antigravity") {
 			if (client !== "codex" && context.local && (!page || "database" in page.state)) {
 				const after = page && "database" in page.state ? page.state.database : undefined;
 				try {
-					const found = await listDatabaseSessions(context.files, client, cwd, PAGE_SIZE + 1, after);
-					if (after || found.length > 0) {
-						const next = found.length > PAGE_SIZE ? found[PAGE_SIZE - 1] : undefined;
+					const { sessions, next } = await listDatabaseSessions(client, {
+						files: context.files,
+						cwd,
+						limit: PAGE_SIZE,
+						after,
+						snapshots: this.databaseSnapshots,
+						scopeKey: key,
+					});
+					if (after || sessions.length > 0) {
 						return {
-							sessions: found.slice(0, PAGE_SIZE).map((session) =>
+							sessions: sessions.map((session) =>
 								this.select({
 									session,
 									registration,
@@ -318,16 +348,17 @@ export class DesktopAgentBridge {
 								}
 								throw error;
 							});
-				const sessions = native ? result.sessions : this.rememberCatalog(key, client, result.sessions);
+				const sessions =
+					native || !cacheable ? result.sessions : this.rememberCatalog(catalogKey, client, result.sessions);
 				return {
 					sessions: sessions.map((session) => this.select({ session, registration, scopeKey: key })),
 					nextCursor: result.nextCursor
-						? this.cursors.issue({ scopeKey: key, state: { native: result.nextCursor } }, 128)
+						? this.cursors.issue({ scopeKey: catalogKey, state: { native: result.nextCursor } }, 128)
 						: undefined,
 				};
 			} catch (error) {
-				if (!native) {
-					const fallback = await this.catalogFallback(context, client, registration);
+				if (!native && cacheable) {
+					const fallback = this.catalogFallback(context, client, catalogKey);
 					if (fallback) return fallback;
 				}
 				throw error;
@@ -393,41 +424,18 @@ export class DesktopAgentBridge {
 		return snapshot;
 	}
 
-	private async catalogFallback(
+	private catalogFallback(
 		context: ScopeContext,
 		client: DesktopAgentScope["client"],
-		registration: string,
-	): Promise<DesktopAgentCatalog | undefined> {
-		if (context.local && (client === "opencode" || client === "antigravity")) {
-			try {
-				const found = await listDatabaseSessions(context.files, client, context.cwd, PAGE_SIZE + 1);
-				if (found.length > 0) {
-					const next = found.length > PAGE_SIZE ? found[PAGE_SIZE - 1] : undefined;
-					return {
-						sessions: found.slice(0, PAGE_SIZE).map((session) =>
-							this.select({
-								session,
-								registration,
-								scopeKey: context.key,
-								databaseSession: session,
-							}),
-						),
-						nextCursor: next
-							? this.cursors.issue({ scopeKey: context.key, state: { database: next } }, 128)
-							: undefined,
-					};
-				}
-			} catch {
-				// A broken local database must not hide a previously successful live catalog.
-			}
-		}
-		const cached = this.catalogSnapshots.get(`${context.key}:${client}`);
+		catalogKey: string,
+	): DesktopAgentCatalog | undefined {
+		const cached = this.catalogSnapshots.get(`${catalogKey}:${client}`);
 		if (!cached || cached.expiresAt < Date.now()) return undefined;
 		return {
 			sessions: cached.sessions.map((session) =>
 				this.select({
 					session: { ...session, stateFreshness: "cached_snapshot" },
-					registration,
+					registration: context.registration,
 					scopeKey: context.key,
 				}),
 			),
@@ -492,7 +500,9 @@ export class DesktopAgentBridge {
 			const [native, database] = await Promise.all([
 				!historyOnly && nativeIds.length ? this.lookupNative(context, client, nativeIds) : [],
 				databaseIds.length
-					? listDatabaseSessions(files, client, cwd, databaseIds.length * 3, undefined, databaseIds)
+					? listDatabaseSessions(client, { files, cwd, limit: databaseIds.length * 3, ids: databaseIds }).then(
+							(page) => page.sessions,
+						)
 					: [],
 			]);
 			return [

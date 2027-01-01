@@ -1,5 +1,6 @@
 import type { ModelDefinition } from "../model-settings-service.js";
 import { getPresetProvider } from "./catalog.js";
+import { type CatalogValidators, conditionalHeaders, readValidators } from "./catalog-validators.js";
 import type { FetchImpl } from "./fetch.js";
 import { parseReleaseDate, selectCurrentModelIds } from "./model-tiers.js";
 
@@ -62,16 +63,27 @@ export interface CatalogEntry {
 }
 
 /** 只保留预设那几家、只保留用得上的字段——原始 api.json 有 170+ 家、3MB 出头。 */
-export interface ModelsDevCatalog {
+export interface ModelsDevCatalog extends CatalogValidators {
 	version: number;
 	fetchedAt: string;
 	/** 预设标识 → 模型 id → 目录条目。 */
 	providers: Record<string, Record<string, CatalogEntry>>;
 }
 
-/** 版本不符(旧客户端写的缓存)一律视为不可用,重新拉取。 */
+/** Only send validators when the cached entries can actually serve a 304 response. */
 export function isCatalogUsable(catalog: ModelsDevCatalog | null): boolean {
-	return catalog?.version === CATALOG_VERSION;
+	if (catalog?.version !== CATALOG_VERSION) return false;
+	const providers = catalog.providers;
+	if (!providers || typeof providers !== "object" || Array.isArray(providers)) return false;
+	let hasModels = false;
+	for (const entries of Object.values(providers)) {
+		if (!entries || typeof entries !== "object" || Array.isArray(entries)) return false;
+		for (const entry of Object.values(entries)) {
+			if (typeof entry?.model?.id !== "string" || !entry.model.id) return false;
+			hasModels = true;
+		}
+	}
+	return hasModels;
 }
 
 export function isCatalogFresh(catalog: ModelsDevCatalog | null, now: number): boolean {
@@ -84,15 +96,25 @@ export async function fetchModelsDevCatalog(
 	fetchImpl: FetchImpl,
 	now: number,
 	signal?: AbortSignal,
+	previous?: ModelsDevCatalog,
 ): Promise<ModelsDevCatalog> {
+	const cached = isCatalogUsable(previous ?? null) ? previous : undefined;
+	const conditions = conditionalHeaders(cached);
 	const response = await fetchImpl(CATALOG_URL, {
 		method: "GET",
 		signal,
-		headers: { Accept: "application/json" },
+		headers: { Accept: "application/json", ...conditions },
 	});
+	if (response.status === 304 && cached && Object.keys(conditions).length) {
+		return { ...cached, ...readValidators(response, cached), fetchedAt: new Date(now).toISOString() };
+	}
 	if (!response.ok) throw new Error(`models.dev 返回 ${response.status} ${response.statusText}`);
 	const body = (await response.json()) as Record<string, { models?: Record<string, RawModel> }>;
-	return buildCatalog(body, now);
+	const catalog = buildCatalog(body, now);
+	if (!isCatalogUsable(catalog)) {
+		throw new Error("Empty models.dev catalog");
+	}
+	return { ...catalog, ...readValidators(response) };
 }
 
 /** 由 models.dev 原始 api.json 折算成目录。生成内置快照的脚本也走这里,口径必须一致。 */

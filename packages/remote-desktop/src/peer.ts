@@ -165,13 +165,14 @@ export class RemoteDesktopHost {
 	}
 
 	setInputEnabled(enabled: boolean, pointerMode = this.pointerMode): void {
+		if (this.closed || (enabled === this.inputEnabled && pointerMode === this.pointerMode)) return;
 		this.pointerMode = pointerMode;
 		this.inputEnabled = enabled;
 		this.sendCapabilities();
 	}
 
 	private sendCapabilities(): void {
-		if (this.inputChannel?.readyState !== "open") return;
+		if (this.closed || this.inputChannel?.readyState !== "open") return;
 		this.inputChannel.send(
 			JSON.stringify({
 				type: "capabilities",
@@ -187,10 +188,12 @@ export class RemoteDesktopHost {
 	private configureInputChannel(channel: RTCDataChannel): void {
 		channel.onopen = () => this.sendCapabilities();
 		channel.onclose = () => {
+			if (this.inputChannel !== channel) return;
+			this.inputChannel = undefined;
 			if (!this.closed) this.onInputClosed?.();
 		};
 		channel.onmessage = (event) => {
-			if (this.closed) return;
+			if (this.closed || this.inputChannel !== channel || channel.readyState !== "open") return;
 			if (typeof event.data !== "string" || event.data.length > 8192) {
 				this.logger.warn("remote desktop binary input rejected", { sessionId: this.options.sessionId });
 				channel.close();

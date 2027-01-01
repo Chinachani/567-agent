@@ -120,6 +120,7 @@ export class RemoteConnection {
 	async close(): Promise<void> {
 		if (this.state === "closed") return;
 		this.activeAttempt = undefined;
+		this.peerDeviceId = undefined;
 		this.rejectPending("remote connection closed");
 		this.setState("closed");
 		await this.transport.close();
@@ -201,6 +202,7 @@ export class RemoteConnection {
 			return;
 		}
 		if (safeFrame.type === "request") {
+			if (this.state !== "online") return;
 			this.emit({ type: "remote-request", request: safeFrame });
 			return;
 		}
@@ -345,6 +347,7 @@ export class RemoteConnection {
 	private handleClose(reason?: string): void {
 		if (!this.activeAttempt) return;
 		this.activeAttempt = undefined;
+		this.peerDeviceId = undefined;
 		this.reconnectCount += 1;
 		this.rejectPending("remote transport closed");
 		this.logger.warn("remote transport closed", {

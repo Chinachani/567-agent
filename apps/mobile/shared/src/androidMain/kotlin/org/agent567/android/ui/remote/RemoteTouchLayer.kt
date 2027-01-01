@@ -48,6 +48,7 @@ internal fun RemoteTouchLayer(
     inputEnabled: Boolean = true,
     swipeToScroll: Boolean = true,
     isMouseHeld: () -> Boolean = { false },
+    onText: (String) -> Unit = {},
 ) {
     var size by remember { mutableStateOf(IntSize.Zero) }
     val focus = remember { FocusRequester() }
@@ -66,7 +67,8 @@ internal fun RemoteTouchLayer(
     val latestHeight by rememberUpdatedState(frameHeight)
     // Same-aspect encoding resizes are not input mode changes. A real rotation cancels a drag.
     val portrait = frameWidth != null && frameHeight != null && frameHeight > frameWidth
-    val keys = remember { RemoteHardwareKeys { code, down -> latestOnKey(code, down) } }
+    val latestOnText by rememberUpdatedState(onText)
+    val keys = remember { RemoteHardwareKeys(sendText = { latestOnText(it) }) { code, down -> latestOnKey(code, down) } }
     val windowFocused = LocalWindowInfo.current.isWindowFocused
     val acceptKeys = inputEnabled && requestKeyboardFocus && windowFocused
     DisposableEffect(acceptKeys, trackpadMode, portrait) {

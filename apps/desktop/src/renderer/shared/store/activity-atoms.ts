@@ -2,7 +2,19 @@ import { readPreference, writePreference } from "@shared/lib/local-preferences";
 import type { ActivityTabKey } from "@shared/lib/project-profile";
 import { atom, type Getter, type Setter } from "jotai";
 
-export const activityPanelOpenAtom = atom<boolean>(false);
+export type WorkbenchView = "split" | "panel" | "chat" | "floating";
+export const workbenchViewAtom = atom<WorkbenchView>("split");
+const panelOpenBaseAtom = atom(false);
+export const activityPanelOpenAtom = atom(
+	(get) => get(panelOpenBaseAtom),
+	(get, set, update: boolean | ((open: boolean) => boolean)) => {
+		const open = typeof update === "function" ? update(get(panelOpenBaseAtom)) : update;
+		set(panelOpenBaseAtom, open);
+		// Explicit opens from files, plugins and tasks must also reveal a covered tab.
+		if (open && get(workbenchViewAtom) === "chat") set(workbenchViewAtom, "panel");
+		if (!open) set(workbenchViewAtom, "split");
+	},
+);
 export const activityPanelResizingAtom = atom<boolean>(false);
 
 export interface FloatingActivityTabPlacement {

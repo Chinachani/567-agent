@@ -69,7 +69,7 @@
     },
     "apps/desktop": {
       "name": "@567agent/desktop",
-      "version": "2.0.2",
+      "version": "2.0.3",
       "dependencies": {
         "@567agent/action-rpc": "workspace:*",
         "@567agent/agent-bridge": "workspace:*",
@@ -480,7 +480,7 @@
     },
     "packages/npm-compat/plugin-cli": {
       "name": "@567agent/plugin-cli",
-      "version": "0.1.8",
+      "version": "0.1.9",
       "bin": {
         "vetta-plugin-cli": "./dist/bin/vetta-plugin-cli.js",
       },
@@ -490,7 +490,7 @@
     },
     "packages/npm-compat/plugin-sdk": {
       "name": "@567agent/plugin-sdk",
-      "version": "0.3.11",
+      "version": "0.3.12",
       "dependencies": {
         "@vetta-org/plugin-sdk": "0.3.11",
       },
@@ -503,7 +503,7 @@
     },
     "packages/npm-compat/plugin-vite": {
       "name": "@567agent/plugin-vite",
-      "version": "0.2.5",
+      "version": "0.2.6",
       "bin": {
         "vetta-plugin": "./dist/bin/vetta-plugin.js",
       },
@@ -741,7 +741,7 @@
     },
     "packages/plugins/plugin-cli": {
       "name": "@vetta-org/plugin-cli",
-      "version": "0.1.8",
+      "version": "0.1.9",
       "bin": {
         "vetta-plugin-cli": "./dist/cli.js",
       },
@@ -758,7 +758,7 @@
     },
     "packages/plugins/plugin-sdk": {
       "name": "@vetta-org/plugin-sdk",
-      "version": "0.3.11",
+      "version": "0.3.12",
       "dependencies": {
         "@sinclair/typebox": "^0.34.41",
         "@vetta-org/capability-sdk": "^0.1.3",
@@ -776,7 +776,7 @@
     },
     "packages/plugins/plugin-vite": {
       "name": "@vetta-org/plugin-vite",
-      "version": "0.2.5",
+      "version": "0.2.6",
       "bin": {
         "567-plugin": "./dist/cli.js",
         "vetta-plugin": "./dist/cli.js",

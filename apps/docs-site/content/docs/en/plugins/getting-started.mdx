@@ -145,6 +145,8 @@ Choose the path for development debugging or release installation:
   </Tab>
 </Tabs>
 
+New standalone plugin projects include a GitHub Actions release workflow. Place the project at the repository root, commit `package-lock.json`, and match the versions in `plugin.json` and `package.json`. Push the corresponding `v<version>` tag to create a GitHub Release with the plugin archive attached.
+
 ## Publishing several abilities: a marketplace repository
 
 When one repository ships several abilities (plugins, MCP servers, skills), scaffold a

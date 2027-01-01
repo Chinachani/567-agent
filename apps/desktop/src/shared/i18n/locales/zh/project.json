@@ -402,6 +402,10 @@
 	},
 	"detail": {
 		"typeBatch": "批量任务",
+		"remoteHost": "SSH 主机",
+		"unknownHost": "未登记的 SSH 主机",
+		"remoteLocation": "{{host}} · {{directory}}",
+		"remoteTitle": "{{name}} · {{location}}",
 		"showInFinder": "在 Finder 中显示",
 		"showInExplorer": "在资源管理器中显示",
 		"finder": "Finder",
@@ -609,6 +613,20 @@
 		}
 	},
 	"collaboration": {
+		"run": {
+			"title": "协作步骤与结果",
+			"stop": "停止此分支",
+			"stopRun": "停止本次协作",
+			"stopRunConfirm": "停止本次协作的全部步骤？已完成的结果会保留，其他协作会继续。",
+			"stopping": "正在等待执行中的步骤停止…",
+			"skip": "跳过步骤",
+			"skipped": "已跳过",
+			"skipConfirm": "跳过后，这一步将不再执行。其他步骤会按原计划继续。",
+			"finish": "提前完成",
+			"finished": "已提前完成",
+			"finishConfirm": "保留已有结果，停止本次协作中正在执行的步骤，并结束剩余步骤。此操作无法撤销。",
+			"continueConfirm": "请先检查已有结果。继续后会恢复协作，可能再次调用模型。"
+		},
 		"externalHelp": "添加同项目的外部会话并保存分工，由 567 会话负责协调。执行沿用外部发送开关和客户端授权；只读选项按客户端能力提供。只读历史会话可点击查看。",
 		"discoveryWarning": "部分客户端的会话暂时未能读取，可重新加载。",
 		"discardDraft": "刷新会放弃尚未保存的协作分工，是否继续？",

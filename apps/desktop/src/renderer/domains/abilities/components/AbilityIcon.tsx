@@ -19,27 +19,33 @@ export function AbilityIcon({
 	className?: string;
 	iconClassName?: string;
 }): JSX.Element {
-	const [failedIcon, setFailedIcon] = useState<string | null>(null);
-	const showImage = isRenderableImageIcon(icon) && failedIcon !== icon;
+	const [image, setImage] = useState<{ src: string; loaded: boolean }>();
+	const current = icon === image?.src ? image : undefined;
+	const showImage = isRenderableImageIcon(icon) && current?.loaded !== false;
 
 	return (
 		<div
 			className={cn(
-				"flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-border/40 bg-accent/50 text-foreground",
+				"relative flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-border/40 bg-accent/50 text-foreground",
 				className,
 			)}
 		>
 			{showImage && icon ? (
 				/* 首屏最多几十张远程图标：懒加载 + 异步解码，避免首开时集中抢主线程与网络。 */
 				<img
+					key={icon}
 					src={icon}
+					referrerPolicy="no-referrer"
+					fetchPriority="low"
+					onLoad={() => setImage({ src: icon, loaded: true })}
 					alt=""
 					loading="lazy"
 					decoding="async"
-					className="h-full w-full object-contain"
-					onError={() => setFailedIcon(icon)}
+					className={cn("absolute inset-0 h-full w-full object-contain", !current?.loaded && "opacity-0")}
+					onError={() => setImage({ src: icon, loaded: false })}
 				/>
-			) : isIconifyIcon(icon) ? (
+			) : null}
+			{current?.loaded ? null : isIconifyIcon(icon) ? (
 				<SkillTypeIcon icon={icon} className={iconClassName} />
 			) : type === "skill" ? (
 				<SkillDefaultIcon className={iconClassName} />

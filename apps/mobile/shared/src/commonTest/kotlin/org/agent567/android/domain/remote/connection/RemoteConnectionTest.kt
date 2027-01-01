@@ -114,6 +114,26 @@ class RemoteConnectionTest {
             assertEquals(1L, connection.snapshot().lastEventSequence)
         }
 
+    @Test fun slowReadAndInteractiveCommandHaveIndependentReceiptsAndCancellation() = runTest {
+        val transport = FakeRemoteTransport()
+        val connection = connection(transport, backgroundScope, now = { 123L })
+        connection.connect()
+        transport.receive(RemoteHelloAck(connectionId = "connection-1", peerDeviceId = "desktop-1"))
+        runCurrent()
+        val slow = launch { connection.request(RemoteRequestMethod.SessionHistory, sessionId = "s") }
+        val command = launch { connection.request(RemoteRequestMethod.SessionAbort, sessionId = "s") }
+        runCurrent()
+        val requests = transport.sent.filterIsInstance<RemoteRequest>()
+        assertEquals(2, requests.map { it.requestId }.distinct().size)
+        transport.receive(RemoteResponse(requests.last().requestId, true))
+        runCurrent()
+        assertTrue(command.isCompleted && slow.isActive)
+        slow.cancel()
+        runCurrent()
+        assertEquals(0, connection.snapshot().pendingRequestCount)
+        connection.close()
+    }
+
     @Test
     fun transportCloseRejectsPendingRequests() =
         runTest {

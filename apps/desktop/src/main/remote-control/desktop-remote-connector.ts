@@ -25,6 +25,26 @@ const log = getAppLogger("remote-conversation");
 
 const PROMPT_ATTACHMENT_MAX_BYTES = 12 * 1024 * 1024;
 
+// Limit only bulk reads. Interactive requests, including cancellation and question
+// responses, must never queue behind a slow filesystem or marketplace lookup.
+const BULK_READS = new Set<RemoteRequest["method"]>([
+	"session.list",
+	"session.history",
+	"session.results.list",
+	"session.workbench",
+	"session.workbench.detail",
+	"session.context",
+	"session.collaboration.read",
+	"session.attachment.read",
+	"session.image.read",
+	"file.list",
+	"file.stat",
+	"file.read",
+	"toolbox.list",
+]);
+const MAX_ACTIVE_READS = 4;
+const MAX_WAITING_READS = 16;
+
 export interface DesktopRemoteSessionSummary {
 	readonly id: string;
 	readonly title?: string;
@@ -146,6 +166,8 @@ export interface DesktopRemoteOperations {
 export class DesktopRemoteConnector {
 	private unsubscribe: (() => void) | undefined;
 	private connectionGeneration = 0;
+	private activeReads = 0;
+	private readonly waitingReads: Array<() => void> = [];
 	private readonly questions: RemoteSessionQuestions;
 
 	private authorizedPeer(sessionId: string): string | undefined {
@@ -206,16 +228,46 @@ export class DesktopRemoteConnector {
 
 	private deviceStatusTimer?: ReturnType<typeof setInterval>;
 
+	private startDeviceStatus(): void {
+		if (!this.operations.readDeviceStatus || this.deviceStatusTimer) return;
+		let previous: DesktopDeviceStatusSnapshot | undefined;
+		this.deviceStatusTimer = setInterval(() => {
+			const snapshot = this.operations.readDeviceStatus?.();
+			if (!snapshot) return;
+			const current = snapshot.activeConversation;
+			const last = previous?.activeConversation;
+			if (previous && last?.id === current?.id && last?.status === current?.status && last?.title === current?.title)
+				return;
+			previous = snapshot;
+			void this.connection.emitEvent("device.status", snapshot).catch(() => {
+				if (previous === snapshot) previous = undefined;
+			});
+		}, 1000);
+		this.deviceStatusTimer.unref?.();
+	}
+
+	private retireRequests(): void {
+		clearInterval(this.deviceStatusTimer);
+		this.deviceStatusTimer = undefined;
+		this.connectionGeneration++;
+		this.waitingReads.length = 0;
+		this.activeReads = 0;
+		for (const active of this.activeAuxiliaryRequests.values()) active.controller.abort();
+		this.activeAuxiliaryRequests.clear();
+		this.questions.clear();
+	}
+
 	async start(): Promise<void> {
-		const generation = ++this.connectionGeneration;
 		const stopQuestions = this.questions.start();
 		const unsubscribe = this.connection.onEvent((event) => {
-			if (event.type === "state" && event.state !== "online") {
-				this.questions.clear();
-				void this.fileUpload?.cancel();
-			}
-			if (event.type === "remote-request") {
-				void this.handleRequest(event.request, generation).catch(() => undefined);
+			if (event.type === "state") {
+				if (event.state === "online") this.startDeviceStatus();
+				else {
+					this.retireRequests();
+					void this.fileUpload?.cancel();
+				}
+			} else if (event.type === "remote-request" && this.connection.getSnapshot().state === "online") {
+				this.scheduleRequest(event.request);
 			}
 		});
 		this.unsubscribe = () => {
@@ -223,27 +275,11 @@ export class DesktopRemoteConnector {
 			stopQuestions();
 		};
 		await this.connection.connect();
-		if (this.operations.readDeviceStatus) {
-			let previous = "";
-			this.deviceStatusTimer = setInterval(() => {
-				const snapshot = this.operations.readDeviceStatus?.();
-				const serialized = JSON.stringify(snapshot);
-				if (serialized === previous) return;
-				previous = serialized;
-				void this.connection.emitEvent("device.status", snapshot).catch(() => {
-					previous = "";
-				});
-			}, 1000);
-			this.deviceStatusTimer.unref?.();
-		}
+		if (this.connection.getSnapshot().state === "online") this.startDeviceStatus();
 	}
 
 	async stop(): Promise<void> {
-		clearInterval(this.deviceStatusTimer);
-		this.deviceStatusTimer = undefined;
-		this.connectionGeneration += 1;
-		for (const active of this.activeAuxiliaryRequests.values()) active.controller.abort();
-		this.activeAuxiliaryRequests.clear();
+		this.retireRequests();
 		this.unsubscribe?.();
 		this.unsubscribe = undefined;
 		this.migrationTransfer.cancel();
@@ -260,7 +296,37 @@ export class DesktopRemoteConnector {
 		await this.connection.close();
 	}
 
-	private async handleRequest(request: RemoteRequest, generation: number): Promise<void> {
+	private scheduleRequest(request: RemoteRequest): void {
+		const generation = this.connectionGeneration;
+		let expanded: RemoteRequest;
+		try {
+			expanded = expandContextExtension(request);
+		} catch (error) {
+			void this.respondFailure(request, error).catch(() => undefined);
+			return;
+		}
+		const run = () => this.handleRequest(request, expanded, generation).catch(() => undefined);
+		if (!BULK_READS.has(expanded.method)) {
+			void run();
+			return;
+		}
+		const read = () => {
+			this.activeReads++;
+			void run().finally(() => {
+				if (generation !== this.connectionGeneration) return;
+				this.activeReads--;
+				this.waitingReads.shift()?.();
+			});
+		};
+		if (this.activeReads < MAX_ACTIVE_READS) read();
+		else if (this.waitingReads.length < MAX_WAITING_READS) this.waitingReads.push(read);
+		else {
+			const busy = new RemoteOperationError("busy", mainT("remote.readsBusy"), true);
+			void this.respondFailure(request, busy).catch(() => undefined);
+		}
+	}
+
+	private async handleRequest(request: RemoteRequest, expanded: RemoteRequest, generation: number): Promise<void> {
 		const suggestionController =
 			request.method === "session.suggestions" || request.method === "session.context.compact"
 				? new AbortController()
@@ -274,33 +340,37 @@ export class DesktopRemoteConnector {
 			});
 		}
 		try {
-			const payload = await this.dispatch(request, suggestionController?.signal);
+			const payload = await this.dispatch(expanded, generation, suggestionController?.signal);
 			if (generation !== this.connectionGeneration || suggestionController?.signal.aborted) return;
 			await this.connection.respond(request.requestId, { success: true, payload });
 		} catch (error) {
 			if (generation !== this.connectionGeneration || suggestionController?.signal.aborted) return;
-			const failure = toRemoteError(error);
-			// Legacy relays validate outer error codes as well as methods. Keep optional
-			// extension errors inside the established extension envelope, without widening grants.
-			const extensionEnvelope =
-				request.method === "session.context" &&
-				isRecord(request.payload) &&
-				["file.list", "file.stat", "file.read", "session.draft.append"].includes(
-					String(request.payload.extensionMethod),
-				);
-			await this.connection.respond(
-				request.requestId,
-				extensionEnvelope
-					? { success: true, payload: { extensionError: failure } }
-					: { success: false, error: failure },
-			);
+			await this.respondFailure(request, error);
 		} finally {
-			if (suggestionController) this.activeAuxiliaryRequests.delete(request.requestId);
+			if (suggestionController && generation === this.connectionGeneration)
+				this.activeAuxiliaryRequests.delete(request.requestId);
 		}
 	}
 
-	private async dispatch(wireRequest: RemoteRequest, signal?: AbortSignal): Promise<unknown> {
-		const request = expandContextExtension(wireRequest);
+	private async respondFailure(request: RemoteRequest, error: unknown): Promise<void> {
+		const failure = toRemoteError(error);
+		// Legacy relays validate outer error codes as well as methods. Keep optional
+		// extension errors inside the established extension envelope, without widening grants.
+		const extensionEnvelope =
+			request.method === "session.context" &&
+			isRecord(request.payload) &&
+			["file.list", "file.stat", "file.read", "session.draft.append"].includes(
+				String(request.payload.extensionMethod),
+			);
+		await this.connection.respond(
+			request.requestId,
+			extensionEnvelope
+				? { success: true, payload: { extensionError: failure } }
+				: { success: false, error: failure },
+		);
+	}
+
+	private async dispatch(request: RemoteRequest, generation: number, signal?: AbortSignal): Promise<unknown> {
 		const peer = this.interactionPeer();
 		switch (request.method) {
 			case "session.results.list":
@@ -430,7 +500,9 @@ export class DesktopRemoteConnector {
 					limit,
 					isRecord(request.payload) && request.payload.boundedPages === true,
 				);
+				if (generation !== this.connectionGeneration) return;
 				const readPending = await this.questions.reader(sessionId, peer);
+				if (generation !== this.connectionGeneration) return;
 				return { ...page, pendingQuestion: readPending() };
 			}
 			case "session.image.read": {
@@ -765,7 +837,6 @@ export class DesktopRemoteConnector {
 				const turnId = readClientTurnId(request) ?? request.requestId;
 				const fingerprint = this.promptRecovery.fingerprint(request.payload);
 				const owner = this.promptReceiptOwner();
-				const generation = this.connectionGeneration;
 				return await this.promptRecovery.serializeAdmission(turnId, async () => {
 					if (generation !== this.connectionGeneration)
 						throw new Error("Remote connection stopped before admission");

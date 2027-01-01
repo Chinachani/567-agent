@@ -1,5 +1,5 @@
 import { closeSync, type Dirent, openSync, readFileSync, readSync } from "node:fs";
-import { type FileHandle, link, open, readdir, readFile, rm, stat } from "node:fs/promises";
+import { type FileHandle, link, lstat, open, readdir, readFile, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import type {
 	HistoryEntry,
@@ -16,57 +16,42 @@ import {
 } from "@567agent/runtime-storage/conversation";
 import { documentFromFile, encodeConversationSessionId, parseConversationFile } from "./conversation-file-codec.js";
 import { acquireConversationFileLock } from "./conversation-file-lock.js";
+import { resolveSessionIdFromPath } from "./conversation-file-path.js";
 import { FileConversationOwnershipManager } from "./conversation-ownership-lease.js";
 import { replaceFileDurably, syncDirectory } from "./durable-file.js";
 import { FileConversationRepository } from "./file-conversation-repository.js";
 import { nodeErrorCode } from "./node-error-code.js";
+import { cacheable, fileIdentity, type SessionSummary, withSessionSummaries } from "./session-summary-store.js";
 
 const CONVERSATION_FILE_SUFFIX = ".conversation.jsonl";
 const CONVERSATION_HEADER_READ_BYTES = 64 * 1024;
 const LAST_MESSAGE_PREVIEW_LENGTH = 120;
-/** 会话摘要缓存的条数上限；每条只是一份小摘要，上限只防止极端目录把内存撑大。 */
-const HISTORY_INFO_CACHE_LIMIT = 4_096;
-const MAX_CACHED_SUMMARY_CHARS = 4_096;
+// Catalog instances and roots share a budget, including interrupted publications.
+const LIST_READ_CONCURRENCY = 8;
+const waiting: Array<() => void> = [];
+let available = LIST_READ_CONCURRENCY;
 
-interface CachedHistoryInfo {
-	readonly mtimeMs: number;
-	readonly ctimeMs: number;
-	readonly size: number;
-	readonly info: SessionHistoryInfo;
-}
-
-/**
- * 会话摘要（标题、首条消息、活跃时间）按文件缓存，模块级共享。
- *
- * 列目录原本要把目录下每个会话文件完整读入并解析，会话一多就是数秒，而侧栏加载项目、
- * 命令面板的每次搜索都要列目录。会话文件只追加写，内容变了大小必变，所以用
- * （修改时间, 大小）判定是否还能复用：没变的文件只做一次 stat。Catalog 实例按调用新建
- * （见 runtime-desktop 的 catalogForCurrentRoots），缓存因此放在模块级而不是实例上。
- * 以 Map 的插入顺序做 LRU。
- */
-const historyInfoCache = new Map<string, CachedHistoryInfo>();
-
-async function readCachedSessionHistoryInfo(sessionPath: string, fallbackCwd: string): Promise<SessionHistoryInfo> {
-	const stats = await stat(sessionPath);
-	// fallbackCwd 会进入结果（文件里没有 cwd 时兜底），所以也是键的一部分。
-	const key = `${resolve(sessionPath)}\0${fallbackCwd}`;
-	const cached = historyInfoCache.get(key);
-	if (cached && cached.mtimeMs === stats.mtimeMs && cached.ctimeMs === stats.ctimeMs && cached.size === stats.size) {
-		historyInfoCache.delete(key);
-		historyInfoCache.set(key, cached);
-		return { ...cached.info };
+async function mapSessionFiles<T>(
+	entries: Dirent<string>[],
+	read: (entry: Dirent<string>) => Promise<T>,
+): Promise<T[]> {
+	const results: T[] = [];
+	const tasks = entries.entries();
+	async function worker() {
+		for (const [index, entry] of tasks) {
+			if (available > 0) available--;
+			else await new Promise<void>((resume) => waiting.push(resume));
+			try {
+				results[index] = await read(entry);
+			} finally {
+				const next = waiting.shift();
+				if (next) next();
+				else available++;
+			}
+		}
 	}
-	const info = await readSessionHistoryInfo(sessionPath, fallbackCwd, stats.mtimeMs);
-	historyInfoCache.delete(key);
-	// A first turn can contain an entire pasted document. Return it normally but do not retain it.
-	if (info.firstMessage.length + (info.name?.length ?? 0) > MAX_CACHED_SUMMARY_CHARS) return info;
-	historyInfoCache.set(key, { mtimeMs: stats.mtimeMs, ctimeMs: stats.ctimeMs, size: stats.size, info });
-	while (historyInfoCache.size > HISTORY_INFO_CACHE_LIMIT) {
-		const oldest = historyInfoCache.keys().next().value;
-		if (oldest === undefined) break;
-		historyInfoCache.delete(oldest);
-	}
-	return { ...info };
+	await Promise.all(Array.from({ length: Math.min(entries.length, LIST_READ_CONCURRENCY) }, worker));
+	return results;
 }
 
 export interface RuntimeConversationSessionRoot {
@@ -76,6 +61,8 @@ export interface RuntimeConversationSessionRoot {
 
 export interface FileConversationRuntimeSessionCatalogOptions {
 	readonly roots?: readonly RuntimeConversationSessionRoot[];
+	/** Host-owned private cache namespace. Omit for memory-only listing. */
+	readonly summaryCacheDirectory?: string;
 	readonly ownershipManager?: ConversationOwnershipManager;
 	readonly artifactCleaner?: ConversationSessionArtifactCleaner;
 }
@@ -90,7 +77,7 @@ export class FileConversationRuntimeSessionCatalog implements RuntimeSessionCata
 	private readonly ownershipManager: ConversationOwnershipManager;
 	private readonly artifactCleaner: ConversationSessionArtifactCleaner | undefined;
 
-	constructor(options: FileConversationRuntimeSessionCatalogOptions = {}) {
+	constructor(private readonly options: FileConversationRuntimeSessionCatalogOptions = {}) {
 		this.roots = options.roots ?? [];
 		this.ownershipManager = options.ownershipManager ?? new FileConversationOwnershipManager();
 		this.artifactCleaner = options.artifactCleaner;
@@ -152,7 +139,7 @@ export class FileConversationRuntimeSessionCatalog implements RuntimeSessionCata
 
 	async deleteSessionArtifacts(sessionPath: string): Promise<void> {
 		const path = resolve(sessionPath);
-		await requireConversationHeader(path);
+		const { sessionId } = await requireConversationHeader(path);
 		const lease = await this.ownershipManager.acquire(path);
 		let releaseFileLock: (() => Promise<void>) | undefined;
 		try {
@@ -167,49 +154,60 @@ export class FileConversationRuntimeSessionCatalog implements RuntimeSessionCata
 			await releaseFileLock?.();
 			await lease.release();
 		}
+		// Recovery during a scan can take the same file lock. Wait only after releasing it.
+		await withSessionSummaries(dirname(path), this.options.summaryCacheDirectory, async (entries) =>
+			entries.delete(sessionId),
+		);
 	}
 
-	private async listRoot(cwd: string, sessionDir: string): Promise<SessionHistoryInfo[]> {
-		let entries: Dirent<string>[];
-		try {
-			entries = await readdir(sessionDir, { withFileTypes: true });
-		} catch (error) {
-			if (nodeErrorCode(error) === "ENOENT") return [];
-			throw error;
-		}
-		await recoverOrphanedConversationPublications(sessionDir, entries);
-		if (entries.some((entry) => isConversationPublicationTemp(entry.name))) {
-			try {
-				entries = await readdir(sessionDir, { withFileTypes: true });
-			} catch (error) {
-				if (nodeErrorCode(error) === "ENOENT") return [];
-				throw error;
-			}
-		}
-		const sessions = await Promise.all(
-			entries
-				.filter((entry) => entry.isFile() && entry.name.endsWith(CONVERSATION_FILE_SUFFIX))
-				.map(async (entry) => {
-					try {
-						return await readCachedSessionHistoryInfo(join(sessionDir, entry.name), cwd);
-					} catch {
-						return undefined;
+	private listRoot(cwd: string, sessionDir: string): Promise<SessionHistoryInfo[]> {
+		return withSessionSummaries(sessionDir, this.options.summaryCacheDirectory, async (summaries) => {
+			const files = await listConversationFiles(sessionDir);
+			const listed = new Set<string>();
+			const sessions = await mapSessionFiles(files, async (entry) => {
+				const path = resolve(sessionDir, entry.name);
+				const id = resolveSessionIdFromPath(sessionDir, path);
+				if (!id) return;
+				try {
+					const stats = await lstat(path, { bigint: true });
+					if (!stats.isFile()) return;
+					const identity = fileIdentity(stats);
+					const cached = summaries.get(id);
+					let info: SessionSummary;
+					if (cached?.identity === identity) {
+						info = cached.info;
+					} else {
+						const text = await readFile(path, "utf8");
+						if (identity !== fileIdentity(await lstat(path, { bigint: true }))) return;
+						info = sessionHistoryInfo(path, text, Number(stats.mtimeNs) / 1e6);
+						if (cacheable(info)) summaries.set(id, { identity, info });
+						else summaries.delete(id);
 					}
-				}),
-		);
-		return sessions.filter((session): session is SessionHistoryInfo => session !== undefined);
+					listed.add(id);
+					return { ...info, path, cwd: info.cwd ?? cwd };
+				} catch {
+					return undefined;
+				}
+			});
+			for (const id of summaries.keys()) if (!listed.has(id)) summaries.delete(id);
+			return sessions.filter((session): session is SessionHistoryInfo => session !== undefined);
+		});
 	}
 }
 
-async function recoverOrphanedConversationPublications(
-	sessionDir: string,
-	entries: readonly Dirent<string>[],
-): Promise<void> {
-	await Promise.all(
-		entries
-			.filter((entry) => entry.isFile() && isConversationPublicationTemp(entry.name))
-			.map((entry) => recoverOrphanedConversationPublication(sessionDir, entry.name)),
-	);
+async function listConversationFiles(sessionDir: string): Promise<Dirent<string>[]> {
+	try {
+		let entries = await readdir(sessionDir, { withFileTypes: true });
+		const orphaned = entries.filter((entry) => entry.isFile() && isConversationPublicationTemp(entry.name));
+		if (orphaned.length) {
+			await mapSessionFiles(orphaned, (entry) => recoverOrphanedConversationPublication(sessionDir, entry.name));
+			entries = await readdir(sessionDir, { withFileTypes: true });
+		}
+		return entries.filter((entry) => entry.isFile() && entry.name.endsWith(CONVERSATION_FILE_SUFFIX));
+	} catch (error) {
+		if (nodeErrorCode(error) === "ENOENT") return [];
+		throw error;
+	}
 }
 
 async function recoverOrphanedConversationPublication(sessionDir: string, fileName: string): Promise<void> {
@@ -229,8 +227,7 @@ async function recoverOrphanedConversationPublication(sessionDir: string, fileNa
 		content = await readFile(temporaryPath, "utf8");
 		const refreshedHeader = parseConversationHeader(content);
 		if (!refreshedHeader || refreshedHeader.sessionId !== header.sessionId) return;
-		const completeContent = recoverableConversationContent(content, refreshedHeader.sessionId);
-		if (!completeContent) return;
+		const { completeContent } = parseRecoverableConversation(content, refreshedHeader.sessionId);
 		if (completeContent !== content) {
 			await replaceFileDurably(temporaryPath, completeContent);
 		}
@@ -244,19 +241,13 @@ async function recoverOrphanedConversationPublication(sessionDir: string, fileNa
 	await rm(temporaryPath, { force: true });
 }
 
-function recoverableConversationContent(content: string, sessionId: string): string | undefined {
+function parseRecoverableConversation(content: string, sessionId: string) {
 	const completeContent = content.endsWith("\n")
 		? content
 		: content.includes("\n")
 			? content.slice(0, content.lastIndexOf("\n") + 1)
 			: `${content}\n`;
-	if (!completeContent.endsWith("\n")) return undefined;
-	try {
-		parseConversationFile(completeContent, sessionId);
-		return completeContent;
-	} catch {
-		return undefined;
-	}
+	return { completeContent, file: parseConversationFile(completeContent, sessionId) };
 }
 
 function isConversationPublicationTemp(fileName: string): boolean {
@@ -285,24 +276,13 @@ export class FileConversationRuntimeSessionFileHistoryReader implements RuntimeS
 	}
 }
 
-async function readSessionHistoryInfo(
-	sessionPath: string,
-	fallbackCwd: string,
-	fileModifiedAt: number,
-): Promise<SessionHistoryInfo> {
-	const before = await stat(sessionPath);
-	const text = await readFile(sessionPath, "utf8");
-	const after = await stat(sessionPath);
-	if (before.size !== after.size || before.mtimeMs !== after.mtimeMs) {
-		throw new Error(`Native conversation changed while reading: ${sessionPath}`);
-	}
+function sessionHistoryInfo(sessionPath: string, text: string, fileModifiedAt: number): SessionSummary {
 	const header = parseConversationHeader(text);
 	if (!header || !isCanonicalConversationPath(sessionPath, header.sessionId)) {
 		throw new Error(`Unsupported native conversation file: ${sessionPath}`);
 	}
-	const recoverableContent = recoverableConversationContent(text, header.sessionId);
-	if (!recoverableContent) throw new Error(`Incomplete native conversation file: ${sessionPath}`);
-	const document = documentFromFile(header.sessionId, parseConversationFile(recoverableContent, header.sessionId));
+	const { file } = parseRecoverableConversation(text, header.sessionId);
+	const document = documentFromFile(header.sessionId, file);
 	const history = projectConversationDocumentHistory(document);
 	const conversationMessages = history.flatMap((entry) => {
 		if (entry.type !== "message" || (entry.message.role !== "user" && entry.message.role !== "assistant")) {
@@ -327,9 +307,8 @@ async function readSessionHistoryInfo(
 	const modifiedAt = lastMessageActivityAt ?? fileModifiedAt;
 	return {
 		id: header.sessionId,
-		path: resolve(sessionPath),
 		agentId: document.identity.agentId,
-		cwd: document.identity.cwd ?? fallbackCwd,
+		cwd: document.identity.cwd,
 		name: document.name,
 		firstMessage,
 		modifiedAt,

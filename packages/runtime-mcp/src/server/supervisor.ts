@@ -257,6 +257,7 @@ export class McpServerSupervisor {
 	}
 
 	getReadyServerBindings(): McpServerBinding[] {
+		if (!this.enabled) return [];
 		return [...this.servers.values()]
 			.filter((server) => server.status === "ready" && server.client !== undefined)
 			.map((server) => toBinding(server, () => this.acquireServerLease(server)));
@@ -403,10 +404,16 @@ export class McpServerSupervisor {
 		}
 
 		const candidates = new Map<string, ManagedMcpServer>();
+		const pinChanges = new Map<ManagedMcpServer, McpServerConfig>();
 		const starts: Promise<void>[] = [];
 		for (const [name, nextConfig] of Object.entries(config.mcpServers)) {
 			const current = this.servers.get(name);
 			if (nextConfig.disabled || (current && configsEqual(current.config, nextConfig))) continue;
+			// Pins change discovery only. Publish them with the successful batch, without restarting a live client.
+			if (current?.status === "ready" && sameConnectionConfig(current.config, nextConfig)) {
+				pinChanges.set(current, nextConfig);
+				continue;
+			}
 			starts.push(
 				this.startServer(name, nextConfig, false).then((candidate) => {
 					candidates.set(name, candidate);
@@ -435,6 +442,12 @@ export class McpServerSupervisor {
 		const retired: ManagedMcpServer[] = [];
 		for (const [name, current] of [...this.servers]) {
 			const nextConfig = config.mcpServers[name];
+			const pinChange = pinChanges.get(current);
+			if (pinChange) {
+				current.config = { ...pinChange };
+				changed = true;
+				continue;
+			}
 			if (nextConfig && configsEqual(current.config, nextConfig)) continue;
 			const candidate = candidates.get(name);
 			if (candidate) this.servers.set(name, candidate);
@@ -562,6 +575,10 @@ function mapsEqualConfig(
 		if (!other || !configsEqual(other, config)) return false;
 	}
 	return true;
+}
+
+function sameConnectionConfig(left: McpServerConfig, right: McpServerConfig): boolean {
+	return configsEqual({ ...left, pinnedTools: undefined }, { ...right, pinnedTools: undefined });
 }
 
 function configsEqual(left: McpServerConfig, right: McpServerConfig): boolean {

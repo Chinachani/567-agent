@@ -208,6 +208,31 @@ it("types confirmed letters and English words in order without touching the clip
 	await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith("hello\n"));
 });
 
+it("types mobile punctuation in terminals and pastes mixed or long text as one unit", async () => {
+	const { adapter, portal, writeText } = fixture();
+	await adapter.setEnabled(true);
+	adapter.apply({ type: "text", sequence: 1, text: "#*-/" });
+	adapter.apply({ type: "text", sequence: 2, text: "a#中" });
+	adapter.apply({ type: "text", sequence: 3, text: "*".repeat(33) });
+	await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith("*".repeat(33)));
+	expect(writeText.mock.calls).toEqual([["a#中"], ["*".repeat(33)]]);
+	expect(portal.NotifyKeyboardKeycode.mock.calls.slice(0, 12).map((call) => call.slice(2))).toEqual([
+		[42, 1],
+		[4, 1],
+		[4, 0],
+		[42, 0],
+		[42, 1],
+		[9, 1],
+		[9, 0],
+		[42, 0],
+		[12, 1],
+		[12, 0],
+		[53, 1],
+		[53, 0],
+	]);
+	adapter.setEnabled(false);
+});
+
 it("delivers physical shortcuts and Unicode paste and completes a scroll series", async () => {
 	const { adapter, portal, writeText } = fixture();
 	await adapter.setEnabled(true);

@@ -58,6 +58,10 @@
 			"revealFile": "Show in file manager"
 		},
 		"copyTable": "Copy table (TSV)",
+		"expandTable": "Expand table",
+		"closeTable": "Close table",
+		"pinColumn": "Pin column",
+		"unpinColumn": "Unpin column",
 		"previewToSide": "Preview to the side",
 		"saveAs": "Save as file",
 		"backgroundTask": {
@@ -66,6 +70,15 @@
 			"failed": "Failed",
 			"killed": "Stopped"
 		}
+	},
+	"workbenchLayout": {
+		"expand": "Expand workbench",
+		"split": "Switch to split view",
+		"chat": "Chat",
+		"float": "Float chat",
+		"hide": "Hide floating chat",
+		"popOut": "Open session in a new window",
+		"openFailed": "Could not open the session window. Try again."
 	},
 	"activityPanel": {
 		"tabs": {
@@ -251,6 +264,12 @@
 		"clearArtifactsConfirm": "Clear",
 		"clearArtifactsFailed": "Failed to clear artifacts",
 		"conversationLabel": "\"Conversation\"",
+		"moved": "Moved {{count}} item(s) to {{directory}}",
+		"undoMove": "Undo move",
+		"restored": "Restored {{count}} item(s)",
+		"moveConflict": "Could not move {{count}} item(s). The destination already contains those names.",
+		"moveFailures": "Could not move {{count}} item(s). Check their locations and permissions.",
+		"undoFailed": "Could not restore {{count}} item(s). Check whether the original location is occupied or the moved files changed.",
 		"moveFailed": "Move failed",
 		"deleteFailed": "Delete failed",
 		"selectProject": "Select a project to browse files",
@@ -1127,6 +1146,10 @@
 		}
 	},
 	"questionPanel": {
+		"previousButton": "Previous",
+		"unansweredButton": "Go to unanswered",
+		"responseFailed": "Could not send your response. Your answers are still here. Try again.",
+		"progress": "Question {{current}} of {{total}}, {{answered}} answered",
 		"keyboardHint": "↑↓ Navigate · Space select · ←→ Switch · Enter next",
 		"multiSelectHint": "Multiple choice",
 		"otherOption": "Other (custom input)",

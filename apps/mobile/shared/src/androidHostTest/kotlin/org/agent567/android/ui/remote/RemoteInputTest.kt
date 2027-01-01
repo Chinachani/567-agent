@@ -7,6 +7,18 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class RemoteInputTest {
+    @Test fun dedicatedSymbolsCommitTextOnceAndNeverReleaseAPhysicalDigit() {
+        val text = mutableListOf<String>()
+        val keys = RemoteHardwareKeys(sendText = { text += it }) { _, _ -> error("Unexpected physical key") }
+        for (code in listOf(18, 17, 77, 81)) {
+            assertTrue(keys.handle(code, true))
+            keys.release()
+            assertTrue(keys.handle(code, false))
+            keys.handle(code, true, repeat = true)
+        }
+        assertEquals(listOf("#", "*", "@", "+"), text)
+    }
+
     @Test fun slowScrollPreservesBothAxesAndOneWheelNotch() {
         val scroll = RemoteScrollAccumulator()
         assertEquals(Offset.Zero, scroll.take(Offset(.25f, -.5f)))

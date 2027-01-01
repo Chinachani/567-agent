@@ -93,6 +93,7 @@ const ProjectSessionRow = memo(function ProjectSessionRow({
 });
 
 interface ProjectGroupProps {
+	locationLabel?: string;
 	project: Project;
 	scrollParent: HTMLElement | null;
 	sessions: SidebarConversationInfo[];
@@ -265,7 +266,7 @@ export const ProjectGroup = memo(function ProjectGroup(props: ProjectGroupProps)
 					onNavigateProject: model.actions.navigateProject,
 					onNewSession: model.actions.newSession,
 					onOpenContextMenu: model.actions.openProjectContextMenu,
-					projectCwd: model.project.cwd,
+					projectCwd: props.locationLabel ?? model.project.cwd,
 					projectType: model.projectType,
 					trailingAction: (
 						<>

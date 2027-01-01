@@ -1,5 +1,10 @@
 package org.agent567.android.core.api
 
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.intOrNull
 import org.agent567.android.core.model.AuthSession
 import org.agent567.android.core.model.LlmModel
 import org.agent567.android.core.model.ModelsCatalog
@@ -108,4 +113,17 @@ internal fun ChatUsageDto.toDomain(): TokenUsage =
         promptTokens = promptTokens,
         completionTokens = completionTokens,
         totalTokens = totalTokens,
+        cachedTokens = reportedCacheRead(promptTokens, promptDetails, cachedTokens, promptCacheHits),
     )
+
+internal fun reportedCacheRead(
+    inputTokens: Int?,
+    details: JsonElement?,
+    cached: JsonElement?,
+    hits: JsonElement?,
+): Int? {
+    if (inputTokens == null) return null
+    val detail = (details as? JsonObject)?.get("cached_tokens")
+    val reported = detail.takeUnless { it == JsonNull } ?: cached.takeUnless { it == JsonNull } ?: hits
+    return (reported as? JsonPrimitive)?.intOrNull?.takeIf { it in 0..inputTokens }
+}

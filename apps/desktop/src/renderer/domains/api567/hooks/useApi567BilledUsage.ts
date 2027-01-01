@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import type { Api567BilledSnapshot } from "@/shared/local-usage-log";
 
 /** The caller scopes this mounted card to the open menu and the current account. */
-export function useApi567BilledUsage(signedIn: boolean) {
+export function useApi567BilledUsage(signedIn: boolean, year?: number) {
 	const [snapshot, setSnapshot] = useState<Api567BilledSnapshot>();
 	const [attempt, setAttempt] = useState(0);
 	const [loading, setLoading] = useState(signedIn);
@@ -15,7 +15,7 @@ export function useApi567BilledUsage(signedIn: boolean) {
 		setLoading(true);
 		void (async () => {
 			try {
-				const result = await window.agent567.api567.getBilledUsage();
+				const result = await window.agent567.api567.getBilledUsage(year);
 				if (current) setSnapshot(result);
 			} catch {
 				if (current) {
@@ -32,7 +32,7 @@ export function useApi567BilledUsage(signedIn: boolean) {
 		return () => {
 			current = false;
 		};
-	}, [attempt, signedIn]);
+	}, [attempt, signedIn, year]);
 
 	useEffect(() => {
 		if (snapshot?.checkedAt == null) return;

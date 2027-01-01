@@ -1,6 +1,6 @@
 import { ipcMain, type WebContents } from "electron";
 import { getDesktopProjectService } from "../projects/project-service-instance.js";
-import { assertTrustedMainRenderer } from "./trusted-renderer.js";
+import { assertSessionRenderer, assertTrustedMainRenderer } from "./trusted-renderer.js";
 
 const CHANNELS = {
 	LIST: "vetta:projects:list",
@@ -30,7 +30,8 @@ function asOptionalString(value: unknown): string | undefined {
 export function registerProjectsIpc(owner: WebContents): () => void {
 	const handle = (channel: string, handler: Parameters<typeof ipcMain.handle>[1]): void => {
 		ipcMain.handle(channel, (event, ...args) => {
-			assertTrustedMainRenderer(event, owner);
+			if (channel === CHANNELS.LIST) assertSessionRenderer(event, owner);
+			else assertTrustedMainRenderer(event, owner);
 			return handler(event, ...args);
 		});
 	};

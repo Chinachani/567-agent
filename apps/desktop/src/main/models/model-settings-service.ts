@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { getAgent567HomePath } from "@567agent/action-rpc";
 import { atomicWriteJSON } from "@567agent/toolkit/atomic-write";
 import type {
@@ -24,6 +25,7 @@ import {
 import { parseModelReasoningOverride } from "../../shared/model-reasoning.js";
 import { isMagpieBaseUrl } from "../../shared/preset-provider-url.js";
 import { getBuiltinApi567Route } from "../../shared/service-routes.js";
+import { isManaged567Provider } from "../567api/group-selection.js";
 import { getApi567RouteStore } from "../567api/service-route-store.js";
 import type { ModelCredentialStore } from "./model-credential-store.js";
 
@@ -436,6 +438,32 @@ export class ModelSettingsService {
 		});
 	}
 
+	/** Duplicate inside the queue so two windows cannot claim the same provider or vault slot. */
+	async duplicateProvider(providerId: string): Promise<string> {
+		return this.runMutation(async () => {
+			await this.ensureLegacyCredentialsMigrated();
+			const current = await this.options.readConfig();
+			if (!Object.hasOwn(current.providers, providerId)) throw new Error("Unknown model provider");
+			const source = current.providers[providerId];
+			const managed =
+				(providerId === "567api" || providerId.startsWith("567api_")) &&
+				isManaged567Provider(providerId, source, getApi567RouteStore().trustedOrigins);
+			if (source.source === "template" || managed) {
+				throw new Error("Only local model providers can be duplicated");
+			}
+			const copy = structuredClone(this.resolveProvider(source));
+			if (copy.credentialRef && !copy.apiKey) throw new Error("Model credential unavailable");
+			delete copy.credentialRef;
+			const ids = new Set(Object.keys(current.providers).map((id) => id.toLowerCase()));
+			const base = `${providerId}-copy`;
+			let id = base;
+			for (let suffix = 2; ids.has(id.toLowerCase()); suffix++) id = `${base}-${suffix}`;
+			if (copy.displayName) copy.displayName = id;
+			await this.persist({ ...current, providers: { ...current.providers, [id]: copy } }, current, "resolved");
+			return id;
+		});
+	}
+
 	async replaceConfig(config: ModelsConfig): Promise<void> {
 		await this.runMutation(async () => {
 			await this.ensureLegacyCredentialsMigrated();
@@ -462,7 +490,9 @@ export class ModelSettingsService {
 					before.templateId !== provider.templateId ||
 					before.baseUrl !== provider.baseUrl ||
 					before.apiKey !== this.resolveProvider(provider).apiKey ||
-					before.modelsSyncedAt !== provider.modelsSyncedAt
+					before.modelsSyncedAt !== provider.modelsSyncedAt ||
+					!isDeepStrictEqual(before.models, provider.models) ||
+					isDeepStrictEqual(models, provider.models)
 				)
 					continue;
 				provider.models = models;

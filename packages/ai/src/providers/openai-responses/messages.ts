@@ -9,6 +9,7 @@ import type {
 	ResponseReasoningItem,
 } from "openai/resources/responses/responses.js";
 import type { Api, AssistantMessage, Context, ImageContent, Model, TextContent, Tool } from "../../types.js";
+import { functionTool } from "../../utils/function-tool.js";
 import { sanitizeSurrogates } from "../../utils/sanitize-unicode.js";
 import { transformMessages } from "../transform-messages.js";
 
@@ -88,13 +89,16 @@ export function convertResponsesMessages<TApi extends Api>(
 
 export function convertResponsesTools(tools: Tool[], options?: ConvertResponsesToolsOptions): OpenAITool[] {
 	const strict = options?.strict === undefined ? false : options.strict;
-	return tools.map((tool) => ({
-		type: "function",
-		name: tool.name,
-		description: tool.description,
-		parameters: tool.parameters as OpenAI.FunctionParameters,
-		strict,
-	}));
+	return tools.map((value) => {
+		const tool = functionTool(value);
+		return {
+			type: "function",
+			name: tool.name,
+			description: tool.description,
+			parameters: tool.parameters as OpenAI.FunctionParameters,
+			strict,
+		};
+	});
 }
 
 function appendUserMessage(messages: ResponseInput, content: string | Array<TextContent | ImageContent>): boolean {

@@ -8,6 +8,24 @@ import kotlin.test.assertNull
 
 class OpenAiSseParserTest {
     @Test
+    fun distinguishesMissingCacheInformationFromAReportedMissAndSkipsInvalidCounts() {
+        fun hitRate(fields: String): Int? {
+            val parser = OpenAiSseStreamParser()
+            val usage = """{"prompt_tokens":20,"completion_tokens":2,"total_tokens":22,$fields}"""
+            val events = parser.parseLine("""data: {"choices":[],"usage":$usage}""")
+            val result = events.filterIsInstance<ChatStreamEvent.State>().single().usage
+            assertEquals(22, result?.totalTokens)
+            return result?.cacheHitPercent
+        }
+
+        assertEquals(30, hitRate(""""cached_tokens":6"""))
+        assertEquals(0, hitRate(""""prompt_tokens_details":{"cached_tokens":0},"cached_tokens":6"""))
+        assertNull(hitRate(""""cached_tokens":21"""))
+        assertNull(hitRate(""""cached_tokens":null"""))
+        assertNull(hitRate(""""prompt_tokens_details":{}"""))
+    }
+
+    @Test
     fun mixedTextUsageAndOutOfOrderCallsAreDeliveredOnce() {
         val parser = OpenAiSseStreamParser()
         val calls = """[{"index":1,"id":"b","function":{"name":"second","arguments":"{}"}},{"index":0,"id":"a","function":{"name":"first","arguments":"{}"}}]"""

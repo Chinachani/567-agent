@@ -25,6 +25,11 @@ const elementSchema = z.object({
 	height: z.number().finite().positive(),
 });
 const elementsSchema = z.array(elementSchema).max(160);
+const snapshotSchema = z.object({ elements: elementsSchema, complete: z.boolean() });
+export interface ElementSnapshot {
+	elements: ScreenElement[];
+	complete: boolean;
+}
 
 type DisplayBounds = { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
 
@@ -35,9 +40,14 @@ export function normalizeScreenElements(
 ): ScreenElement[] {
 	const parsed = elementsSchema.safeParse(value);
 	if (!parsed.success) return [];
+	return filterElements(parsed.data, display, query);
+}
+
+function filterElements(elements: ScreenElement[], display: DisplayBounds, query?: string) {
+	const seen = new Set<string>();
 	const needle = query?.trim().toLocaleLowerCase();
 	const result: ScreenElement[] = [];
-	for (const element of parsed.data) {
+	for (const element of elements) {
 		const searchable = [element.role, element.name, element.description, element.automationId]
 			.filter(Boolean)
 			.join(" ")
@@ -48,6 +58,9 @@ export function normalizeScreenElements(
 		const right = Math.min(element.x + element.width, display.x + display.width);
 		const bottom = Math.min(element.y + element.height, display.y + display.height);
 		if (right <= left || bottom <= top) continue;
+		const key = JSON.stringify(element);
+		if (seen.has(key)) continue;
+		seen.add(key);
 		result.push({
 			role: element.role,
 			name: element.name,
@@ -70,26 +83,20 @@ async function runHelper(
 	signal: AbortSignal,
 ): Promise<unknown> {
 	signal.throwIfAborted();
-	let child: ReturnType<typeof execFile> | undefined;
-	const output = new Promise<string>((resolve, reject) => {
-		child = execFile(
+	const output = await new Promise<string>((resolve, reject) => {
+		const child = execFile(
 			command,
 			[...args],
-			{ encoding: "utf8", timeout: 2_000, maxBuffer: 256 * 1024 },
+			{ encoding: "utf8", signal, timeout: 2_000, maxBuffer: 256 * 1024, windowsHide: true },
 			(error, stdout) => {
 				if (error) reject(error);
 				else resolve(String(stdout));
 			},
 		);
+		child.stdin?.on("error", () => child.kill());
+		child.stdin?.end(JSON.stringify(request));
 	});
-	const cancel = () => child?.kill();
-	signal.addEventListener("abort", cancel, { once: true });
-	try {
-		child?.stdin?.end(`${JSON.stringify(request)}\n`);
-		return JSON.parse((await output).trim());
-	} finally {
-		signal.removeEventListener("abort", cancel);
-	}
+	return JSON.parse(output.trim());
 }
 
 async function runLinux(request: object, signal: AbortSignal): Promise<unknown> {
@@ -106,19 +113,52 @@ async function runWindows(request: object, signal: AbortSignal): Promise<unknown
 	);
 }
 
+export async function inspectWindowsField(focus: string, inserted: number, signal: AbortSignal) {
+	try {
+		const marker = await runWindows({ operation: "field", focus, inserted }, signal);
+		if (typeof marker === "string" && /^[a-f0-9]{64}$/.test(marker)) return marker;
+	} catch {
+		signal.throwIfAborted();
+	}
+}
+
+async function readAccessibility(request: object, signal: AbortSignal) {
+	try {
+		if (process.platform === "linux") return await runLinux(request, signal);
+		if (process.platform === "win32") return await runWindows(request, signal);
+	} catch {
+		signal.throwIfAborted();
+	}
+}
+
+export async function readElementFocus(wayland: boolean, signal: AbortSignal) {
+	const focus = await readAccessibility({ operation: "focus", wayland }, signal);
+	if (typeof focus === "string" && (wayland ? /^[a-f0-9]{64}$/ : /^[1-9][0-9]{0,19}$/).test(focus)) return focus;
+}
+
+export function parseElementSnapshot(
+	raw: unknown,
+	display: DisplayBounds,
+	query?: string,
+): ElementSnapshot | undefined {
+	const parsed = snapshotSchema.safeParse(raw);
+	if (!parsed.success) return;
+	return { elements: filterElements(parsed.data.elements, display, query), complete: parsed.data.complete };
+}
+
 export async function locateScreenElements(
 	focus: string,
 	wayland: boolean,
 	display: DisplayBounds,
 	query: string | undefined,
 	signal: AbortSignal,
-): Promise<ScreenElement[]> {
-	if (process.platform !== "linux" && process.platform !== "win32") return [];
-	const request = { focus, wayland };
-	try {
-		const raw = process.platform === "linux" ? await runLinux(request, signal) : await runWindows(request, signal);
-		return normalizeScreenElements(raw, display, query);
-	} catch {
-		return [];
+): Promise<ElementSnapshot | undefined> {
+	// X11 binds the focus XID and verified multi-monitor geometry in one adapter token.
+	if (process.platform === "linux" && !wayland && focus.startsWith("[")) {
+		const [xid, region] = JSON.parse(focus);
+		focus = String(xid);
+		display = region;
 	}
+	const raw = await readAccessibility({ focus, wayland }, signal);
+	return parseElementSnapshot(raw, display, query);
 }

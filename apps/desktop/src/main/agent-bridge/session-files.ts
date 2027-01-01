@@ -11,6 +11,13 @@ export interface SessionFileEntry {
 	readonly modifiedAt?: number;
 }
 
+export interface SessionFileIdentity {
+	readonly kind: "file" | "directory";
+	readonly stamp: string;
+	readonly modifiedAt: number;
+	readonly changedAt: number;
+}
+
 export interface SessionFiles {
 	readonly join: (...paths: string[]) => string;
 	readonly isAbsolute: (path: string) => boolean;
@@ -21,6 +28,8 @@ export interface SessionFiles {
 	codexRoot?(): Promise<string | undefined>;
 	piSessionDir(): Promise<string | undefined>;
 	realPath(path: string): Promise<string>;
+	/** Optional: only when the adapter can distinguish replacements and in-place changes. */
+	identity?(path: string): Promise<SessionFileIdentity | undefined>;
 	list(path: string): Promise<readonly SessionFileEntry[]>;
 	head(path: string, bytes: number): Promise<Buffer | undefined>;
 	tail?(path: string, bytes: number): Promise<Buffer | undefined>;
@@ -74,6 +83,20 @@ export const localSessionFiles: SessionFiles = {
 				: process.env.CLAUDE_CONFIG_DIR,
 	piSessionDir: async () => process.env.PI_CODING_AGENT_SESSION_DIR,
 	realPath: realpath,
+	async identity(path) {
+		try {
+			const stats = await lstat(path, { bigint: true });
+			if (!stats.isFile() && !stats.isDirectory()) return;
+			return {
+				kind: stats.isDirectory() ? "directory" : "file",
+				stamp: [stats.dev, stats.ino, stats.size, stats.mtimeNs, stats.ctimeNs].join(":"),
+				modifiedAt: Number(stats.mtimeNs) / 1e6,
+				changedAt: Number(stats.ctimeNs) / 1e6,
+			};
+		} catch (error) {
+			if (!isMissing(error)) throw error;
+		}
+	},
 	async list(path) {
 		try {
 			return (await readdir(path, { withFileTypes: true })).map((entry) => ({

@@ -1,5 +1,6 @@
 export interface McpServerCommonConfigData {
 	disabled?: boolean;
+	pinnedTools?: string[];
 	autoApprove?: string[];
 	startupTimeout?: number;
 	debug?: boolean;
@@ -59,15 +60,25 @@ export interface McpConfigData {
 	mcpServers: Record<string, McpServerConfigData>;
 }
 
+/** Only the servers being edited. An absent entry in before means create-only. */
+export interface McpConfigEdit {
+	before: McpConfigData["mcpServers"];
+	after: McpConfigData["mcpServers"];
+	mode?: "oauth" | "rename" | "json" | "removeOAuth";
+}
+
 export interface McpAvailableTool {
 	name: string;
 	description?: string;
+	appOnly?: boolean;
 }
 
 export interface DesktopMcpApi {
 	/** Discover all tools without calling them; releases the connection after discovery. */
 	listTools(serverName: string): Promise<McpAvailableTool[]>;
+	setToolPinned(serverName: string, toolName: string, pinned: boolean): Promise<McpConfigData>;
 	get(): Promise<McpConfigData>;
+	edit(change: McpConfigEdit): Promise<McpConfigData>;
 	set(config: McpConfigData): Promise<void>;
 	/**
 	 * 对 type:http 的远程 MCP 发起浏览器 OAuth 授权（通用机制，不限 Notion）。

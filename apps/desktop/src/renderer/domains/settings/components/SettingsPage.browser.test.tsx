@@ -107,10 +107,12 @@ describe("SettingsPage browser integration", () => {
 		const observe = screen.getByRole("switch", { name: "允许 Agent 观察本机屏幕" });
 		const input = screen.getByRole("switch", { name: "允许 Agent 控制本机鼠标键盘" });
 		await waitFor(() => expect(observe.hasAttribute("disabled")).toBe(false));
+		expect(screen.getByText("屏幕访问已关闭。")).toBeTruthy();
 		expect(input.hasAttribute("disabled")).toBe(true);
 		const save = vi.mocked(window.agent567.config.set);
 		await user.click(observe);
 		expect(save).toHaveBeenLastCalledWith({ screenControl: { observeEnabled: true, inputEnabled: false } });
+		expect(screen.getByText("仅允许观察主屏，每轮首次查看前需确认。")).toBeTruthy();
 		await user.click(input);
 		expect(input.getAttribute("aria-checked")).toBe("true");
 		await user.click(screen.getByRole("button", { name: "复制示例" }));
@@ -118,10 +120,12 @@ describe("SettingsPage browser integration", () => {
 		save.mockRejectedValueOnce(new Error("write failed"));
 		await user.click(observe);
 		expect(screen.getByRole("alert").textContent).toContain("保存失败");
+		expect(screen.getByText("允许观察主屏和申请控制，每次操作都需确认。")).toBeTruthy();
 		expect(observe.getAttribute("aria-checked")).toBe("true");
 		expect(input.getAttribute("aria-checked")).toBe("true");
 		await user.click(observe);
 		expect(save).toHaveBeenLastCalledWith({ screenControl: { observeEnabled: false, inputEnabled: false } });
+		expect(screen.getByText("屏幕访问已关闭。")).toBeTruthy();
 		expect(input.hasAttribute("disabled")).toBe(true);
 		expect(input.getAttribute("aria-checked")).toBe("false");
 	});
@@ -171,7 +175,7 @@ describe("SettingsPage browser integration", () => {
 
 		expect(await screen.findByRole("heading", { level: 1, name: "浏览器操作" })).toBeTruthy();
 		expect(screen.getByRole("heading", { level: 2, name: "连接当前浏览器" })).toBeTruthy();
-		expect(screen.getByText("未配置")).toBeTruthy();
+		expect(await screen.findByText("未配置")).toBeTruthy();
 		expect(screen.getByTestId("browser-console")).toBeTruthy();
 		expect(screen.getByText("Runtime panel")).toBeTruthy();
 		expect(screen.getByText("Example prompts")).toBeTruthy();
@@ -213,7 +217,7 @@ describe("SettingsPage browser integration", () => {
 		const { router, loaded } = renderSettingsAt("/settings/extensions?view=agent-bridge", store);
 		await loaded;
 
-		expect(await screen.findByRole("heading", { level: 1, name: "外部会话桥接" })).toBeTruthy();
+		expect(await screen.findByRole("heading", { level: 1, name: "外部会话桥接" }, { timeout: 3000 })).toBeTruthy();
 		await screen.findByRole("option", { name: "/local" });
 		await user.selectOptions(screen.getByRole("combobox", { name: "项目" }), "/local");
 		await user.click(await screen.findByRole("button", { name: /项目交接/ }));

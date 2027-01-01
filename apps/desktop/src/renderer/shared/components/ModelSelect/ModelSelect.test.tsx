@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import * as paint from "@shared/lib/committed-paint";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ModelSelect } from "./ModelSelect";
@@ -75,10 +76,25 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
 });
 
 describe("ModelSelect", () => {
+	it("shows cached options before revalidation and cancels preparation when the menu closes", async () => {
+		let release!: () => void;
+		const barrier = new Promise<"painted">((resolve) => { release = () => resolve("painted"); });
+		vi.spyOn(paint, "waitForCommittedPaint").mockReturnValue(barrier);
+		const user = userEvent.setup();
+		render(<ModelSelect value="provider/vision" onChange={vi.fn()} ariaLabel="Model" />);
+		await user.click(screen.getByRole("button", { name: "Model" }));
+		expect(await screen.findByRole("menuitem", { name: /Image Model/ })).toBeTruthy();
+		expect(catalog.revalidate).not.toHaveBeenCalled();
+		await user.keyboard("{Escape}");
+		await act(async () => release());
+		expect(catalog.revalidate).not.toHaveBeenCalled();
+	});
+
 	it("keeps names distinct through search and sends the original provider and model key", async () => {
 		const user = userEvent.setup();
 		const onChange = vi.fn();
@@ -111,7 +127,7 @@ describe("ModelSelect", () => {
 		expect(trigger.className).toContain("bg-muted");
 		expect(trigger.className).not.toContain("border-input");
 		await user.click(trigger);
-		expect(catalog.revalidate).toHaveBeenCalled();
+		await waitFor(() => expect(catalog.revalidate).toHaveBeenCalled());
 
 		// 与输入栏同一个视图：有搜索框，行尾是详情按钮而不是平铺的能力文字。
 		expect(await screen.findByRole("searchbox", { name: "Search models" })).toBeTruthy();

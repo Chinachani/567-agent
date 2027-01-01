@@ -25,11 +25,17 @@ export function useSshHosts(enabled = true): { hosts: readonly SshHost[]; loaded
 	const [state, setState] = useState<{ hosts: readonly SshHost[]; loaded: boolean }>({ hosts: [], loaded: false });
 
 	useEffect(() => {
-		if (!enabled) return;
+		if (!enabled || !window.agent567?.ssh) return;
+		let generation = 0;
 		let cancelled = false;
 		const refresh = async (): Promise<void> => {
-			const next = await window.agent567.ssh.listHosts();
-			if (!cancelled) setState({ hosts: next, loaded: true });
+			const request = ++generation;
+			try {
+				const next = await window.agent567.ssh.listHosts();
+				if (!cancelled && request === generation) setState({ hosts: next, loaded: true });
+			} catch {
+				// A failed refresh does not establish that a registered host disappeared.
+			}
 		};
 		void refresh();
 		const offHosts = window.agent567.ssh.onHostsChanged(() => void refresh());

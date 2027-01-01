@@ -48,6 +48,11 @@ const context: Context = {
 	})),
 };
 const image = Buffer.from("fixture-private-screen");
+const visible = {
+	complete: true,
+	elements: [{ role: "button", name: "Continue", x: 0.4, y: 0.3, width: 0.2, height: 0.08 }],
+};
+const absent = { complete: true, elements: [] };
 const click = { action: "click", x: 0.6, y: 0.4 };
 function fixture() {
 	const controller = new AbortController();
@@ -93,11 +98,9 @@ function fixture() {
 		readAdapter: () => adapter,
 		confirm,
 		capture,
-		inspectTextTarget: async () => ({ mode: "native" }),
+		inspectTextTarget: async () => ({ mode: "native", token: "field" }),
 		insertScreenText: vi.fn(),
-		locateElements: vi.fn(async () => [
-			{ role: "button", name: "Continue", x: 0.4, y: 0.3, width: 0.2, height: 0.08 },
-		]),
+		locateElements: vi.fn(async () => visible),
 		guard: (_signal, stop) => {
 			interrupt = stop;
 			return () => true;
@@ -453,6 +456,7 @@ it.each(["changed", "blocked", "same"])("checks the Linux field again before phy
 	probe.mockResolvedValueOnce(
 		status === "blocked" ? { mode: "blocked" } : { mode: "latin", token: status === "same" ? "first" : "other" },
 	);
+	probe.mockResolvedValueOnce({ mode: "latin", token: "first" });
 	await f.run(async () => {
 		const observationId = await f.inspect();
 		const input = f.input.validateInput!({ observationId, action: { action: "text", text: "Hello567" } });
@@ -601,6 +605,9 @@ it("requires a unique primary display and rejects empty, black or distorted thum
 	}
 	electron.desktopCapturer.getSources.mockResolvedValue([other, primary]);
 	expect((await screenPlatform.capture()).png).toBe(image);
+	const encode = vi.spyOn(thumbnail, "toPNG");
+	expect((await screenPlatform.capture(undefined, true)).png).toBeUndefined();
+	expect(encode).not.toHaveBeenCalled();
 	pixels.fill(0);
 	await expect(screenPlatform.capture()).rejects.toThrow();
 });
@@ -624,4 +631,154 @@ it("withholds a pending image from a different model, a remote request or an unr
 			expect(JSON.stringify(projected)).not.toContain(image.toString("base64"));
 		}
 	});
+});
+
+it("locates controls while viewing only and compacts repeated results without reusing stale bounds", async () => {
+	const f = fixture();
+	f.config.inputEnabled = false;
+	const frame = await f.capture();
+	f.capture.mockResolvedValue({ ...frame, focus: "view" });
+	const adapter = vi.spyOn(f.platform, "readAdapter");
+	await f.run(async () => {
+		const observationId = await f.inspect();
+		const locate = () => f.locate.execute({ ...f.request, input: { observationId, query: "Continue" } });
+		expect(JSON.stringify(await locate())).toContain("Continue");
+		const repeated = await locate();
+		expect(JSON.stringify(repeated)).toContain("unchangedFrom");
+		expect(JSON.stringify(repeated)).not.toContain("Continue");
+		vi.mocked(f.platform.locateElements).mockResolvedValueOnce(absent);
+		expect((await locate()).details).toMatchObject({ count: 0 });
+		expect(adapter).not.toHaveBeenCalled();
+		expect(f.confirm).toHaveBeenCalledOnce();
+	});
+});
+
+it.each(["visible", "gone"] as const)(
+	"waits for a control to become %s without polling screenshots, then consumes one approved action",
+	async (waitFor) => {
+		vi.useFakeTimers();
+		const f = fixture();
+		const [before, after] = waitFor === "visible" ? [absent, visible] : [visible, absent];
+		vi.mocked(f.platform.locateElements).mockResolvedValueOnce(before).mockResolvedValueOnce(after);
+		await f.run(async () => {
+			const observationId = await f.inspect();
+			const input = f.locate.validateInput!({ observationId, query: "Continue", waitFor, timeoutMs: 1000 });
+			const pending = f.locate.execute({ ...f.request, input });
+			await vi.advanceTimersByTimeAsync(251);
+			expect((await pending).details).toMatchObject({ waitFor, count: after.elements.length });
+			expect(f.capture).toHaveBeenCalledOnce();
+			const result = await f.act(observationId);
+			expect(result.details).toMatchObject({ dispatched: true, verified: false, evidence: "no-visible-change" });
+			expect((await f.act(observationId)).isError).toBe(true);
+			expect(f.confirm).toHaveBeenCalledTimes(2);
+		});
+	},
+);
+
+it.each(["timeout", "incomplete", "unavailable", "revoked", "stop", "expired", "focus", "cancel"])(
+	"never treats %s as proof of disappearance",
+	async (reason) => {
+		vi.useFakeTimers();
+		const f = fixture();
+		const lookup = vi.mocked(f.platform.locateElements);
+		if (reason === "incomplete") lookup.mockResolvedValue({ elements: [], complete: false });
+		if (reason === "unavailable") lookup.mockResolvedValue(undefined);
+		if (reason === "timeout")
+			lookup.mockImplementation(
+				(_focus, _query, signal) =>
+					new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason))),
+			);
+		await f.run(async () => {
+			const observationId = await f.inspect();
+			if (reason === "expired") vi.advanceTimersByTime(29950);
+			const pending = f.locate.execute({
+				...f.request,
+				input: { observationId, query: "Continue", waitFor: "gone", timeoutMs: 500 },
+			});
+			await vi.advanceTimersByTimeAsync(1);
+			if (reason === "revoked") f.revoke();
+			if (reason === "stop") await f.stop.execute(f.request);
+			if (reason === "focus") f.adapter.readInputFocus = () => "other";
+			if (reason === "cancel") {
+				f.controller.abort();
+				await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+				return;
+			}
+			await vi.advanceTimersByTimeAsync(500);
+			expect((await pending).isError).toBe(true);
+			expect(f.apply).not.toHaveBeenCalled();
+		});
+	},
+);
+
+it.each(["visible", "gone", "already", "timeout", "unavailable"])(
+	"requires a real control transition to verify a click (%s)",
+	async (status) => {
+		vi.useFakeTimers();
+		const f = fixture();
+		const waitFor = status === "gone" ? "gone" : "visible";
+		const lookup = vi.mocked(f.platform.locateElements);
+		lookup.mockResolvedValueOnce(status === "already" || status === "gone" ? visible : absent);
+		lookup.mockResolvedValue(status === "visible" ? visible : status === "unavailable" ? undefined : absent);
+		await f.run(async () => {
+			const observationId = await f.inspect();
+			const input = f.input.validateInput!({
+				observationId,
+				action: click,
+				verify: { query: "Continue", waitFor, timeoutMs: 500 },
+			});
+			const pending = f.input.execute({ ...f.request, input });
+			await vi.advanceTimersByTimeAsync(501);
+			const result = await pending;
+			expect(!!result.isError).toBe(!["visible", "gone"].includes(status));
+			if (status !== "already")
+				expect(result.details).toMatchObject({ dispatched: true, verified: status === waitFor });
+			expect(f.apply).toHaveBeenCalledTimes(status === "already" ? 0 : 2);
+			expect((await f.act(observationId)).isError).toBe(true);
+		});
+	},
+);
+
+it.each(["verified", "blocked", "moved", "uncertain"])(
+	"checks native field and text advance, preventing repeated input (%s)",
+	async (status) => {
+		vi.useFakeTimers();
+		const f = fixture();
+		const probe = vi.spyOn(f.platform, "inspectTextTarget");
+		const same = { mode: "native", token: "private-marker" } as const;
+		probe
+			.mockResolvedValueOnce(same)
+			.mockResolvedValueOnce(
+				status === "blocked" ? { mode: "blocked" } : status === "moved" ? { ...same, token: "other" } : same,
+			)
+			.mockResolvedValueOnce(status === "uncertain" ? { mode: "blocked" } : same);
+		await f.run(async () => {
+			const type = (observationId: string) =>
+				f.input.execute({ ...f.request, input: { observationId, action: { action: "text", text: "Hi🍏" } } });
+			const result = await type(await f.inspect());
+			expect(!!result.isError).toBe(status !== "verified");
+			expect(JSON.stringify(result)).not.toContain("private-marker");
+			if (status === "verified") {
+				expect(result.details).toMatchObject({ verified: true, evidence: "caret-and-length" });
+				expect(probe).toHaveBeenLastCalledWith("focus", false, expect.any(AbortSignal), 3);
+				vi.advanceTimersByTime(1000);
+				expect((await type(await f.inspect())).isError).toBe(true);
+			} else if (status === "uncertain") expect((await f.observe.execute(f.request)).isError).toBe(true);
+			expect(f.apply).toHaveBeenCalledTimes(status === "verified" || status === "uncertain" ? 1 : 0);
+		});
+	},
+);
+
+it("rejects blank, missing or excessive wait parameters at the tool boundary", () => {
+	const f = fixture();
+	for (const condition of [
+		{ waitFor: "gone" },
+		{ query: "  ", waitFor: "visible" },
+		{ query: "test", timeoutMs: 1000 },
+		{ query: "test", waitFor: "visible", timeoutMs: 5001 },
+		{ query: "test", waitFor: "gone", timeoutMs: 0 },
+	]) {
+		expect(() => f.locate.validateInput!({ observationId: "frame", ...condition })).toThrow();
+		expect(() => f.input.validateInput!({ observationId: "frame", action: click, verify: condition })).toThrow();
+	}
 });

@@ -235,6 +235,12 @@ internal data class ChatUsageDto(
     val completionTokens: Int? = null,
     @SerialName("total_tokens")
     val totalTokens: Int? = null,
+    @SerialName("prompt_tokens_details")
+    val promptDetails: kotlinx.serialization.json.JsonElement? = null,
+    @SerialName("cached_tokens")
+    val cachedTokens: kotlinx.serialization.json.JsonElement? = null,
+    @SerialName("prompt_cache_hit_tokens")
+    val promptCacheHits: kotlinx.serialization.json.JsonElement? = null,
 )
 
 @Serializable

@@ -97,6 +97,7 @@ export function NotesDrawer({ store, session, cwd, onLocate, offsetTop, onClose 
 		// 面板浮在画布根中；截断指针事件，防止按钮触发画布的新建备注和拖动。
 		// biome-ignore lint/a11y/noStaticElementInteractions: shield canvas gestures while preserving drawer controls
 		<div
+			data-vetd-wheel="panel"
 			onPointerDown={(event) => event.stopPropagation()}
 			onPointerMove={(event) => event.stopPropagation()}
 			onPointerUp={(event) => event.stopPropagation()}

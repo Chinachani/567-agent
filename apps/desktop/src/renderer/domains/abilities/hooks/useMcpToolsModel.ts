@@ -1,10 +1,12 @@
-import type { McpAvailableTool } from "@preload/api-types/mcp";
+import type { McpAvailableTool, McpServerConfigData } from "@preload/api-types/mcp";
 import { waitForCommittedPaint } from "@shared/lib/committed-paint";
 import { ipcErrorMessage } from "@shared/lib/ipc-error";
 import { useEffect, useState } from "react";
 import { redactSensitiveText } from "../../../../shared/sentry-privacy";
 
-export function useMcpToolsModel(serverName: string, enabled: boolean, revision: unknown) {
+export function useMcpToolsModel(serverName: string, enabled: boolean, server: McpServerConfigData | undefined) {
+	// Saving only the selection must keep the preview, scroll position and focused button intact.
+	const revision = server && JSON.stringify({ ...server, pinnedTools: undefined });
 	const [attempt, setAttempt] = useState(0);
 	const [state, setState] = useState<{
 		tools: McpAvailableTool[];

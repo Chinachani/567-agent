@@ -20,9 +20,22 @@ export interface LocalUsageRow {
 	status: "success" | "error" | "aborted";
 }
 
+export interface LocalUsageMonth {
+	year: number;
+	month: number;
+	calls: number;
+	tokens: number;
+	reportedCalls: number;
+	estimatedCalls: number;
+	estimatedCostUsd: number;
+}
+
 export interface LocalUsageSnapshot {
 	rows: LocalUsageRow[];
 	partial: boolean;
+	/** Aggregated before the recent-request limit. No message content or identifiers. */
+	months?: LocalUsageMonth[];
+	annualPartial?: boolean;
 }
 
 export interface LocalUsageCallText {

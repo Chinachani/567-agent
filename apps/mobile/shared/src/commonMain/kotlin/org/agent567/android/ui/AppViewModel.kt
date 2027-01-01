@@ -1041,6 +1041,7 @@ class AppViewModel(
                 phoneChatOpenFailed = page == StartupPage.Assistant && session == null,
                 localHistoryReady = false,
                 catalogLoading = true,
+                imageModelsLoading = true,
             )
         }
         refreshWorkspace()
@@ -1054,13 +1055,13 @@ class AppViewModel(
         workspaceJob?.cancel()
         val client = container.client
         workspaceJob = viewModelScope.launch(org.agent567.android.app.RequestClientContext(client)) {
-            refreshGroupCatalog()
             if (verifiedUser != null) {
                 applyVerifiedProfile(client, revision, verifiedUser)
             } else {
                 refreshWorkspaceSnapshot(client, revision)
             }
         }
+        refreshGroupCatalog()
     }
 
     private fun isCurrentAccount(client: org.agent567.android.core.Agent567Client, revision: Long): Boolean {
@@ -1097,7 +1098,6 @@ class AppViewModel(
                     error is org.agent567.android.core.error.Agent567Exception.Api && error.httpStatus == 429 -> error.message
                     else -> Str.accountVerificationUnavailable
                 },
-                catalogLoading = false,
             ) }
         }
     }
@@ -1130,7 +1130,13 @@ class AppViewModel(
         groupCatalogJob = viewModelScope.launch(org.agent567.android.app.RequestClientContext(client)) {
             _state.update { it.copy(catalogLoading = true, imageModelsLoading = true) }
             val groups = catalogOrNull { client.models.getAvailableGroups() }
+            // Keep the cached pickers usable while /self and /groups load concurrently. A legacy
+            // session without an account ID must settle its cache namespace before any writes.
+            if (container.preferences.authUserId <= 0L) workspaceJob?.join()
+            currentCoroutineContext().ensureActive()
             if (!isCurrentAccount(client, revision)) return@launch
+            val catalogOwner = container.preferences.authUserId
+            fun sameOwner() = catalogOwner <= 0L || catalogOwner == container.preferences.authUserId
             val current = _state.value
             val chat = current.active567Group?.takeUnless(::isImageOnlyGroup)?.takeIf { groups == null || it in groups }
             val image = current.activeImageGroup?.takeIf { groups == null || it in groups }
@@ -1162,35 +1168,60 @@ class AppViewModel(
                 }
             }
             val imageRead = if (image != null && image != chat) async { catalogOrNull { client.models.refreshGroupModels(image, image in explicitGroups) } } else null
-            val groupModels = chatRead.await()
+            val groupModels = chatRead.await()?.takeIf { sameOwner() }
+            currentCoroutineContext().ensureActive()
             if (!isCurrentAccount(client, revision) || _state.value.active567Group != chat) return@launch
+            val shared = chat != null && image == chat
+            val chatModels = groupModels?.let(client.models::conversationModels)
+            val previousChat = _state.value.selectedModelId
+                ?: container.preferences.lastModelId.takeIf { chatGroupRemoved == null && chat !in explicitGroups }
+            val selected = chatModels?.let { resolveModelId(previousChat, it) }
+            val removedChat = previousChat?.takeIf { chat != null && chatModels != null && it != selected && chatGroupRemoved == null }
+                ?.let { "模型「$it」" }
             if (chat != null && groupModels != null) {
                 container.preferences.setCachedGroupModels(chat, groupModels.map { it.id })
-                val models = client.models.conversationModels(groupModels)
-                val previous = _state.value.selectedModelId ?: container.preferences.lastModelId.takeIf { chatGroupRemoved == null && chat !in explicitGroups }
-                val chosen = resolveModelId(previous, models)
-                container.preferences.lastModelId = chosen
-                val removed = previous?.takeIf { it != chosen && chatGroupRemoved == null }?.let { "模型「$it」" }
-                if (removed != null) container.preferences.setCatalogChange(false, removed)
-                _state.update { it.copy(models = models, selectedModelId = chosen, chatSelectionRemoved = removed ?: it.chatSelectionRemoved) }
+                container.preferences.lastModelId = selected
+                if (removedChat != null) container.preferences.setCatalogChange(false, removedChat)
             }
-            _state.update { it.copy(catalogLoading = false, chatCatalogUnavailable = groupModels == null) }
+            fun AppUiState.withChatCatalog() = copy(
+                models = chatModels ?: models,
+                selectedModelId = if (chatModels == null) selectedModelId else selected,
+                chatSelectionRemoved = removedChat ?: chatSelectionRemoved,
+                catalogLoading = false,
+                chatCatalogUnavailable = groupModels == null,
+            )
+            // Independent groups can finish separately. Publish both views of a shared group in one emission.
+            if (!shared) _state.update { it.withChatCatalog() }
             // Gateways without named drawing groups can still accept an explicitly configured image model.
             // Only a response for its own group proves that model was removed.
-            val images = when { image == null -> null; image == chat -> groupModels; else -> imageRead?.await() }
-            if (!isCurrentAccount(client, revision) || _state.value.activeImageGroup != image) return@launch
-            if (images != null) {
-                val allIds = images.map { it.id }
-                if (image != null && image != chat) container.preferences.setCachedGroupModels(image, allIds)
-                val ids = client.models.drawingModels(images)
-                val previous = _state.value.activeImageModel
-                val chosen = chooseImage(previous, ids, allIds)
-                container.preferences.activeImageModel = chosen
-                val removed = previous?.takeIf { it != chosen && imageGroupRemoved == null }?.let { "绘图模型「$it」" }
-                if (removed != null) container.preferences.setCatalogChange(true, removed)
-                _state.update { it.copy(imageGroupModelIds = allIds, availableImageModels = ids, activeImageModel = chosen, imageSelectionRemoved = removed ?: it.imageSelectionRemoved) }
+            val images = when {
+                image == null -> null
+                shared -> groupModels
+                else -> imageRead?.await()?.takeIf { sameOwner() }
             }
-            _state.update { it.copy(imageModelsLoading = false, imageCatalogUnavailable = image != null && images == null) }
+            currentCoroutineContext().ensureActive()
+            if (!isCurrentAccount(client, revision) || _state.value.activeImageGroup != image) return@launch
+            val allIds = images?.map { it.id }
+            val ids = images?.let(client.models::drawingModels)
+            val previous = _state.value.activeImageModel
+            val chosen = if (ids != null && allIds != null) chooseImage(previous, ids, allIds) else previous
+            val removed = previous?.takeIf { it != chosen && imageGroupRemoved == null }?.let { "绘图模型「$it」" }
+            if (allIds != null) {
+                if (image != null && image != chat) container.preferences.setCachedGroupModels(image, allIds)
+                container.preferences.activeImageModel = chosen
+                if (removed != null) container.preferences.setCatalogChange(true, removed)
+            }
+            _state.update {
+                val state = if (shared) it.withChatCatalog() else it
+                state.copy(
+                    imageGroupModelIds = allIds ?: state.imageGroupModelIds,
+                    availableImageModels = ids ?: state.availableImageModels,
+                    activeImageModel = chosen,
+                    imageSelectionRemoved = removed ?: state.imageSelectionRemoved,
+                    imageModelsLoading = false,
+                    imageCatalogUnavailable = image != null && images == null,
+                )
+            }
         }
     }
 

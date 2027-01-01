@@ -7,6 +7,7 @@
 import type {
 	AbilityLedger,
 	McpConfigData,
+	McpConfigEdit,
 	OpenMarketplaceAbilityConfig,
 	OpenMarketplaceMcpParameter,
 	OpenMarketplacePreparedMcp,
@@ -87,8 +88,9 @@ function setupHarness(entry: MarketAbility, prepareOpenMcpAbility: () => Promise
 	(window as unknown as { vetta: unknown }).vetta = {
 		mcp: {
 			get: async () => structuredClone(disk.mcp),
-			set: async (next: McpConfigData) => {
-				disk.mcp = structuredClone(next);
+			edit: async ({ after }: McpConfigEdit) => {
+				disk.mcp = { mcpServers: { ...disk.mcp.mcpServers, ...structuredClone(after) } };
+				return structuredClone(disk.mcp);
 			},
 			authStatus: async () => ({}),
 			listTools,
@@ -219,6 +221,41 @@ describe("市场 MCP 添加闭环", () => {
 		await waitFor(() => expect(rendered.result.current.actions.error).toBe(message));
 		expect(disk.mcp.mcpServers).toEqual({});
 		expect(disk.ledger).toEqual({});
+	});
+
+	it("pins and unpins from the live tool list, keeping focus and the saved selection on write failure", async () => {
+		const { disk, rendered, card, listTools } = setupHarness(marketEntry([]));
+		await waitFor(() => expect(rendered.result.current.mcp.config).not.toBeNull());
+		act(() => rendered.result.current.actions.install(card()));
+		await waitFor(() => expect(card().installed).toBe(true));
+		listTools.mockResolvedValue([{ name: "find_doc" }, { name: "app", appOnly: true }]);
+		const setToolPinned = vi.fn(async (name: string, tool: string, pinned: boolean) => {
+			disk.mcp.mcpServers[name].pinnedTools = pinned ? [tool] : [];
+			return structuredClone(disk.mcp);
+		});
+		window.agent567.mcp.setToolPinned = setToolPinned;
+		function Detail() {
+			const mcp = useMcpSettingsModel();
+			return mcp.config ? <McpToolsSection item={card()} model={{ mcp, edit: vi.fn(), configure: vi.fn() }} /> : null;
+		}
+		const user = userEvent.setup();
+		const first = render(<Detail />);
+		const pin = await screen.findByRole("button", { name: "mcp.tools.pinLabel" });
+		await user.click(pin);
+		expect(await screen.findByRole("button", { name: "mcp.tools.unpinLabel" })).toBe(document.activeElement);
+		expect(disk.mcp.mcpServers[card().serverName].pinnedTools).toEqual(["find_doc"]);
+		expect(listTools).toHaveBeenCalledOnce();
+		first.unmount();
+		render(<Detail />);
+		setToolPinned.mockRejectedValueOnce(new Error("write failed"));
+		const unpin = await screen.findByRole("button", { name: "mcp.tools.unpinLabel" });
+		await user.click(unpin);
+		expect((await screen.findByRole("alert")).textContent).toContain("mcp.tools.pinFailed");
+		expect(disk.mcp.mcpServers[card().serverName].pinnedTools).toEqual(["find_doc"]);
+		await user.keyboard("{Enter}");
+		expect(await screen.findByRole("button", { name: "mcp.tools.pinLabel" })).toBeTruthy();
+		expect(disk.mcp.mcpServers[card().serverName].pinnedTools).toEqual([]);
+		expect(listTools).toHaveBeenCalledTimes(2);
 	});
 
 	it("opens the config editor from a legacy MCP startup error and can retry tool discovery", async () => {

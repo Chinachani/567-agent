@@ -5,7 +5,7 @@ import { recordAppMonitorEvent } from "../app-monitor/app-monitor-service.js";
 import { mainT } from "../i18n/index.js";
 import { getMainWindow, showMainWindow } from "../window-manager.js";
 import { pluginArchiveKind } from "./plugin-archive-format.js";
-import { applyPluginSetup, installPluginFromPath, readPluginPackageFromPath } from "./plugin-catalog.js";
+import { applyPluginSetup, installPluginFromArchive, readPluginPackageFromPath } from "./plugin-catalog.js";
 import { readPluginManifestFromArchive } from "./plugin-package.js";
 import { PluginPackageOpenService } from "./plugin-package-open-service.js";
 
@@ -23,7 +23,11 @@ async function showMessageBox(options: MessageBoxOptions): Promise<MessageBoxRet
 
 export function createDesktopPluginPackageOpenService(): PluginPackageOpenService {
 	return new PluginPackageOpenService({
-		inspect: async (filePath) => readPluginManifestFromArchive(await readPluginPackageFromPath(filePath)),
+		inspect: async (filePath) => {
+			// The path may be replaced while the native confirmation is open.
+			const archive = await readPluginPackageFromPath(filePath);
+			return { archive, manifest: readPluginManifestFromArchive(archive) };
+		},
 		confirm: async (filePath, manifest) => {
 			const permissions = manifest.permissions ?? [];
 			const commands = manifest.commands ?? [];
@@ -46,7 +50,7 @@ export function createDesktopPluginPackageOpenService(): PluginPackageOpenServic
 			});
 			return result.response === 0;
 		},
-		install: async (filePath, manifest) => {
+		install: async (filePath, { archive, manifest }) => {
 			const artifactName = basename(filePath);
 			const logContext = {
 				abilityType: "plugin" as const,
@@ -57,8 +61,10 @@ export function createDesktopPluginPackageOpenService(): PluginPackageOpenServic
 				artifactName,
 			};
 			logAbilityInstallStarted(logContext);
-			const installed = await installPluginFromPath(filePath, {
+			const installed = await installPluginFromArchive(archive, {
 				source: "archive",
+				expectedId: manifest.id,
+				expectedVersion: manifest.version,
 				enable: false,
 				grantedPermissions: manifest.permissions ?? [],
 			});

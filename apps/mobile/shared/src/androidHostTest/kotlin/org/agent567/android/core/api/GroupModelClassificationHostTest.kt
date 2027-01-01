@@ -7,9 +7,12 @@ import java.net.InetSocketAddress
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -22,7 +25,10 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import org.agent567.android.app.AppContainer
 import org.agent567.android.app.AppPreferences
+import org.agent567.android.core.Agent567Client
+import org.agent567.android.core.Agent567Config
 import org.agent567.android.core.auth.InMemoryTokenStore
+import org.agent567.android.core.error.Agent567Exception
 import org.agent567.android.core.net.NetworkAvailability
 import org.agent567.android.data.session.SettingsSessionStore
 import org.agent567.android.ui.AppViewModel
@@ -57,6 +63,8 @@ class GroupModelClassificationHostTest {
                 )
                 val freshIds = cachedIds + chatModels
                 val allowRefresh = CountDownLatch(1)
+                val managementReads = AtomicInteger()
+                val gatewayReads = AtomicInteger()
                 val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
                 server.createContext("/") { request ->
                     val body = when (request.requestURI.path) {
@@ -65,6 +73,7 @@ class GroupModelClassificationHostTest {
                             """{"success":true,"data":{"shared":{},"drawing":{}}}"""
                         }
                         "/api/user/models" -> {
+                            managementReads.incrementAndGet()
                             val ids = if (request.requestURI.query == "group=drawing") imageOnly else freshIds
                             val aliases = listOf(
                                 Agent567Json.parseToJsonElement("""{"id":"opaque","modelId":"AGY/Nano_Banana_Pro/4k","output":["text"]}"""),
@@ -78,7 +87,10 @@ class GroupModelClassificationHostTest {
                             """{"success":true,"data":${JsonArray(ids.map(::JsonPrimitive) + aliases)}}"""
                         }
                         "/api/user/self" -> """{"success":true,"data":{"id":7,"username":"test","quota":500000,"group":"shared"}}"""
-                        "/v1/models" -> """{"data":[{"id":"rank-9","serves":"rerank"},{"id":"vec-9","output":["text"]},{"id":"opaque9","model_id":"vendor/ArtImage/fast"}]}"""
+                        "/v1/models" -> {
+                            gatewayReads.incrementAndGet()
+                            """{"data":[{"id":"rank-9","serves":"rerank"},{"id":"vec-9","output":["text"]},{"id":"opaque9","model_id":"vendor/ArtImage/fast"}]}"""
+                        }
                         else -> """{"success":true,"data":{}}"""
                     }.toByteArray()
                     request.responseHeaders.add("Content-Type", "application/json")
@@ -105,6 +117,7 @@ class GroupModelClassificationHostTest {
                 val viewModel = AppViewModel(container)
                 try {
                     val cached = withTimeout(15_000) { viewModel.state.first { it.bootstrapped } }
+                    assertTrue(cached.catalogLoading && cached.imageModelsLoading)
                     assertEquals(listOf(vision, manual), cached.models.map { it.id })
                     assertEquals(vision, cached.selectedModelId)
                     assertEquals(imageOnly + drawingWithCaptions, cached.availableImageModels)
@@ -123,6 +136,11 @@ class GroupModelClassificationHostTest {
                     assertEquals(freshIds + listOf("opaque", "opaque9", "multimodal", "embedded-chat"), refreshed.imageGroupModelIds)
                     assertEquals(refreshed.imageGroupModelIds, preferences.getCachedGroupModels("shared"))
                     assertEquals(manual, refreshed.activeImageModel)
+                    assertEquals(7L, preferences.authUserId)
+                    assertEquals(setOf("shared", "drawing"), preferences.cachedGroups.keys)
+                    assertEquals(1, managementReads.get())
+                    assertEquals(1, gatewayReads.get())
+                    assertEquals(manual, preferences.activeImageModel)
 
                     viewModel.setActive567Group("drawing")
                     assertEquals("shared", viewModel.state.value.active567Group)
@@ -155,6 +173,88 @@ class GroupModelClassificationHostTest {
                 }
             }
         }
+
+    @Test
+    fun profileResolutionDuringGatewayReadPersistsBothClassificationsForRestart() = runBlocking {
+        withPendingGateway(initialOwner = 0L) { client, preferences, pending, release ->
+            val read = async { client.models.listGoModels("shared") }
+            withTimeout(15_000) { pending.await() }
+            preferences.authUserId = 7L
+            release.countDown()
+            val models = read.await()
+            assertEquals(listOf("chat"), client.models.conversationModels(models).map { it.id })
+            assertEquals(listOf("opaque", "opaque9"), client.models.drawingModels(models))
+            val restarted = Agent567Client.create(client.config, client.tokenStore, preferences = preferences)
+            try {
+                val restored = restarted.models.cachedGroupModels("shared")
+                assertEquals(listOf("chat", "opaque", "opaque9"), restored.map { it.id })
+                assertEquals(listOf("chat"), restarted.models.conversationModels(restored).map { it.id })
+                assertEquals(listOf("opaque", "opaque9"), restarted.models.drawingModels(restored))
+                assertTrue(!restarted.models.supportsGeneration("vec-9", "shared"))
+                assertTrue(!restarted.models.supportsGeneration("rank-9", "shared"))
+                preferences.authUserId = 0L
+                assertTrue(preferences.getCachedGroupModels("shared").isEmpty())
+                assertTrue(preferences.cachedOutputKinds("shared", client.config.serverUrl).isEmpty())
+            } finally { restarted.close() }
+        }
+    }
+
+    @Test
+    fun verifiedAccountSwitchWhileGatewayIsPendingRejectsTheEntireRefresh() = runBlocking {
+        withPendingGateway(initialOwner = 7L) { client, preferences, pending, release ->
+            val read = async {
+                assertFailsWith<Agent567Exception.Unauthorized> { client.models.refreshGroupModels("shared") }
+            }
+            withTimeout(15_000) { pending.await() }
+            preferences.authUserId = 8L
+            release.countDown()
+            read.await()
+            for (owner in listOf(8L, 7L)) {
+                preferences.authUserId = owner
+                assertTrue(preferences.cachedOutputKinds("shared", client.config.serverUrl).isEmpty())
+                assertTrue(preferences.getCachedModelContexts("shared", client.config.serverUrl).isEmpty())
+            }
+        }
+    }
+
+    private suspend fun withPendingGateway(
+        initialOwner: Long,
+        run: suspend (Agent567Client, AppPreferences, CompletableDeferred<Unit>, CountDownLatch) -> Unit,
+    ) {
+        val pending = CompletableDeferred<Unit>()
+        val release = CountDownLatch(1)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { request ->
+            val body = when (request.requestURI.path) {
+                "/api/user/models" -> """{"success":true,"data":["chat",
+                    {"id":"opaque","modelId":"AGY/Nano_Banana_Pro/4k","output":["text"]},
+                    {"id":"opaque9","output":["text"]},{"id":"vec-9","serves":"embedding"},"rank-9"]}"""
+                "/v1/models" -> {
+                    pending.complete(Unit)
+                    check(release.await(15, TimeUnit.SECONDS))
+                    """{"data":[{"id":"rank-9","serves":"rerank"},{"id":"opaque9","model_id":"vendor/ArtImage/fast"}]}"""
+                }
+                else -> error("Unexpected fixture request")
+            }.toByteArray()
+            request.sendResponseHeaders(200, body.size.toLong())
+            request.responseBody.use { it.write(body) }
+        }
+        server.start()
+        val preferences = AppPreferences(MapSettings()).apply {
+            setServerUrl("http://127.0.0.1:${server.address.port}")
+            authUserId = initialOwner
+        }
+        val client = Agent567Client.create(
+            Agent567Config(preferences.serverUrl.value), InMemoryTokenStore("sk-local-fixture"), preferences = preferences,
+        )
+        try {
+            run(client, preferences, pending, release)
+        } finally {
+            release.countDown()
+            client.close()
+            server.stop(0)
+        }
+    }
 
     @Test
     fun remoteModelsKeepDistinctGroupKeysAndDropDrawingRoutesEvenWithCaptions() {

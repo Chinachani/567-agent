@@ -197,14 +197,17 @@ class RemoteConnection(
         sessionId: String? = null,
         timeoutMs: Long = options.requestTimeoutMs,
     ): JsonElement? {
-        check(_state.value == RemoteConnectionState.Online ||
-            (_state.value == RemoteConnectionState.Recovering && method in setOf(RemoteRequestMethod.SessionTurnRead, RemoteRequestMethod.SessionList))) {
-            "Remote connection is ${_state.value.name.lowercase()}"
-        }
-        val requestId = "${options.connectionId}-${now()}-${requestCounter++}"
         val result = CompletableDeferred<JsonElement?>()
-        mutex.withLock {
-            pending[requestId] = PendingRequest(startedAt = now(), result = result)
+        val requestId = mutex.withLock {
+            val state = _state.value
+            check(state == RemoteConnectionState.Online ||
+                (state == RemoteConnectionState.Recovering && method in setOf(RemoteRequestMethod.SessionTurnRead, RemoteRequestMethod.SessionList))) {
+                "Remote connection is ${state.name.lowercase()}"
+            }
+            // Diagnostics and interactive commands can start on different dispatchers in the same millisecond.
+            val id = "${options.connectionId}-${now()}-${requestCounter++}"
+            pending[id] = PendingRequest(startedAt = now(), result = result)
+            id
         }
         try {
             transport.send(
@@ -217,7 +220,7 @@ class RemoteConnection(
             )
             return withTimeout(timeoutMs) { result.await() }
         } catch (error: kotlinx.coroutines.TimeoutCancellationException) {
-            mutex.withLock { pending.remove(requestId) }
+            withContext(NonCancellable) { mutex.withLock { pending.remove(requestId) } }
             cancelAuxiliaryRequest(method, requestId, sessionId)
             lastErrorCode = RemoteErrorCode.RequestTimeout
             val remoteError =
@@ -229,7 +232,7 @@ class RemoteConnection(
             _events.emit(RemoteConnectionEvent.ErrorReceived(remoteError))
             throw RemoteRequestException(remoteError)
         } catch (error: Throwable) {
-            mutex.withLock { pending.remove(requestId) }
+            withContext(NonCancellable) { mutex.withLock { pending.remove(requestId) } }
             if (error is kotlinx.coroutines.CancellationException) {
                 cancelAuxiliaryRequest(method, requestId, sessionId)
             }
@@ -362,6 +365,9 @@ class RemoteConnection(
         if (_state.value == RemoteConnectionState.Closed || _state.value == RemoteConnectionState.Failed) return
         reconnectCount += 1
         peerSupportedMethods.value = emptySet()
+        _state.update {
+            if (it == RemoteConnectionState.Closed || it == RemoteConnectionState.Failed) it else RemoteConnectionState.Reconnecting
+        }
         rejectPending(RemoteErrorCode.TransportClosed, "Remote transport closed")
         logger.warn(
             "remote transport closed",
@@ -372,9 +378,6 @@ class RemoteConnection(
                 "reconnectCount" to reconnectCount,
             ),
         )
-        _state.update {
-            if (it == RemoteConnectionState.Closed || it == RemoteConnectionState.Failed) it else RemoteConnectionState.Reconnecting
-        }
     }
 
     private suspend fun rejectPending(code: RemoteErrorCode, message: String) {

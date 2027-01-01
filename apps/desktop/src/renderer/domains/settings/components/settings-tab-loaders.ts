@@ -24,10 +24,21 @@ export const SETTINGS_TAB_LOADERS = {
 	webhook: async () => ({ default: (await import("./WebhookSettings")).WebhookSettings }),
 } satisfies Record<Exclude<SettingsTab, "mcp">, SettingsTabLoader>;
 
-export function prefetchSettingsTab(tab: string): void {
-	const load = (SETTINGS_TAB_LOADERS as Record<string, SettingsTabLoader>)[tab];
-	if (!load) return;
-	void load().catch(() => {
+type SettingsContentTab = keyof typeof SETTINGS_TAB_LOADERS;
+const prefetched = new Map<SettingsContentTab, ReturnType<SettingsTabLoader>>();
+
+export function loadSettingsTab(tab: SettingsContentTab): ReturnType<SettingsTabLoader> {
+	const existing = prefetched.get(tab);
+	if (existing) return existing;
+	const pending = SETTINGS_TAB_LOADERS[tab]();
+	prefetched.set(tab, pending);
+	void pending.catch(() => {
 		// React.lazy still handles navigation errors; prefetch remains optional.
+		prefetched.delete(tab);
 	});
+	return pending;
+}
+
+export function prefetchSettingsTab(tab: string): void {
+	if (Object.hasOwn(SETTINGS_TAB_LOADERS, tab)) void loadSettingsTab(tab as SettingsContentTab);
 }

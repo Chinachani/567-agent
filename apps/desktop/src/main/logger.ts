@@ -3,6 +3,7 @@ import { join, parse } from "node:path";
 import { inspect } from "node:util";
 import { getAgent567HomePath } from "@567agent/action-rpc";
 import electronLog from "electron-log/main";
+import { redactLogSecrets } from "./diagnostics/redact-report.js";
 import { formatErrorChain, formatErrorChainJSON } from "./logger/format-error-chain.js";
 import { enforceRetention } from "./logger/log-retention.js";
 import { logRingBuffer, type RingEntry } from "./logger/log-ring-buffer.js";
@@ -104,9 +105,8 @@ export function patchConsoleToAppLogger(): void {
 }
 
 function safeConsoleArg(arg: unknown): string {
-	if (typeof arg === "string") return arg;
 	try {
-		return inspect(arg, { depth: 2, breakLength: 160 });
+		return redactLogSecrets(typeof arg === "string" ? arg : inspect(arg, { depth: 2, breakLength: 160 }));
 	} catch {
 		return "[unserializable]";
 	}
@@ -129,9 +129,13 @@ function formatLogArgs(args: unknown[]): string[] {
 }
 
 function formatLogArg(arg: unknown): string {
-	if (typeof arg === "string") return arg;
-	if (arg instanceof Error) return formatErrorChain(arg);
-	return inspect(arg, { depth: 8, breakLength: 160 });
+	try {
+		if (typeof arg === "string") return arg;
+		if (arg instanceof Error) return formatErrorChain(arg);
+		return inspect(arg, { depth: 8, breakLength: 160 });
+	} catch {
+		return "[unserializable]";
+	}
 }
 
 function configureLogger(logger: ElectronLogger, type: AppLogType): void {
@@ -153,7 +157,7 @@ function configureLogger(logger: ElectronLogger, type: AppLogType): void {
 	logger.transports.file.maxSize = APP_LOG_MAX_SIZE;
 	logger.transports.file.format = ({ data, level, message }) => [
 		`[${formatChinaLogTimestamp(message.date)}] [${level}] [${message.scope ?? ""}]`,
-		...data,
+		...data.map((arg) => redactLogSecrets(formatLogArg(arg))),
 	];
 	logger.transports.file.inspectOptions = { depth: 8, breakLength: 160 };
 	logger.transports.file.sync = true;
@@ -162,7 +166,7 @@ function configureLogger(logger: ElectronLogger, type: AppLogType): void {
 	if (SHOULD_MIRROR_LOGS_TO_CONSOLE) {
 		logger.transports.console.format = ({ data, level, message }) => [
 			`[${formatChinaLogTimestamp(message.date)}] [${level}] [${message.scope ?? ""}]`,
-			...data,
+			...data.map((arg) => redactLogSecrets(formatLogArg(arg))),
 		];
 	}
 	mountRingBufferTransport(logger);

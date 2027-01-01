@@ -1,3 +1,8 @@
+import {
+	conversationColumnClass,
+	useConversationWorkbench,
+	WorkbenchLayoutProvider,
+} from "@domains/activity-panel/hooks/useWorkbenchLayout";
 import { ActivityPanel, CurrentScenarioActivityPanel } from "@domains/activity-panel/components/ActivityPanel";
 import { BottomPanelHost } from "@domains/bottom-panel/components/BottomPanelHost";
 import { cn } from "@shared/lib/utils";
@@ -81,6 +86,7 @@ export function DefaultChatView({
 	exportState,
 	activity,
 }: DefaultChatViewProps): JSX.Element {
+	const layout = useConversationWorkbench(workSurface?.key ?? null);
 	return (
 		<PerfSendProfiler id="ChatView(total)">
 			<div className={cn("flex h-full min-w-0 flex-1 flex-col bg-background", rootClassName)}>
@@ -96,22 +102,33 @@ export function DefaultChatView({
 				 * 沉浸式顶栏（main[data-header-overlay]）浮在整个内容区上：整行先让出顶栏高度，
 				 * 活动面板才不会被顶栏压住；消息列再用负 margin 抵回去，让消息流的渐隐能铺到顶栏下面。
 				 */}
-				<div className="flex min-h-0 flex-1 gap-2 overflow-visible [[data-header-overlay=true]_&]:pt-11">
-					{/*
-					 * 用 clip + clip-margin 代替 overflow-hidden：活动面板收起时底部面板要铺到
-					 * 窗口边缘，右边得越过这一行的 gap-2 再加 AppFrame 的 p-2（共 16px），
-					 * 而消息流本身仍然需要被裁住。
-					 */}
-					<div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-clip [overflow-clip-margin:16px] [[data-header-overlay=true]_&]:-mt-11">
-						{subHeader}
-						{children}
+				<div className="flex min-h-0 flex-1 flex-col [[data-header-overlay=true]_&]:pt-11">
+					<div className="relative flex min-h-0 flex-1 gap-2">
 						{/*
-						 * 底部面板住在消息列内部，宽度跟着消息列走、不伸到活动面板下方：
-						 * 活动面板是与消息流并列的一列，横穿它的底边会把两列看成一块。
+						 * 用 clip + clip-margin 代替 overflow-hidden：活动面板收起时底部面板要铺到
+						 * 窗口边缘，右边得越过这一行的 gap-2 再加 AppFrame 的 p-2（共 16px），
+						 * 而消息流本身仍然需要被裁住。
 						 */}
-						<BottomPanelHost scope={workSurface ?? null} />
+						<div
+							className={cn(
+								"min-h-0 min-w-0",
+								conversationColumnClass(layout.view),
+								layout.view === "split" &&
+									"overflow-clip [overflow-clip-margin:16px] [[data-header-overlay=true]_&]:-mt-11",
+							)}
+						>
+							{subHeader}
+							{children}
+							{/*
+							 * 底部面板住在消息列内部，宽度跟着消息列走、不伸到活动面板下方：
+							 * 活动面板是与消息流并列的一列，横穿它的底边会把两列看成一块。
+							 */}
+							<BottomPanelHost scope={workSurface ?? null} />
+						</div>
+						<WorkbenchLayoutProvider value={layout}>
+							<ActivityColumn workspace={workspace} activity={activity} />
+						</WorkbenchLayoutProvider>
 					</div>
-					<ActivityColumn workspace={workspace} activity={activity} />
 				</div>
 			</div>
 		</PerfSendProfiler>

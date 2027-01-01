@@ -7,6 +7,7 @@ import type {
 	PreparedBrowserTarget,
 } from "../../shared/current-browser-connection.js";
 import type { RuntimeInstallProgress } from "../../shared/runtime-install-progress.js";
+import type { SessionWindowTarget } from "../../shared/session-window.js";
 
 export interface DesktopShellApi {
 	showInFolder(fullPath: string): Promise<void>;
@@ -27,6 +28,10 @@ export interface DesktopClipboardApi {
 }
 
 export interface DesktopWindowApi {
+	readonly isSessionWindow: boolean;
+	readonly isSessionViewer: boolean;
+	openSession(cwd: string, sessionPath: string): Promise<void>;
+	sessionTarget(): Promise<SessionWindowTarget>;
 	minimize(): Promise<void>;
 	maximize(): Promise<void>;
 	close(): Promise<void>;

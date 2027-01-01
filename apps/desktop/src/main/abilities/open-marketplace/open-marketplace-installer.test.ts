@@ -1,4 +1,5 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -12,6 +13,7 @@ import type { InstalledSkill } from "../../skills/skill-service";
 import { parseMarketplaceManifest } from "./marketplace-schema";
 import {
 	installOpenMarketplaceAbility,
+	installStagedSkill,
 	type OpenMarketplaceInstallerDependencies,
 	type OpenMarketplaceSkillManifest,
 } from "./open-marketplace-installer";
@@ -77,6 +79,93 @@ function dependencies(
 
 afterEach(async () => {
 	await Promise.all(temporaryRoots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
+});
+
+describe("installStagedSkill", () => {
+	const origin = {
+		kind: "github-marketplace" as const,
+		marketplace: "test-market",
+		marketplaceVersion: "1",
+		repository: "https://github.com/example/skills",
+	};
+	const other: InstalledSkill = {
+		name: "other",
+		version: "1.0.0",
+		source: "market",
+		enabled: false,
+		installedAt: "2026-07-01T00:00:00.000Z",
+	};
+	it("keeps unrelated manifest changes made during staging and ledger rollback", async () => {
+		const { root, ability } = await createFixture();
+		const manifest = { current: {} as Record<string, InstalledSkill> };
+		const deps = dependencies(root, manifest);
+		await installStagedSkill(ability, origin, deps, (target) => {
+			mkdirSync(target);
+			writeFileSync(join(target, "SKILL.md"), "first");
+			manifest.current = { other };
+		});
+		expect(manifest.current.other).toEqual(other);
+		const previous = manifest.current[ability.slug];
+		deps.recordInstall = () => {
+			manifest.current = { ...manifest.current, other: { ...other, enabled: true } };
+			throw new Error("ledger unavailable");
+		};
+		await expect(
+			installStagedSkill({ ...ability, version: "2.0.0" }, origin, deps, (target) => {
+				mkdirSync(target);
+				writeFileSync(join(target, "SKILL.md"), "second");
+			}),
+		).rejects.toThrow("ledger unavailable");
+		expect(manifest.current).toEqual({ [ability.slug]: previous, other: { ...other, enabled: true } });
+		expect(await readFile(join(root, "skills", ability.slug, "SKILL.md"), "utf8")).toBe("first");
+	});
+
+	it("restores the original directory even if manifest writes keep failing, then allows retry", async () => {
+		const { root, ability, snapshotRoot } = await createFixture();
+		const manifest = { current: {} as Record<string, InstalledSkill> };
+		const deps = dependencies(root, manifest);
+		const destination = join(root, "skills", ability.slug);
+		await mkdir(destination, { recursive: true });
+		await writeFile(join(destination, "SKILL.md"), "previous");
+		const write = deps.writeManifest;
+		deps.writeManifest = () => {
+			throw new Error("manifest unavailable");
+		};
+		await expect(installOpenMarketplaceAbility(snapshotRoot, ability, origin, deps)).rejects.toThrow(
+			"manifest unavailable",
+		);
+		expect(await readFile(join(destination, "SKILL.md"), "utf8")).toBe("previous");
+		expect(deps.recordInstall).not.toHaveBeenCalled();
+		deps.writeManifest = write;
+		await installOpenMarketplaceAbility(snapshotRoot, ability, origin, deps);
+		expect(manifest.current[ability.slug].version).toBe(ability.version);
+	});
+
+	it("retains the only previous copy when directory rollback is blocked", async () => {
+		const { root, ability, snapshotRoot } = await createFixture();
+		const destination = join(root, "skills", ability.slug);
+		await mkdir(destination, { recursive: true });
+		await writeFile(join(destination, "SKILL.md"), "only copy");
+		const deps = dependencies(
+			root,
+			{ current: {} },
+			{
+				recordInstall: () => {
+					// Simulate a filesystem failure while moving the new tree out of the way.
+					renameSync(join(root, "skills"), join(root, "offline"));
+					throw new Error("volume offline");
+				},
+			},
+		);
+		await expect(installOpenMarketplaceAbility(snapshotRoot, ability, origin, deps)).rejects.toThrow(
+			"volume offline",
+		);
+		const [staging] = await readdir(deps.tmpBaseDir);
+		expect(staging).toBeTruthy();
+		expect(await readFile(join(deps.tmpBaseDir, staging, "demo-skill.previous", "SKILL.md"), "utf8")).toBe(
+			"only copy",
+		);
+	});
 });
 
 describe("installOpenMarketplaceAbility", () => {

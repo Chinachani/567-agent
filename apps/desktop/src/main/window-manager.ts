@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { app, BrowserWindow, nativeTheme } from "electron";
@@ -52,6 +53,47 @@ export function setMainWindow(win: BrowserWindow | null): void {
 
 export function setMainWindowRecreatedHandler(handler: (window: BrowserWindow) => void): void {
 	onMainWindowRecreated = handler;
+}
+
+/** Native chrome keeps session controls independent of the main tray window. */
+export function createSessionWindow(mode: "interactive" | "viewer"): {
+	window: BrowserWindow;
+	load: () => Promise<void>;
+} {
+	const window = new BrowserWindow({
+		title: "567 Agent",
+		width: 880,
+		height: 760,
+		minWidth: 380,
+		minHeight: 540,
+		autoHideMenuBar: true,
+		show: false,
+		icon: getWindowIconOverride() ?? iconPath[process.platform],
+		backgroundColor: nativeTheme.shouldUseDarkColors ? "#161616" : "#f5f5f7",
+		webPreferences: {
+			contextIsolation: true,
+			nodeIntegration: false,
+			preload: join(resDir, "preload/index.js"),
+			sandbox: true,
+			...(mode === "viewer" ? { partition: `session-viewer-${randomUUID()}` } : {}),
+			additionalArguments:
+				mode === "viewer"
+					? ["--agent567-session-window", "--agent567-session-viewer"]
+					: ["--agent567-session-window"],
+		},
+	});
+	const denyNavigation = (event: Electron.Event) => event.preventDefault();
+	window.webContents.on("will-navigate", denyNavigation);
+	window.webContents.on("will-redirect", denyNavigation);
+	window.webContents.setWindowOpenHandler(({ url }) => {
+		if (/^https?:/i.test(url)) void openExternalUrl(url).catch(() => {});
+		return { action: "deny" };
+	});
+	window.once("ready-to-show", () => revealMainWindow(window));
+	return {
+		window,
+		load: () => (devServerUrl ? window.loadURL(devServerUrl) : window.loadFile(join(resDir, "renderer/index.html"))),
+	};
 }
 
 export function createWindow(): BrowserWindow {

@@ -48,7 +48,7 @@ export interface TabBarDragEvent<T extends string> {
 
 export interface TabBarProps<T extends string> {
 	items: TabBarItem<T>[];
-	value: T;
+	value: T | null;
 	onChange: (value: T) => void;
 	className?: string;
 	/** 容器尺寸正在变化时设为 true，禁用激活指示器的滑动动画，避免抖动 */
@@ -90,7 +90,7 @@ function isFileDrag(event: ReactDragEvent<HTMLElement>): boolean {
  */
 function computeOverflow<T extends string>(
 	items: TabBarItem<T>[],
-	activeKey: T,
+	activeKey: T | null,
 	avail: number,
 	widthOf: (key: T) => number,
 ): T[] {
@@ -101,7 +101,9 @@ function computeOverflow<T extends string>(
 		used += widthOf(key);
 		visible.add(key);
 	};
-	if (items.some((it) => it.key === activeKey)) take(activeKey);
+	// When the conversation owns the surface, keep a way back to the first workbench tab.
+	if (activeKey === null) take(items[0].key);
+	else if (items.some((it) => it.key === activeKey)) take(activeKey);
 	for (const it of items) {
 		if (visible.has(it.key)) continue;
 		const add = widthOf(it.key);

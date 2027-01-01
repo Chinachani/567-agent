@@ -6,9 +6,10 @@ import { MODEL_INFERENCE_API_SET_CHANNEL } from "../../shared/model-inference-ap
 import { MODEL_REASONING_SET_CHANNEL } from "../../shared/model-reasoning.js";
 import { PROJECTS_CHANNELS } from "../../shared/projects-ipc.js";
 import { RUNTIMES_STATUS_CHANGED_CHANNEL } from "../../shared/runtime-install-progress.js";
+import { SESSION_WINDOW_CHANNELS } from "../../shared/session-window.js";
 import type { DesktopApi } from "../api.js";
 import type { DesktopThemeChangeRequest } from "../api-types/theme.js";
-import { FS_READ_TEXT_PREVIEW_CHANNEL, type FsCreateEntryResult } from "../fs-types.js";
+import { FS_READ_TEXT_PREVIEW_CHANNEL, type FsCreateEntryResult, TREE_MOVE_CHANNELS } from "../fs-types.js";
 import { onIpcEvent, onIpcVoidEvent } from "./helper.js";
 
 const RUNTIMES_PROGRESS_CHANNEL = "vetta:runtimes:progress";
@@ -149,6 +150,9 @@ export function createSystemApi(
 			stat: (filePath) => ipc.invoke("vetta:fs:stat", filePath),
 			rename: (oldPath, newPath) => ipc.invoke("vetta:fs:rename", oldPath, newPath),
 			delete: (targetPath) => ipc.invoke("vetta:fs:delete", targetPath),
+			moveTreeEntries: (root, paths, destination) =>
+				ipc.invoke(TREE_MOVE_CHANNELS.move, root, [...paths], destination),
+			undoTreeMove: (id) => ipc.invoke(TREE_MOVE_CHANNELS.undo, id),
 			move: (sourcePath, destDir) => ipc.invoke("vetta:fs:move", sourcePath, destDir),
 			prepareDrop: (files, destinationDirectory) => {
 				const sourcePaths = files.map((file) => webUtils.getPathForFile(file)).filter(Boolean);
@@ -230,6 +234,7 @@ export function createSystemApi(
 				ipc.invoke(MODEL_CONTEXT_SET_CHANNEL, providerId, modelId, capacity),
 			get: () => ipc.invoke("vetta:models:get"),
 			set: (config) => ipc.invoke("vetta:models:set", config),
+			duplicateProvider: (providerId) => ipc.invoke("vetta:models:duplicate-provider", providerId),
 			copyApiKey: (providerId) => ipc.invoke("vetta:models:copy-api-key", providerId),
 			fetchRemote: () => ipc.invoke("vetta:models:fetch-remote"),
 			listPresets: () => ipc.invoke("vetta:models:list-presets"),
@@ -244,7 +249,10 @@ export function createSystemApi(
 		},
 		mcp: {
 			get: () => ipc.invoke("vetta:mcp:get"),
+			edit: (change) => ipc.invoke("vetta:mcp:edit", change),
 			listTools: (serverName) => ipc.invoke("vetta:mcp:list-tools", serverName),
+			setToolPinned: (serverName, toolName, pinned) =>
+				ipc.invoke("vetta:mcp:set-tool-pinned", serverName, toolName, pinned),
 			set: (config) => ipc.invoke("vetta:mcp:set", config),
 			login: (serverName, options) => ipc.invoke("vetta:mcp:login", serverName, options),
 			logout: (serverName) => ipc.invoke("vetta:mcp:logout", serverName),
@@ -297,6 +305,10 @@ export function createSystemApi(
 			pasteUserMessage: (sessionId) => ipc.invoke("vetta:clipboard:paste-user-message", sessionId),
 		},
 		window: {
+			isSessionWindow: process.argv.includes("--agent567-session-window"),
+			isSessionViewer: process.argv.includes("--agent567-session-viewer"),
+			openSession: (cwd, sessionPath) => ipc.invoke(SESSION_WINDOW_CHANNELS.open, cwd, sessionPath),
+			sessionTarget: () => ipc.invoke(SESSION_WINDOW_CHANNELS.target),
 			minimize: () => ipc.invoke("vetta:window:minimize"),
 			maximize: () => ipc.invoke("vetta:window:maximize"),
 			close: () => ipc.invoke("vetta:window:close"),

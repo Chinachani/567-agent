@@ -41,6 +41,32 @@ describe("DesktopMcpOAuthService", () => {
 		expect(browserFlow).toHaveBeenCalledOnce();
 	});
 
+	it("keeps device credentials private until commit and can undo a failed config write", async () => {
+		const service = new DesktopMcpOAuthService({
+			authDirectory: await createTemporaryDirectory(),
+			openUrl: vi.fn(),
+			deviceFlow: async ({ store, serverName, serverUrl }) => {
+				store.save(serverName, {
+					serverUrl,
+					redirectUri: "http://127.0.0.1/callback",
+					tokens: { access_token: "fixture", token_type: "bearer" },
+				});
+				return { serverName, serverUrl };
+			},
+		});
+		const publish = await service.prepareInstall("docs", {
+			type: "http",
+			url: "https://example.test/mcp",
+			oauthClientId: "fixture",
+			oauthDeviceFlow: true,
+		});
+		expect(service.hasAuth("docs")).toBe(false);
+		const rollback = publish();
+		expect(service.hasAuth("docs")).toBe(true);
+		rollback();
+		expect(service.hasAuth("docs")).toBe(false);
+	});
+
 	it("shares persisted device credentials with status and logout operations", async () => {
 		const authDirectory = await createTemporaryDirectory();
 		const deviceFlow = vi.fn<typeof runMcpDeviceAuthorizationFlow>(async (options) => {

@@ -96,7 +96,21 @@ export interface FileTransferResult {
 	items: FileTransferItemResult[];
 }
 
+export interface FileTreeMoveResult {
+	moved: { from: string; to: string }[];
+	failed: number;
+	conflicts: number;
+	undoId?: string;
+}
+
+export const TREE_MOVE_CHANNELS = {
+	move: "agent567:fs:move-tree-entries",
+	undo: "agent567:fs:undo-tree-move",
+} as const;
+
 export interface DesktopFsApi {
+	moveTreeEntries(root: string, paths: readonly string[], destination: string): Promise<FileTreeMoveResult>;
+	undoTreeMove(id: string): Promise<FileTreeMoveResult>;
 	readDir(dirPath: string): Promise<FsEntry[]>;
 	readFile(filePath: string): Promise<{ content: string; encoding: "utf8" | "base64" }>;
 	/** Strict, content-based UTF-8 reader used only as a read-only preview fallback. */

@@ -503,6 +503,7 @@ private fun RemoteCanvas(
                 }
             },
             onScroll = { dx, dy -> if (session.inputEnabled.value) session.sendScroll(dx, dy) },
+            onText = { text -> if (session.inputEnabled.value) session.sendText(text) },
             onKey = { code, down -> if (session.inputEnabled.value) androidRemoteKeyCode(code)?.let { session.sendKey(it, if (down) "down" else "up") } },
             modifier = Modifier.matchParentSize(),
             trackpadMode = useTrackpad, onRelativePointer = move@ { dx, dy ->

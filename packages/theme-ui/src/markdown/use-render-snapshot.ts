@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { startTransition, useEffect, useRef, useState } from "react";
 
 /** Trailing throttle: continuous arrivals cannot postpone rendering indefinitely. */
 export function useRenderSnapshot(source: string, active: boolean, live: boolean, interval = 250): string {
@@ -16,7 +16,7 @@ export function useRenderSnapshot(source: string, active: boolean, live: boolean
 		if (snapshot === source || timer.current !== undefined) return;
 		timer.current = setTimeout(() => {
 			timer.current = undefined;
-			setSnapshot(latest.current);
+			startTransition(() => setSnapshot(latest.current));
 		}, interval);
 	}, [source, snapshot, active, live, interval]);
 	useEffect(() => () => clearTimeout(timer.current), []);

@@ -1,6 +1,11 @@
 // @vitest-environment jsdom
 import {
 	activeSessionAtom,
+	batchProjectsAtom,
+	conversationTagsAtom,
+	defaultConversationFilterAtom,
+	expandedBatchProjectsAtom,
+	sidebarFilterAtom,
 	confirmDialogAtom,
 	defaultImConversationCwdAtom,
 	pendingSessionOpenAtom,
@@ -9,7 +14,7 @@ import {
 } from "@shared/store/atoms";
 import { showToast } from "@shared/store/toast-atoms";
 import { act, renderHook } from "@testing-library/react";
-import { getDefaultStore } from "jotai";
+import { getDefaultStore, useAtomValue } from "jotai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 /**
@@ -562,5 +567,151 @@ describe("useProjectsPanelModel.selectSession", () => {
 
 		expect(getDefaultStore().get(activeSessionAtom)?.sessionPath).toBe("session-b");
 		expect(navigateSpy).not.toHaveBeenCalled();
+	});
+});
+
+describe("workspace follow", () => {
+	const store = getDefaultStore();
+	const project = { cwd: "/repo", type: "normal" as const, name: "repo", sessionCount: 2 };
+	const home = { ...project, isDefault: true, cwd: "/chat" };
+	const state = {
+		...projectsState(new Map([["/chat", [makeSession("tagged", "/chat"), makeSession("plain", "/chat")]]])),
+		projects: [project, home],
+	};
+	const task = {
+		id: "task",
+		name: "Task",
+		cwd: "/repo",
+		sessionPath: "batch-session",
+		sourcePath: "/input",
+		status: "completed" as const,
+		createdAt: 1,
+		updatedAt: 2,
+	};
+	const batch = {
+		id: "batch-id",
+		name: "Batch",
+		createdAt: 1,
+		updatedAt: 2,
+		prompt: "",
+		concurrency: 1,
+		tasks: [task],
+	};
+	const mount = () =>
+		renderHook(() => useProjectsPanelModel({ filter: useAtomValue(sidebarFilterAtom), onOpenSession: vi.fn() }));
+	beforeEach(() => {
+		state.expandProject.mockClear();
+		useProjectsMock.mockReturnValue(state);
+		routeMatches = [{ pathname: "/", params: {} }];
+		store.set(activeSessionAtom, null);
+		store.set(pendingSessionOpenAtom, null);
+		store.set(defaultImConversationCwdAtom, "/im");
+		store.set(batchProjectsAtom, [batch]);
+		store.set(expandedBatchProjectsAtom, new Set());
+		store.set(defaultConversationFilterAtom, "conversation");
+		store.set(sidebarFilterAtom, "all");
+	});
+	afterEach(() => {
+		store.set(activeSessionAtom, null);
+		store.set(batchProjectsAtom, []);
+		store.set(defaultConversationFilterAtom, "conversation");
+		store.set(defaultImConversationCwdAtom, "");
+		store.set(sidebarFilterAtom, "all");
+		store.set(conversationTagsAtom, { tags: [], assignments: {} });
+	});
+
+	it("reveals the history owner of a worktree once and respects the user's subsequent filter and collapse", () => {
+		store.set(sidebarFilterAtom, "batch");
+		store.set(activeSessionAtom, { cwd: "/worktrees/branch", listCwd: "/repo", sessionPath: "s", runtimeId: "r" });
+		const { result, rerender } = mount();
+		expect(result.current.filteredProjects).toEqual([project]);
+		expect(state.expandProject).toHaveBeenCalledExactlyOnceWith("/repo");
+		act(() => store.set(sidebarFilterAtom, "batch"));
+		useProjectsMock.mockReturnValue({ ...state, sessionsMap: new Map(state.sessionsMap) });
+		rerender();
+		expect(result.current.filteredProjects).toEqual([]);
+		expect(state.expandProject).toHaveBeenCalledOnce();
+		act(() => store.set(activeSessionAtom, { cwd: "/repo", sessionPath: "next", runtimeId: "r2" }));
+		expect(result.current.filteredProjects).toEqual([project]);
+	});
+
+	it("prefers the matching task path over an ordinary cwd and preserves a compatible filter", () => {
+		store.set(sidebarFilterAtom, "normal");
+		store.set(activeSessionAtom, { cwd: "/repo", sessionPath: "batch-session", runtimeId: "r" });
+		const { result } = mount();
+		expect(result.current.showBatchGroup).toBe(true);
+		expect(result.current.expandedBatchProjects.has(batch.id)).toBe(true);
+		expect(state.expandProject).not.toHaveBeenCalled();
+		act(() => store.set(sidebarFilterAtom, "normal"));
+		act(() => store.set(activeSessionAtom, { cwd: "/repo", sessionPath: "other", runtimeId: "r2" }));
+		expect(store.get(sidebarFilterAtom)).toBe("normal");
+	});
+
+	it("follows project routes including an empty batch and does not follow stale sessions on settings", () => {
+		store.set(activeSessionAtom, { cwd: "/im", sessionPath: "im-session", runtimeId: "r" });
+		store.set(batchProjectsAtom, [{ ...batch, tasks: [] }]);
+		store.set(sidebarFilterAtom, "normal");
+		routeMatches = [{ pathname: "/project/batch-id", params: { cwd: batch.id } }];
+		const { result, rerender } = mount();
+		expect(result.current.showBatchGroup).toBe(true);
+		expect(result.current.batchProjects[0].project.cwd).toBe(batch.id);
+		act(() => store.set(sidebarFilterAtom, "batch"));
+		routeMatches = [{ pathname: "/project/%252Frepo", params: { cwd: "%2Frepo" } }];
+		rerender();
+		expect(result.current.filteredProjects).toEqual([project]);
+		routeMatches = [{ pathname: "/settings", params: {} }];
+		rerender();
+		expect(store.get(defaultConversationFilterAtom)).toBe("conversation");
+	});
+
+	it("switches Claw and default buckets, keeping matching tags and new chat inheritance", () => {
+		store.set(conversationTagsAtom, {
+			tags: [{ id: "abc", name: "tag", color: "#ff0000", createdAt: 1 }],
+			assignments: { tagged: ["abc"] },
+		});
+		store.set(defaultConversationFilterAtom, "tag:abc");
+		store.set(activeSessionAtom, { cwd: "/chat/private", sessionPath: "tagged", runtimeId: "r" });
+		const { result, rerender } = mount();
+		expect(result.current.defaultConversationFilter).toBe("tag:abc");
+		act(() => store.set(activeSessionAtom, { cwd: "/chat/new", sessionPath: "brand-new", runtimeId: "r2" }));
+		expect(result.current.defaultConversationFilter).toBe("tag:abc");
+		act(() => store.set(activeSessionAtom, { cwd: "/chat/private", sessionPath: "plain", runtimeId: "r3" }));
+		expect(result.current.defaultConversationFilter).toBe("conversation");
+		act(() => store.set(activeSessionAtom, { cwd: "/im", sessionPath: "im-session", runtimeId: "r4" }));
+		expect(result.current.defaultSessionsCwd).toBe("/im");
+		act(() => store.set(defaultConversationFilterAtom, "conversation"));
+		rerender();
+		expect(result.current.defaultSessionsCwd).toBe("/chat");
+		act(() => store.set(defaultConversationFilterAtom, "claw"));
+		routeMatches = [{ pathname: "/viewer/plain", params: { path: "plain" } }];
+		rerender();
+		expect(result.current.defaultSessionsCwd).toBe("/chat");
+	});
+
+	it("waits for the project list and avoids overriding a newer filter during loading", () => {
+		store.set(activeSessionAtom, { cwd: "/repo", sessionPath: "s", runtimeId: "r" });
+		useProjectsMock.mockReturnValue({ ...state, projects: [], projectsInitialized: false });
+		const { rerender } = mount();
+		act(() => store.set(sidebarFilterAtom, "batch"));
+		useProjectsMock.mockReturnValue(state);
+		rerender();
+		expect(store.get(sidebarFilterAtom)).toBe("batch");
+		expect(state.expandProject).not.toHaveBeenCalled();
+	});
+
+	it("keeps manual filters changed during an in-flight open and resolves legacy worktrees from the history bucket", () => {
+		const session = makeSession("branch", "/trees/feature");
+		useProjectsMock.mockReturnValue({ ...state, sessionsMap: new Map([["/repo", [session]]]) });
+		store.set(pendingSessionOpenAtom, { cwd: "/repo", sessionPath: "opening", interactionId: "open" });
+		const { result } = mount();
+		act(() => store.set(sidebarFilterAtom, "batch"));
+		act(() => {
+			store.set(activeSessionAtom, { cwd: "/repo", sessionPath: "opening", runtimeId: "r" });
+			store.set(pendingSessionOpenAtom, null);
+		});
+		expect(result.current.filteredProjects).toEqual([]);
+		act(() => store.set(activeSessionAtom, { cwd: "/trees/feature", sessionPath: "branch", runtimeId: "branch" }));
+		expect(result.current.filteredProjects).toEqual([project]);
+		expect(state.expandProject).toHaveBeenCalledExactlyOnceWith("/repo");
 	});
 });

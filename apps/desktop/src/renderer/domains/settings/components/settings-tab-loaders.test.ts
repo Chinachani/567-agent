@@ -1,6 +1,6 @@
 import { createElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { prefetchSettingsTab, SETTINGS_TAB_LOADERS } from "./settings-tab-loaders";
+import { loadSettingsTab, prefetchSettingsTab, SETTINGS_TAB_LOADERS } from "./settings-tab-loaders";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -14,7 +14,10 @@ describe("settings tab code prefetch", () => {
 		prefetchSettingsTab("general");
 		await Promise.resolve();
 		prefetchSettingsTab("general");
+		prefetchSettingsTab("general");
 		prefetchSettingsTab("unknown");
+		prefetchSettingsTab("constructor");
+		await loadSettingsTab("general");
 		expect(loadGeneral).toHaveBeenCalledTimes(2);
 		expect(loadModels).not.toHaveBeenCalled();
 	});

@@ -18,6 +18,7 @@ import {
 	isDesignSharePath,
 } from "../shared/app-lifecycle-ipc.js";
 import { isCloudBuildEnabled } from "../shared/feature-flags.js";
+import { NewApiService } from "./567api/newapi-service.js";
 import { getApi567RouteStore } from "./567api/service-route-store.js";
 import { stopAllOpenMarketplaceMcpRuntimes } from "./abilities/open-marketplace/open-marketplace-mcp-runtime-host.js";
 import { ActionApprovalBroker } from "./app-actions/approval-broker.js";
@@ -62,6 +63,7 @@ import {
 	teardownAllIpc,
 } from "./ipc/index.js";
 import { syncQuickPanelTrigger } from "./ipc/quickpanel.js";
+import { installSessionViewerGuard } from "./ipc/session-viewer-guard.js";
 import { registerKnowledgeIpc } from "./knowledge/ipc.js";
 import { reloadKnowledgePoller, shutdownKnowledgePoller } from "./knowledge/poller.js";
 import { shouldDisableLinuxGpu } from "./linux-gpu-recovery.js";
@@ -175,6 +177,7 @@ const isCliMode =
 	agentRpcArgs !== null ||
 	packagedAgentCliArgs !== null;
 
+if (!isCliMode) installSessionViewerGuard(ipcMain, () => NewApiService.getInstance().canViewSessionHistory());
 initializeMainTelemetry({ enabled: !isCliMode });
 
 // 给 V8 老生代一个明确上限：超过会抛 `RangeError: Invalid string length` /

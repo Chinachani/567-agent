@@ -2,6 +2,7 @@ import type { AbilityMetaEntry, AbilityMetaKey } from "@shared/lib/api";
 import { cn } from "@vetta-org/ui";
 import { useTranslation } from "react-i18next";
 import type { AbilitiesModel, AbilityItem } from "../../types";
+import { resolveCategoryLabel } from "../../lib/ability-presentation";
 import { DETAIL_KICKER, DETAIL_RULE } from "./ability-detail-surface";
 import { AbilitySourceMetaRow, AbilitySourceRelations } from "./AbilitySourceMeta";
 
@@ -26,22 +27,28 @@ export function AbilityMetaList({
 	item: AbilityItem;
 	model: AbilitiesModel;
 }): JSX.Element {
-	const { t } = useTranslation("abilities");
+	const { t, i18n } = useTranslation("abilities");
 	const entries = (meta ?? []).filter((entry) => entry.value.trim().length > 0);
 
 	return (
 		<section>
 			<div className={cn("mb-2", DETAIL_KICKER)}>{t("meta.title")}</div>
 			<dl className="flex flex-col text-[12px]">
+				{item.category && !item.category.startsWith("__") && (
+					<div className="flex items-start gap-3 py-2">
+						<dt className="w-20 shrink-0 text-[11px] text-muted-foreground">{t("filter.categoryName")}</dt>
+						<dd className="min-w-0 flex-1 break-words">
+							{resolveCategoryLabel(item.category, item.categoryI18n, i18n.language)}
+						</dd>
+					</div>
+				)}
 				{entries.map((entry, index) => (
 					<div
 						key={`${entry.key ?? entry.label ?? ""}-${index}`}
 						className={cn("flex items-start gap-3 py-2", index > 0 && DETAIL_RULE)}
 					>
 						<dt className="w-20 shrink-0 text-[11px] text-muted-foreground/60">
-							{entry.key && entry.key in META_LABEL_KEYS
-								? t(META_LABEL_KEYS[entry.key])
-								: (entry.label ?? "")}
+							{entry.key && entry.key in META_LABEL_KEYS ? t(META_LABEL_KEYS[entry.key]) : (entry.label ?? "")}
 						</dt>
 						<dd className="min-w-0 flex-1 break-words text-foreground/80">
 							<MetaValue value={entry.value} />
@@ -64,12 +71,7 @@ function MetaValue({ value }: { value: string }): JSX.Element {
 		return <span>{trimmed}</span>;
 	}
 	return (
-		<a
-			href={trimmed}
-			target="_blank"
-			rel="noreferrer"
-			className="text-primary underline-offset-2 hover:underline"
-		>
+		<a href={trimmed} target="_blank" rel="noreferrer" className="text-primary underline-offset-2 hover:underline">
 			{trimmed}
 		</a>
 	);

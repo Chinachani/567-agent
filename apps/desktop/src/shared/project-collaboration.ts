@@ -42,6 +42,8 @@ export interface ProjectCollaborationTask {
 	readonly access: CollaborationAccess;
 	readonly objective: string;
 	readonly status: CollaborationTaskStatus;
+	/** Persisted before abort. A running step still owns its resources until settlement. */
+	readonly endReason?: "stop" | "skip" | "finish";
 	readonly createdAt: number;
 	readonly startedAt?: number;
 	readonly finishedAt?: number;
@@ -123,7 +125,7 @@ export interface ProjectCollaborationDocument {
 	readonly worktrees?: readonly ManagedWorktreeRecord[];
 }
 export interface ProjectCollaborationControl {
-	readonly action: "pause" | "resume" | "stop" | "continue";
+	readonly action: "pause" | "resume" | "stop" | "continue" | "skip" | "finish";
 	readonly taskId?: string;
 }
 export const PROJECT_COLLABORATION_CHANNELS = {

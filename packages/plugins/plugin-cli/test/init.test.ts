@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -51,6 +52,52 @@ describe("init command parsing", () => {
 });
 
 describe("scaffolding a project", () => {
+	it("validates the complete tag, including v inside a prerelease, before building a release", () => {
+		const root = scratch();
+		initPluginProject({ targetDir: root, pluginId: "sample", displayName: "Sample" });
+		const workflow = readFileSync(join(root, ".github/workflows/release-plugin.yml"), "utf8");
+		const check = workflow.split("<<'NODE'\n")[1]?.split("\n          NODE")[0];
+		if (!check) throw new Error("Missing release version check");
+		const run = (tag: string) =>
+			spawnSync(process.execPath, ["--input-type=commonjs"], {
+				cwd: root,
+				env: { ...process.env, GITHUB_REF_NAME: tag },
+				input: check,
+			}).status;
+		expect(run("v0.1.0")).toBe(0);
+		expect(run("v0.1.1")).not.toBe(0);
+		const version = "0.2.0-preview.1";
+		writeFileSync(join(root, "plugin.json"), JSON.stringify({ version }));
+		expect(run("v0.2.0-preview.1")).not.toBe(0);
+		writeFileSync(join(root, "package.json"), JSON.stringify({ version }));
+		expect(run("v0.2.0-preview.1")).toBe(0);
+		expect(workflow).toContain("release/*.567plugin");
+	});
+
+	it("preserves existing workflows without leaving a partially initialized project", () => {
+		const root = scratch();
+		mkdirSync(join(root, ".github/workflows"), { recursive: true });
+		const path = join(root, ".github/workflows/release-plugin.yml");
+		writeFileSync(path, "existing");
+		expect(() => initPluginProject({ targetDir: root, pluginId: "sample", displayName: "Sample" })).toThrow(
+			/overwrite/,
+		);
+		expect(readFileSync(path, "utf8")).toBe("existing");
+		expect(existsSync(join(root, "plugin.json"))).toBe(false);
+	});
+
+	it("can initialize an existing repository while keeping its ignore file and contributor guide", () => {
+		const root = scratch();
+		writeFileSync(join(root, ".gitignore"), "cache/\n");
+		writeFileSync(join(root, "AGENTS.md"), "Keep these instructions");
+		const result = initPluginProject({ targetDir: root, pluginId: "sample", displayName: "Sample" });
+		expect(result.files).toContain("plugin.json");
+		expect(result.files).not.toContain(".gitignore");
+		expect(result.files).not.toContain("AGENTS.md");
+		expect(readFileSync(join(root, ".gitignore"), "utf8")).toBe("cache/\n");
+		expect(readFileSync(join(root, "AGENTS.md"), "utf8")).toBe("Keep these instructions");
+	});
+
 	it("lays down a buildable project with an agent brief", () => {
 		const root = scratch();
 

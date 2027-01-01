@@ -18,6 +18,7 @@ export function QuestionPanel({
 
 	return (
 		<ThemedQuestionPanelView
+			key={JSON.stringify([pending.sessionId, pending.requestId])}
 			pending={pending}
 			className={className}
 			classNames={classNames}

@@ -120,7 +120,7 @@ export function usePresetProvidersSectionModel({
 	const { t, i18n } = useTranslation("settings");
 	const setConfirm = useSetAtom(confirmDialogAtom);
 	const [presets, setPresets] = useState<PresetProviderInfo[]>([]);
-	const [loading, setLoading] = useState(false);
+	const [loading, setLoading] = useState(true);
 	const [error, setError] = useState<string | null>(null);
 	/** Only used for adopted providers' "change key" panel. */
 	const [openId, setOpenId] = useState<string | null>(null);
@@ -198,9 +198,17 @@ export function usePresetProvidersSectionModel({
 	}, [i18n.language, t]);
 
 	useEffect(() => {
-		void load();
-		// 目录是后台刷新的:拉到新数据后重新列一遍,不必让用户手动重试。
-		return window.agent567.models.onPresetsUpdated(() => void load());
+		let active = true;
+		let unsubscribe: (() => void) | undefined;
+		void waitForCommittedPaint().then(() => {
+			if (!active) return;
+			unsubscribe = window.agent567.models.onPresetsUpdated(() => void load());
+			void load();
+		});
+		return () => {
+			active = false;
+			unsubscribe?.();
+		};
 	}, [load]);
 
 	const rows = useMemo(() => {
@@ -377,6 +385,7 @@ export function usePresetProvidersSectionModel({
 					const result = await refreshModels(row.id);
 					setModelsErrors((prev) => withError(prev, row.id, result.error, t));
 					if (result.error) notifyPresetError(row.displayName, result.error, t);
+					if (result.unchanged) return true;
 					if (result.models.length === 0) return false;
 					return saveProvider(row.id, (previous) =>
 						previous
@@ -552,7 +561,7 @@ async function refreshModels(
 	providerId: string,
 	apiKey?: string,
 	baseUrl?: string,
-): Promise<{ models: NonNullable<ProviderEntry["models"]>; error?: PresetError }> {
+): Promise<{ models: NonNullable<ProviderEntry["models"]>; error?: PresetError; unchanged?: boolean }> {
 	try {
 		return await window.agent567.models.refreshPresetModels(providerId, apiKey, baseUrl);
 	} catch (err) {

@@ -1,5 +1,3 @@
-import { PresetProvidersSectionView } from "./PresetProvidersSectionView";
-import type { PresetProvidersSectionModel } from "./usePresetProvidersSectionModel";
 import { useTranslation } from "react-i18next";
 import { SettingsPageShellView } from "@vetta-org/theme-ui/settings";
 import { Button } from "@shared/components/ui/button";
@@ -12,21 +10,23 @@ import type { ModelsSettingsModel } from "./useModelsSettingsModel";
 import type { ImageGenerationSettingsModel } from "./useImageGenerationSettingsModel";
 import { ImageGenerationSettingsSection } from "./ImageGenerationSettingsSection";
 import { Tabs } from "radix-ui";
-import { useEffect, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import type { ModelSettingsSource } from "./model-settings-source";
 import type { ModelsSettingsTabsModel } from "./useModelsSettingsTabs";
+
+const PresetProvidersSection = lazy(async () => ({
+	default: (await import("./PresetProvidersSection")).PresetProvidersSection,
+}));
 
 const SOURCE_TAB_CLASS =
 	"min-w-0 flex-1 rounded-lg px-2 py-2 text-[13px] font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:ring-1 data-[state=active]:ring-inset data-[state=active]:ring-border/60";
 
 export function ModelsSettingsView({
 	model,
-	presets,
 	imageGeneration,
 	tabs,
 }: {
 	model: ModelsSettingsModel;
-	presets: PresetProvidersSectionModel;
 	imageGeneration: ImageGenerationSettingsModel;
 	tabs: ModelsSettingsTabsModel;
 }): JSX.Element {
@@ -89,7 +89,9 @@ export function ModelsSettingsView({
 							/>
 						</SourcePanel>
 						<SourcePanel value="presets" active={tabs.value}>
-							<PresetProvidersSectionView model={presets} />
+							<Suspense fallback={<p role="status">{t("loading")}</p>}>
+								<PresetProvidersSection config={model.config} saveConfig={model.saveConfig} />
+							</Suspense>
 							<ModelContextSettings
 								config={model.config}
 								providerIds={model.providerIdsBySource.presets}

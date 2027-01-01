@@ -1,3 +1,4 @@
+import { openSessionWindow } from "@shared/lib/open-session-window";
 import type { SessionContextMenuSession } from "@shared/store/atoms";
 import {
 	automationCreateRequestAtom,
@@ -28,7 +29,7 @@ export function useSessionContextMenuModel(
 	onClose: () => void,
 	onDelete: (session: SessionContextMenuSession) => void,
 ): Omit<SessionContextMenuViewProps, "x" | "y"> {
-	const { t } = useTranslation("project");
+	const { t } = useTranslation(["project", "chat"]);
 	const setRenamingSessionPath = useSetAtom(renamingSessionPathAtom);
 	const pinnedSessionPaths = useAtomValue(pinnedSessionPathsAtom);
 	const running = useAtomValue(runningSessionPathsAtom).has(session.path);
@@ -136,10 +137,22 @@ export function useSessionContextMenuModel(
 			},
 		];
 	}, [canTag, onClose, openTagEditor, session.path, t, tags]);
-	const extraItems = useMemo(
-		() => [...(tagItems ?? []), ...(automationItem ? [automationItem] : [])],
-		[tagItems, automationItem],
-	);
+	const extraItems = useMemo(() => {
+		const items: ContextMenuNode[] = [...(tagItems ?? []), ...(automationItem ? [automationItem] : [])];
+		if (!("kind" in session && session.kind === "agent-team") && session.access?.readHistory !== false) {
+			items.unshift({
+				kind: "item",
+				id: "open-session-window",
+				label: t("chat:workbenchLayout.popOut"),
+				iconClassName: "icon-[solar--window-frame-linear]",
+				onSelect: () => {
+					onClose();
+					void openSessionWindow(conversationBucketCwd(session.cwd, defaultCwd), session.path);
+				},
+			});
+		}
+		return items;
+	}, [tagItems, automationItem, session, defaultCwd, t, onClose]);
 
 	return {
 		canDelete: allowMutations && session.access?.delete !== false && !running,

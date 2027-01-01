@@ -3,6 +3,7 @@ import type { McpConfigData, McpServerConfigData } from "../preload/api-types/mc
 const COMMON_SERVER_KEYS = new Set([
 	"type",
 	"disabled",
+	"pinnedTools",
 	"autoApprove",
 	"startupTimeout",
 	"debug",
@@ -69,6 +70,12 @@ function assertOptionalStringRecord(value: unknown, path: string): void {
 
 function assertCommonServerConfig(server: Record<string, unknown>, path: string): void {
 	assertOptionalBoolean(server.disabled, `${path}.disabled`);
+	if (server.pinnedTools !== undefined) {
+		const names = server.pinnedTools;
+		if (!Array.isArray(names) || names.some((name) => typeof name !== "string" || !name.trim())) {
+			throw new Error(`Invalid ${path}.pinnedTools`);
+		}
+	}
 	assertOptionalStringArray(server.autoApprove, `${path}.autoApprove`);
 	if (
 		server.startupTimeout !== undefined &&

@@ -3,7 +3,7 @@
 import { localModelsConfigAtom, remoteProvidersAtom } from "@shared/store/atoms";
 import { selectableDefaultModelAtom } from "@shared/store/model-catalog-atoms";
 import type { ModelsConfigData } from "@preload/api";
-import { renderHook } from "@testing-library/react";
+import { act, renderHook } from "@testing-library/react";
 import { createStore, Provider } from "jotai";
 import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
@@ -30,6 +30,20 @@ const config: ModelsConfigData = {
 		kimi: { displayName: "Kimi", models: [{ id: "k2" }] },
 	},
 };
+
+it("shares one option projection across pickers until a catalog changes", () => {
+	const store = createStore();
+	store.set(localModelsConfigAtom, config);
+	const wrapper = ({ children }: { children: ReactNode }) => <Provider store={store}>{children}</Provider>;
+	const first = renderHook(() => useModelOptions(), { wrapper });
+	const second = renderHook(() => useModelOptions(), { wrapper });
+	expect(first.result.current.options).toBe(second.result.current.options);
+	expect(first.result.current.grouped).toBe(second.result.current.grouped);
+	const old = first.result.current.options;
+	act(() => store.set(remoteProvidersAtom, { docs: { models: [{ id: "new" }] } }));
+	expect(first.result.current.options).not.toBe(old);
+	expect(second.result.current.options.map((model) => model.key)).toEqual(["kimi/k2", "docs/new"]);
+});
 
 it("resolves the selector API from a manual choice, the automatic route and the provider default", () => {
 	const { options } = renderOptions({

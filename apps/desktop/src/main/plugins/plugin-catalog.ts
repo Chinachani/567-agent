@@ -1,6 +1,6 @@
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmdirSync, rmSync } from "node:fs";
 import { readFile, rm, stat } from "node:fs/promises";
-import { isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { getAgent567HomePath } from "@567agent/action-rpc";
 import {
 	parsePluginCommandNames as parseCommands,
@@ -8,6 +8,7 @@ import {
 	validatePluginId,
 } from "@vetta-org/plugin-sdk/manifest";
 import { app, webContents } from "electron";
+import type { AbilityInstallMetadata } from "../../preload/api-types/abilities.js";
 import type {
 	InstalledPlugin,
 	PluginInstallOptions,
@@ -22,6 +23,7 @@ import { getAppLogger } from "../logger.js";
 import { verifySha256 } from "../utils/integrity.js";
 import { DesktopPluginAgentHandlerRegistry } from "./coding-agent-handler-registry.js";
 import { desktopPluginHookRegistry } from "./coding-agent-hook-registry.js";
+import { notifyPluginAccessChanged } from "./plugin-access-changes.js";
 import { PluginAgentContributionService } from "./plugin-agent-contribution-service.js";
 import { PLUGIN_API_VERSION } from "./plugin-api-version.js";
 import { LEGACY_PLUGIN_PACKAGE_EXTENSION, PLUGIN_PACKAGE_EXTENSION } from "./plugin-archive-format.js";
@@ -38,7 +40,7 @@ import {
 	validatePluginPackageResources,
 } from "./plugin-package.js";
 import { effectivePluginPermissions, grantDeclaredPluginCommands } from "./plugin-permission-policy.js";
-import { PluginRegistryStore, SystemPluginPreferenceStore } from "./plugin-registry-store.js";
+import { type PluginRegistry, PluginRegistryStore, SystemPluginPreferenceStore } from "./plugin-registry-store.js";
 import { PluginSecretsStore } from "./plugin-secrets-store.js";
 import { SystemPluginCatalog } from "./plugin-system-catalog.js";
 
@@ -215,25 +217,84 @@ export function listPlugins(): InstalledPlugin[] {
 	);
 }
 
+// Main-process only. Renderer-supplied PluginInstallOptions cannot set a trusted origin.
+interface RepositoryInstall {
+	metadata: AbilityInstallMetadata;
+	assertCurrent(): void;
+}
+
+/** Publish the already extracted package and both records in one main-process turn.
+ * GitHub only installs fresh or strictly newer versions, so rollback never deletes an existing package. */
+function commitRepositoryPlugin(
+	extractDir: string,
+	sourceDir: string,
+	installed: InstalledPlugin,
+	registry: PluginRegistry,
+	metadata: AbilityInstallMetadata,
+): void {
+	const { id, activeVersion, rootPath } = installed;
+	const versions = dirname(rootPath);
+	const pluginDir = dirname(versions);
+	const fresh = !registry[id];
+	if (existsSync(rootPath)) throw new Error("Plugin version directory is occupied");
+	// Stage writes outside the package so a short write cannot corrupt live grants.
+	const stagedRegistry = join(extractDir, "registry.next");
+	new PluginRegistryStore(stagedRegistry, pluginsBaseDir).write({ ...registry, [id]: installed });
+	const backup = join(extractDir, "registry.backup");
+	const hadRegistry = existsSync(manifestPath);
+	if (hadRegistry) copyFileSync(manifestPath, backup);
+	if (fresh) {
+		mkdirSync(pluginsBaseDir, { recursive: true });
+		mkdirSync(pluginDir);
+	} else if (!lstatSync(versions).isDirectory()) {
+		throw new Error("Invalid plugin versions directory");
+	}
+	let moved = false;
+	let registered = false;
+	try {
+		if (fresh) mkdirSync(versions);
+		renameSync(sourceDir, rootPath);
+		moved = true;
+		renameSync(stagedRegistry, manifestPath);
+		registered = true;
+		recordAbilityInstall("plugin", id, activeVersion, metadata);
+	} catch (error) {
+		if (registered) {
+			if (hadRegistry) renameSync(backup, manifestPath);
+			else rmSync(manifestPath, { force: true });
+		}
+		if (moved) renameSync(rootPath, sourceDir);
+		if (fresh) {
+			if (existsSync(versions)) rmdirSync(versions);
+			rmdirSync(pluginDir);
+		}
+		throw error;
+	}
+}
+
 export async function installPluginFromArchive(
 	archiveBuffer: ArrayBuffer | Buffer,
 	options?: PluginInstallOptions,
+	repository?: RepositoryInstall,
 ): Promise<InstalledPlugin> {
 	const buffer = Buffer.isBuffer(archiveBuffer) ? archiveBuffer : Buffer.from(archiveBuffer);
 	verifySha256(buffer, options?.expectedSha256, "插件安装包");
 	const stamp = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 	const extractDir = join(tmpBaseDir, `_install_${stamp}`);
-	await extractPluginArchive(buffer, extractDir);
+	const packageDir = repository ? join(extractDir, "package") : extractDir;
 	try {
-		const { manifest, sourceDir } = await findPluginManifest(extractDir);
+		await extractPluginArchive(buffer, packageDir);
+		const { manifest, sourceDir } = await findPluginManifest(packageDir);
 		validatePluginPackageResources(sourceDir, manifest);
 		assertPluginInstallIdentity(manifest, options);
 		if (retiredSystemPluginIds.has(manifest.id) || isSystemPluginId(manifest.id)) {
 			throw new Error(`Cannot install over a system plugin: ${manifest.id}`);
 		}
+		if (repository) repository.assertCurrent();
+		else await copyPluginPackage(sourceDir, pluginsBaseDir, manifest.id, manifest.version);
+		// Re-read after the async copy so a concurrent disable or revocation cannot be undone.
 		const registry = pluginRegistry.read();
 		const previous = registry[manifest.id];
-		await copyPluginPackage(sourceDir, pluginsBaseDir, manifest.id, manifest.version);
 		const installed = createInstalledPluginFromManifest({
 			manifest,
 			options,
@@ -243,13 +304,17 @@ export async function installPluginFromArchive(
 			rootPath: computePluginRootPath(manifest.id, options?.source ?? "archive", manifest.version),
 			reloadToken: Date.now().toString(),
 		});
+		if (repository) {
+			commitRepositoryPlugin(extractDir, sourceDir, installed, registry, repository.metadata);
+		} else {
+			registry[manifest.id] = installed;
+			pluginRegistry.write(registry);
+		}
 		if (manifest.contributionMode?.hardIsolation) {
 			pluginAgentContributionService.registerModeGate(manifest.id);
 		}
-		registry[manifest.id] = installed;
-		pluginRegistry.write(registry);
-		// 能力安装台账（ADR-0049）：记生效中的版本；安装即生效，装完就是新版本。
-		recordAbilityInstall("plugin", installed.id, installed.activeVersion);
+		notifyPluginAccessChanged(installed, "installed");
+		if (!repository) recordAbilityInstall("plugin", installed.id, installed.activeVersion);
 		broadcastPluginChanged(installed.id);
 		return installed;
 	} finally {
@@ -308,8 +373,10 @@ export function uninstallPlugin(id: string): void {
 	// 卸载即断开 dev 链接（watcher/子进程由 ipc 层的 dev-watch 管理器同步停掉）。
 	pluginDevLinkService.clear(id, false);
 	const registry = pluginRegistry.read();
+	const removed = registry[id];
 	delete registry[id];
 	pluginRegistry.write(registry);
+	if (removed) notifyPluginAccessChanged(removed, "stopped");
 	removeAbilityLedgerEntry("plugin", id);
 	rmSync(join(pluginsBaseDir, id), { recursive: true, force: true });
 	broadcastPluginChanged(id);
@@ -320,6 +387,7 @@ export function setPluginEnabled(id: string, enabled: boolean): InstalledPlugin 
 	// 系统插件可停用但不可删改：偏好写进独立的 prefs 文件，本体不入注册表（ADR-0024）。
 	if (isSystemPluginId(id)) {
 		const refreshed = pluginSystemCatalog.setEnabled(id, enabled);
+		notifyPluginAccessChanged(refreshed, refreshed.enabled ? "replaced" : "stopped");
 		broadcastPluginChanged(id);
 		return refreshed;
 	}
@@ -329,6 +397,7 @@ export function setPluginEnabled(id: string, enabled: boolean): InstalledPlugin 
 	plugin.enabled = enabled;
 	plugin.updatedAt = new Date().toISOString();
 	pluginRegistry.write(registry);
+	notifyPluginAccessChanged(plugin, plugin.enabled ? "replaced" : "stopped");
 	broadcastPluginChanged(id);
 	return plugin;
 }
@@ -359,6 +428,7 @@ export function revokePluginPermissions(id: string, permissions: PluginPermissio
 	plugin.grantedPermissions = plugin.grantedPermissions.filter((permission) => !revoked.has(permission));
 	plugin.updatedAt = new Date().toISOString();
 	pluginRegistry.write(registry);
+	notifyPluginAccessChanged(plugin, "permissions");
 	broadcastPluginChanged(id);
 	return plugin;
 }
@@ -433,6 +503,7 @@ export function applyPluginSetup(
 	plugin.enabled = input.enabled;
 	plugin.updatedAt = new Date().toISOString();
 	pluginRegistry.write(registry);
+	notifyPluginAccessChanged(plugin, plugin.enabled ? "replaced" : "stopped");
 	broadcastPluginChanged(id);
 	return plugin;
 }
@@ -476,6 +547,7 @@ export function reloadPlugin(id: string): InstalledPlugin {
 	plugin.rootPath = computePluginRootPath(plugin.id, plugin.source, plugin.activeVersion);
 	plugin.updatedAt = new Date().toISOString();
 	pluginRegistry.write(registry);
+	notifyPluginAccessChanged(plugin, "replaced");
 	// 台账（ADR-0049）跟着改写为实际生效的版本。
 	recordAbilityInstall("plugin", plugin.id, plugin.activeVersion);
 	// dev 链接期间：注册表照常收敛到实际版本（否则「应用到 567 Agent」的新版本会被吞掉，

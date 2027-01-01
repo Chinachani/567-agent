@@ -41,6 +41,7 @@ export async function startIsolatedRemoteCapture(
 	let child: CaptureChild | undefined;
 	let stopped = false;
 	let wantsInput = false;
+	let mappingRejected = false;
 	let inputGeneration = 0;
 	let autoShareScreen = options.autoShareScreen === true;
 	let capability: z.infer<typeof captureCapabilitySchema> = {
@@ -195,14 +196,21 @@ export async function startIsolatedRemoteCapture(
 			} else if (method === "capability") {
 				const parsed = captureCapabilitySchema.safeParse(value);
 				if (!parsed.success) return;
-				capability = parsed.data;
+				capability =
+					mappingRejected && parsed.data.supported
+						? { supported: false, reason: "capture_source_read_only" }
+						: parsed.data;
 				if (!capability.supported) disableInput();
 				options.onInputCapabilityChange?.(capability.supported, capability.reason);
 			} else if (method === "capture-target") {
 				const parsed = captureTargetSchema.safeParse(value);
 				if (!parsed.success) return;
-				input.setCaptureTarget?.(parsed.data ?? undefined);
-				sendInputState();
+				mappingRejected = input.setCaptureTarget?.(parsed.data ?? undefined) === false;
+				if (mappingRejected && capability.supported) {
+					capability = { supported: false, reason: "capture_source_read_only" };
+					disableInput();
+					options.onInputCapabilityChange?.(false, capability.reason);
+				} else sendInputState();
 			} else if (method === "disable-input") disableInput();
 			else if (method === "input" && wantsInput && capability.supported) {
 				try {

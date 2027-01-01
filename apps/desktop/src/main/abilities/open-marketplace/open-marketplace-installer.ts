@@ -1,7 +1,8 @@
-import { chmodSync, cpSync, existsSync, mkdirSync, statSync } from "node:fs";
-import { mkdtemp, rename, rm } from "node:fs/promises";
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, renameSync, statSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { GitHubMarketplaceOrigin } from "../../../preload/api-types/abilities.js";
+import type { GitHubRepositoryOrigin } from "../../../preload/api-types/github-install.js";
 import type { InstalledSkill } from "../../skills/skill-service.js";
 import type { AbilityLifecycleLogContext } from "../ability-lifecycle-log.js";
 import type { MarketplaceAbilityManifest } from "./marketplace-schema.js";
@@ -20,7 +21,7 @@ export interface OpenMarketplaceInstallerDependencies {
 		slug: string,
 		version: string,
 		metadata: {
-			origin: GitHubMarketplaceOrigin;
+			origin: GitHubMarketplaceOrigin | GitHubRepositoryOrigin;
 			configVersion: number;
 			catalogId: string;
 			slug: string;
@@ -55,28 +56,51 @@ export async function installOpenMarketplaceAbility(
 	const sourceDir = join(snapshotRoot, ability.source.path);
 	validateSkillPackage(sourceDir, ability);
 
+	return installStagedSkill(ability, origin, dependencies, (target) =>
+		cpSync(sourceDir, target, { recursive: true, errorOnExist: true }),
+	);
+}
+
+export async function installStagedSkill(
+	ability: Pick<OpenMarketplaceSkillManifest, "slug" | "version" | "name" | "description" | "type" | "configVersion">,
+	origin: GitHubMarketplaceOrigin | GitHubRepositoryOrigin,
+	dependencies: OpenMarketplaceInstallerDependencies,
+	stage: (target: string) => void,
+	assertCurrent?: () => void,
+): Promise<void> {
+	const sourceId = origin.kind === "github-marketplace" ? origin.sourceId : undefined;
+	const catalogId =
+		origin.kind === "github-repository"
+			? `repository:${origin.repositoryId}:skill:${ability.slug}`
+			: `github:${sourceId ?? origin.repository}:skill:${ability.slug}`;
 	mkdirSync(dependencies.tmpBaseDir, { recursive: true });
 	const stagingParent = await mkdtemp(join(dependencies.tmpBaseDir, "open-ability-"));
 	const stagedDir = join(stagingParent, ability.slug);
 	const baseDir = dependencies.getBaseDir();
 	const destinationDir = join(baseDir, ability.slug);
 	const backupDir = join(stagingParent, `${ability.slug}.previous`);
-	const previousManifest = dependencies.readManifest();
-	const previousEntry = previousManifest[ability.slug];
+	let previousEntry: InstalledSkill | undefined;
 	let movedPrevious = false;
 	let installedNew = false;
+	let keepBackup = false;
 
 	try {
-		cpSync(sourceDir, stagedDir, { recursive: true, errorOnExist: true });
+		stage(stagedDir);
 		assertSafeSkillTree(stagedDir);
+		// Keep the final recheck, directory swap and manifest/ledger writes in one main-process turn.
+		dependencies.assertInstallableName(ability.slug);
+		assertCurrent?.();
+		const previousManifest = dependencies.readManifest();
+		previousEntry = previousManifest[ability.slug];
+		const target = lstatSync(destinationDir, { throwIfNoEntry: false });
+		if (target && !target.isDirectory()) throw new Error("Invalid skill destination");
 		mkdirSync(baseDir, { recursive: true });
 		ensureDirWritable(baseDir);
-		if (existsSync(destinationDir)) {
-			ensureDirWritable(destinationDir);
-			await rename(destinationDir, backupDir);
+		if (target) {
+			renameSync(destinationDir, backupDir);
 			movedPrevious = true;
 		}
-		await rename(stagedDir, destinationDir);
+		renameSync(stagedDir, destinationDir);
 		installedNew = true;
 
 		const installedAt = previousEntry?.installedAt ?? new Date().toISOString();
@@ -97,7 +121,7 @@ export async function installOpenMarketplaceAbility(
 		dependencies.recordInstall(ability.type, ability.slug, ability.version, {
 			origin,
 			configVersion: ability.configVersion,
-			catalogId: `github:${origin.sourceId ?? origin.repository}:${ability.type}:${ability.slug}`,
+			catalogId,
 			slug: ability.slug,
 		});
 		dependencies.recordEvent({
@@ -109,23 +133,33 @@ export async function installOpenMarketplaceAbility(
 				version: ability.version,
 				installMode: "marketplace",
 				artifactKind: "snapshot-source",
-				...(origin.sourceId ? { marketplaceSourceId: origin.sourceId } : {}),
-				marketplaceName: origin.marketplace,
-				marketplaceVersion: origin.marketplaceVersion,
+				...(sourceId ? { marketplaceSourceId: sourceId } : {}),
+				marketplaceName: origin.kind === "github-marketplace" ? origin.marketplace : origin.repository,
+				marketplaceVersion: origin.kind === "github-marketplace" ? origin.marketplaceVersion : origin.commit,
 				marketplaceRepository: origin.repository,
 				...(origin.ref ? { marketplaceRef: origin.ref } : {}),
 			},
 		});
 	} catch (error) {
 		try {
-			dependencies.writeManifest(previousManifest);
-			if (installedNew && existsSync(destinationDir)) await rm(destinationDir, { recursive: true, force: true });
-			if (movedPrevious && existsSync(backupDir)) await rename(backupDir, destinationDir);
+			if (installedNew && existsSync(destinationDir)) renameSync(destinationDir, stagedDir);
+			if (movedPrevious) renameSync(backupDir, destinationDir);
 		} catch {
-			// Preserve the original installation error; recovery is best effort.
+			// The staging area may now hold the only copy of the previous installation.
+			keepBackup = movedPrevious;
+		}
+		if (installedNew) {
+			try {
+				const current = { ...dependencies.readManifest() };
+				if (previousEntry) current[ability.slug] = previousEntry;
+				else delete current[ability.slug];
+				dependencies.writeManifest(current);
+			} catch {
+				// Keep the original installation failure even when manifest storage is unavailable.
+			}
 		}
 		throw error;
 	} finally {
-		await rm(stagingParent, { recursive: true, force: true });
+		if (!keepBackup) await rm(stagingParent, { recursive: true, force: true }).catch(() => undefined);
 	}
 }

@@ -80,3 +80,15 @@ describe("splitStableMarkdownBlocks", () => {
 		});
 	});
 });
+
+it("freezes a long prose prefix only at a full paragraph boundary and preserves footnote scope", () => {
+	const prose = `${"A sentence. ".repeat(200)}\n\n`;
+	expect(splitStableMarkdownBlocks(`${prose}Next`)).toEqual({ committed: [prose], tail: "Next" });
+	for (const text of [
+		`1. ${prose}2. next`,
+		`[ref] ${prose}[ref]: https://example.test`,
+		`${prose}~~~\ncode\n~~~\n\nNote[^1]\n\n[^1]: footnote`,
+	]) {
+		expect(splitStableMarkdownBlocks(text)).toEqual({ committed: [], tail: text });
+	}
+});

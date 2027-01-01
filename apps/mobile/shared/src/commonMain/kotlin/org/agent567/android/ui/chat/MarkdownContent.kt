@@ -176,11 +176,11 @@ fun MarkdownContent(
                     // scheduling and layout; it is not a measurement of Markdown parsing alone.
                     withFrameNanos { }; withFrameNanos { }
                     val elapsed = start.elapsedNow().inWholeMilliseconds
-                    delay(((elapsed * 2).coerceIn(60L, 300L) - elapsed).coerceAtLeast(0L))
+                    delay(replyBatchDelay(next.length, elapsed))
                 }
             }
         }
-        snapshot
+        if (source.startsWith(snapshot)) snapshot else source
     } else source
     val renderSource = remember(visibleSource) { replyMarkdownSource(visibleSource) }
     if (renderSource.isBlank()) return

@@ -51,6 +51,7 @@ import { createNodeKnowledgeRuntime, NodeTextFileStorage } from "@567agent/runti
 import { isSshProjectUri } from "@567agent/ssh-transport";
 import { getModePrompt } from "../agent-modes/index.js";
 import { createDesktopAgentObservability } from "../agent-observability/composition.js";
+import { getApplicationCacheService } from "../cache/application-cache-service.js";
 import {
 	DEFAULT_CONVERSATION_CWD,
 	DEFAULT_IM_CONVERSATION_CWD,
@@ -140,6 +141,7 @@ export function createDesktopRuntimeComposition(): DesktopRuntimeComposition {
 	const defaultResultArtifacts = createDesktopResultArtifactRuntime(getAgentDir());
 	const conversationCatalog = new DesktopRuntimeSessionCatalog({
 		resolveRoots: resolveDesktopRuntimeSessionRoots,
+		summaryCacheDirectory: getApplicationCacheService().namespace("session-summaries").rootDir,
 		artifactCleaner: {
 			async deleteSessionArtifacts(sessionId) {
 				await defaultResultArtifacts.sessionArtifactCleaner.deleteSessionArtifacts(sessionId);

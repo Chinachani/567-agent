@@ -30,6 +30,10 @@ export interface QuestionPanelLabels {
 	title: string;
 	questionTabLabel: (number: number) => string;
 	keyboardHint: string;
+	previous: string;
+	unanswered: string;
+	responseFailed: string;
+	progress: (current: number, total: number, answered: number) => string;
 	cancel: string;
 	/** 多题且未到最后一题时的主按钮文案。 */
 	next: string;
@@ -48,6 +52,6 @@ export interface QuestionPanelProps {
 
 export interface QuestionPanelViewProps extends QuestionPanelProps {
 	labels: QuestionPanelLabels;
-	onSubmitAnswers: (answers: Array<{ question: string; answers: string[] }>) => void;
-	onCancel: () => void;
+	onSubmitAnswers: (answers: Array<{ question: string; answers: string[] }>) => Promise<void> | void;
+	onCancel: () => Promise<void> | void;
 }

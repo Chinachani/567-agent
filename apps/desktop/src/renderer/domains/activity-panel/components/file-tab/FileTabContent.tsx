@@ -1,6 +1,7 @@
 import { FilesPanel } from "@domains/file-explorer/components/FilesPanel";
 import { FilePreviewView } from "@domains/file-preview/components/FilePreviewView";
 import { FileTabContentView } from "@vetta-org/theme-ui/activity";
+import { useActivityTabActivation } from "../../registry/activation-context";
 import { useFileTabContentModel } from "../../hooks/useFileTabContentModel";
 
 interface FileTabContentProps {
@@ -9,6 +10,7 @@ interface FileTabContentProps {
 
 export function FileTabContent({ cwd }: FileTabContentProps): JSX.Element {
 	const model = useFileTabContentModel();
+	const active = useActivityTabActivation();
 
 	return (
 		<FileTabContentView
@@ -27,7 +29,7 @@ export function FileTabContent({ cwd }: FileTabContentProps): JSX.Element {
 							onClose={model.closePreview}
 							canPrev={model.canPrev}
 							canNext={model.canNext}
-							enableKeyboard
+							enableKeyboard={active}
 							onToggleSidebar={model.toggleTree}
 							sidebarCollapsed={model.treeCollapsed}
 							onLocate={model.locate}

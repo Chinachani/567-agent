@@ -196,7 +196,7 @@ private class RemoteImeView(context: Context, private val direct: Boolean) : Vie
     var key: (String, Boolean) -> Unit = { _, _ -> }
     private var generation = 0
     private var opening = true
-    private val hardware = RemoteHardwareKeys { code, down ->
+    private val hardware = RemoteHardwareKeys(sendText = { commit(it) }) { code, down ->
         androidRemoteKeyCode(code)?.let { key(it, down) }
     }
 

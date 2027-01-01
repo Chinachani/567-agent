@@ -8,6 +8,8 @@ import type {
 } from "../../preload/api-types/abilities.js";
 import { discoveryQuerySchema, discoveryReferenceSchema } from "../../shared/mcp-discovery.js";
 import { readAbilityLedger, recordAbilityInstall } from "../abilities/ability-ledger.js";
+import { gitHubInstallHost } from "../abilities/github-install/github-install-production.js";
+import { GitHubInstallService } from "../abilities/github-install/github-install-service.js";
 import { DiscoverySearchHost } from "../abilities/open-marketplace/discovery-search-host.js";
 import { DEFAULT_MARKETPLACE_SOURCE_ID } from "../abilities/open-marketplace/official-marketplace-source.js";
 import { getOpenMarketplaceManager } from "../abilities/open-marketplace/open-marketplace-manager.js";
@@ -117,12 +119,25 @@ function parseMcpInstallMetadata(value: unknown): AbilityInstallMetadata | undef
 
 export function registerAbilitiesIpc(owner: WebContents): () => void {
 	const openMarketplace = getOpenMarketplaceManager(app.getVersion());
+	const github = new GitHubInstallService(gitHubInstallHost);
 	const searches = new DiscoverySearchHost(owner, (...args) => openMarketplace.searchDiscovery(...args));
 	const requestId = (value: unknown): string => {
 		if (typeof value !== "string" || !/^[A-Za-z0-9_-]{1,96}$/.test(value))
 			throw new Error("Invalid discovery request id");
 		return value;
 	};
+	ipcMain.handle("vetta:abilities:inspect-github", (event, id: unknown, address: unknown) => {
+		assertTrustedMainRenderer(event, owner);
+		return github.inspect(requestId(id), requireString(address, "address"));
+	});
+	ipcMain.handle("vetta:abilities:install-github", (event, id: unknown, key: unknown) => {
+		assertTrustedMainRenderer(event, owner);
+		return github.install(requestId(id), requireString(key, "key"));
+	});
+	ipcMain.handle("vetta:abilities:discard-github", (event, id: unknown) => {
+		assertTrustedMainRenderer(event, owner);
+		github.discard(requestId(id));
+	});
 	ipcMain.handle("vetta:abilities:search-discovery", (event, id: unknown, source: unknown, query: unknown) => {
 		assertTrustedMainRenderer(event, owner);
 		return searches.run(requestId(id), requireString(source, "sourceId"), discoveryQuerySchema.parse(query));
@@ -249,6 +264,10 @@ export function registerAbilitiesIpc(owner: WebContents): () => void {
 	return () => {
 		unsubscribeFromUpdates();
 		searches.dispose();
+		github.discard();
+		ipcMain.removeHandler("vetta:abilities:inspect-github");
+		ipcMain.removeHandler("vetta:abilities:install-github");
+		ipcMain.removeHandler("vetta:abilities:discard-github");
 		ipcMain.removeHandler("vetta:abilities:search-discovery");
 		ipcMain.removeHandler("vetta:abilities:cancel-discovery-search");
 		ipcMain.removeHandler("vetta:abilities:get-ledger");

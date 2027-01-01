@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { FakeRelay, RemoteConnection } from "@567agent/remote-control";
 import { describe, expect, it, vi } from "vitest";
 import zhMain from "../../shared/i18n/locales/zh/main.json";
+import type { DesktopVisibleConversation } from "../../shared/visible-conversation.js";
 import { getDesktopUserQuestionBroker } from "../conversations/user-question-broker.js";
 
 vi.mock("../logger.js", () => ({ getAppLogger: () => ({ info: () => {}, warn: () => {} }) }));
@@ -884,6 +885,61 @@ async function waitFor(predicate: () => boolean): Promise<void> {
 	throw new Error("condition was not met");
 }
 
+it("keeps interaction live during slow reads and discards the disconnected phone's backlog", async () => {
+	const relay = new FakeRelay();
+	const capabilities = { chat: true, sessionRead: true };
+	const mobile = new RemoteConnection(relay.createTransport("slow", "mobile"), {
+		role: "mobile",
+		deviceId: "phone",
+		deviceName: "Phone",
+		capabilities,
+	});
+	const desktop = new RemoteConnection(relay.createTransport("slow", "desktop"), {
+		role: "desktop",
+		deviceId: "pc",
+		deviceName: "PC",
+		capabilities,
+	});
+	let release!: () => void;
+	const gate = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	const read = vi.fn(async () => {
+		await gate;
+		return [];
+	});
+	const connector = new DesktopRemoteConnector(desktop, {
+		listSessions: read,
+		createSession: async () => ({ sessionId: "s" }),
+		openSession: async (sessionId) => ({ sessionId }),
+		prompt: async function* () {},
+		abort: async () => {},
+		resume: async () => {},
+		diagnostics: async () => ({}),
+	});
+	try {
+		await mobile.connect();
+		await connector.start();
+		const pending = Promise.allSettled(Array.from({ length: 20 }, () => mobile.request("session.list")));
+		await expect(mobile.request("session.context", { extensionMethod: "file.read" }, "s")).resolves.toMatchObject({
+			extensionError: { code: "busy", retryable: true, message: "remote.readsBusy" },
+		});
+		await expect(mobile.request("session.abort", {}, "s")).resolves.toEqual({ aborted: true });
+		expect(read).toHaveBeenCalledTimes(4);
+		await mobile.close();
+		expect((await pending).every((item) => item.status === "rejected")).toBe(true);
+		await mobile.connect();
+		await desktop.connect();
+		release();
+		await expect(mobile.request("session.list")).resolves.toMatchObject({ sessions: [] });
+		expect(read).toHaveBeenCalledTimes(5);
+	} finally {
+		release();
+		await connector.stop();
+		await mobile.close();
+	}
+});
+
 it("pushes only changed current-conversation facts through the paired event channel and stops with the connector", async () => {
 	vi.useFakeTimers();
 	const relay = new FakeRelay();
@@ -903,7 +959,8 @@ it("pushes only changed current-conversation facts through the paired event chan
 	mobile.onEvent((event) => {
 		if (event.type === "remote-event" && event.event.name === "device.status") facts.push(event.event.payload);
 	});
-	let current: import("../../shared/visible-conversation.js").DesktopVisibleConversation | null = null;
+	let current: DesktopVisibleConversation | null = null;
+	const readDeviceStatus = vi.fn(() => ({ activeConversation: current }));
 	const connector = new DesktopRemoteConnector(desktop, {
 		listSessions: async () => [],
 		createSession: async () => ({ sessionId: "s" }),
@@ -912,7 +969,7 @@ it("pushes only changed current-conversation facts through the paired event chan
 		abort: async () => {},
 		resume: async () => {},
 		diagnostics: async () => ({}),
-		readDeviceStatus: () => ({ activeConversation: current }),
+		readDeviceStatus,
 	});
 	try {
 		await mobile.connect();
@@ -925,9 +982,17 @@ it("pushes only changed current-conversation facts through the paired event chan
 		current = { ...current, status: "waiting" };
 		await vi.advanceTimersByTimeAsync(1000);
 		expect(facts.at(-1)).toEqual({ activeConversation: current });
+		await mobile.close();
+		readDeviceStatus.mockClear();
+		await vi.advanceTimersByTimeAsync(3000);
+		expect(readDeviceStatus).not.toHaveBeenCalled();
+		await mobile.connect();
+		await desktop.connect();
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(facts.at(-1)).toEqual({ activeConversation: current });
 		await connector.stop();
 		await vi.advanceTimersByTimeAsync(1000);
-		expect(facts).toHaveLength(3);
+		expect(facts).toHaveLength(4);
 	} finally {
 		await connector.stop();
 		await mobile.close();

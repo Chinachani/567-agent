@@ -1,7 +1,21 @@
 import { expect, it } from "vitest";
-import { normalizeScreenElements } from "./screen-elements.js";
+import { normalizeScreenElements, parseElementSnapshot } from "./screen-elements.js";
 
 const display = { x: 100, y: 50, width: 800, height: 500 };
+
+it("distinguishes an empty scan from absent or incomplete data and deduplicates matching controls", () => {
+	const button = { role: "button", name: "Next", x: 100, y: 60, width: 30, height: 40 };
+	expect(parseElementSnapshot({ elements: [], complete: true }, display)).toEqual({ elements: [], complete: true });
+	for (const raw of [null, [], { elements: [] }, { elements: [{}], complete: true }])
+		expect(parseElementSnapshot(raw, display)).toBeUndefined();
+	const snapshot = parseElementSnapshot(
+		{ elements: [button, button, { ...button, x: 300 }], complete: false },
+		display,
+		"Next",
+	);
+	expect(snapshot?.elements).toHaveLength(2);
+	expect(snapshot?.complete).toBe(false);
+});
 
 it("filters by accessible text and converts screen bounds to primary-display coordinates", () => {
 	const elements = normalizeScreenElements(

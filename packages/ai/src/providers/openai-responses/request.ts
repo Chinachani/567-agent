@@ -1,6 +1,7 @@
 import OpenAI from "openai";
 import type { ResponseCreateParamsStreaming } from "openai/resources/responses/responses.js";
 import type { Context, Model, Usage } from "../../types.js";
+import { responsesToolChoice } from "../../utils/function-tool.js";
 import { buildCopilotDynamicHeaders, hasCopilotVisionInput } from "../github-copilot-headers.js";
 import { resolveProviderMaxRetries } from "../retry-policy.js";
 import { sseHeaders } from "../sse.js";
@@ -58,6 +59,7 @@ export function buildOpenAIResponsesParams(
 	if (options?.temperature !== undefined) params.temperature = options.temperature;
 	if (options?.serviceTier !== undefined) params.service_tier = options.serviceTier;
 	if (context.tools) params.tools = convertResponsesTools(context.tools);
+	if (options?.toolChoice) params.tool_choice = responsesToolChoice(options.toolChoice);
 
 	if (model.reasoning) {
 		const effort = !options?.reasoningEffort || options.reasoningEffort === "off" ? "none" : options.reasoningEffort;

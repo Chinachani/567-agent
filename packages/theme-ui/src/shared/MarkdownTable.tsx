@@ -1,6 +1,17 @@
-import { Button } from "@vetta-org/ui";
+import { Button, Dialog, DialogContent, DialogTitle, DialogTrigger, DialogClose } from "@vetta-org/ui";
 import { readTableCells, toTsv } from "./markdown-table-clipboard";
-import { type CSSProperties, type JSX, type ReactNode, memo, useCallback, useEffect, useRef, useState } from "react";
+import {
+	type CSSProperties,
+	type JSX,
+	type ReactNode,
+	createContext,
+	useContext,
+	memo,
+	useCallback,
+	useEffect,
+	useRef,
+	useState,
+} from "react";
 
 /**
  * Markdown 表格的统一渲染壳。chat 气泡与 activity 预览共用同一份实现。
@@ -11,9 +22,21 @@ import { type CSSProperties, type JSX, type ReactNode, memo, useCallback, useEff
  * 自然宽度排布，容器宽度始终等于正文栏（与文字左右对齐），超出部分横向滚动。
  */
 
+export interface TableActions {
+	expand: string;
+	close: string;
+	pin: string;
+	unpin: string;
+}
+const ColumnPin = createContext<{
+	column?: number;
+	toggle: (column: number) => void;
+	labels: Pick<TableActions, "pin" | "unpin">;
+} | null>(null);
+
 export interface MarkdownTableProps {
 	children: ReactNode;
-	labels?: { copy: string; copied: string };
+	labels?: { copy: string; copied: string } & Partial<TableActions>;
 	/** 正文字号跟随宿主：chat 用 13px，activity 预览用 12px。 */
 	fontSizeClass?: string;
 }
@@ -72,6 +95,8 @@ function useOverflowState(scrollRef: React.RefObject<HTMLDivElement | null>): Ov
 		schedule();
 		const resizeObserver = new ResizeObserver(schedule);
 		resizeObserver.observe(scroll);
+		const table = scroll.querySelector("table");
+		if (table) resizeObserver.observe(table);
 		// 流式追加行会换掉 table 子树，尺寸变化不经过 ResizeObserver，靠 DOM 变更兜底。
 		const mutationObserver = new MutationObserver(schedule);
 		mutationObserver.observe(scroll, { childList: true, subtree: true, characterData: true });
@@ -105,6 +130,15 @@ export const MarkdownTable = memo(function MarkdownTable({
 }: MarkdownTableProps): JSX.Element {
 	const scrollRef = useRef<HTMLDivElement | null>(null);
 	const overflow = useOverflowState(scrollRef);
+	const [column, setColumn] = useState<number>();
+	const pin =
+		labels.pin && labels.unpin
+			? {
+					column,
+					toggle: (index: number) => setColumn((previous) => (previous === index ? undefined : index)),
+					labels: { pin: labels.pin, unpin: labels.unpin },
+				}
+			: null;
 	const [copied, setCopied] = useState(false);
 	const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 	const version = useRef(0);
@@ -132,8 +166,37 @@ export const MarkdownTable = memo(function MarkdownTable({
 	};
 
 	return (
-		<div className="my-3">
-			<div className="mb-1 flex justify-end">
+		<div className="my-3 min-w-0 max-w-full">
+			<div className="mb-1 flex flex-wrap justify-end gap-1">
+				{labels.expand && labels.close && (
+					<Dialog>
+						<DialogTrigger asChild>
+							<Button variant="ghost" size="sm">
+								<span aria-hidden className="icon-[solar--maximize-linear] size-3.5" />
+								{labels.expand}
+							</Button>
+						</DialogTrigger>
+						<DialogContent
+							showCloseButton={false}
+							aria-describedby={undefined}
+							className="w-fit max-w-[95vw] gap-2 p-4"
+						>
+							<div className="flex items-center justify-between gap-2">
+								<DialogTitle>{labels.expand}</DialogTitle>
+								<DialogClose asChild>
+									<Button size="sm" variant="ghost">
+										{labels.close}
+									</Button>
+								</DialogClose>
+							</div>
+							<div className="max-h-[80vh] min-w-0 overflow-auto">
+								<table className="md-table w-max min-w-full border-separate border-spacing-0 text-left text-[14px] [&_td]:max-w-[75ch] [&_th]:max-w-[75ch]">
+									{children}
+								</table>
+							</div>
+						</DialogContent>
+					</Dialog>
+				)}
 				<Button
 					variant="ghost"
 					size="sm"
@@ -149,29 +212,19 @@ export const MarkdownTable = memo(function MarkdownTable({
 			<div className="md-table-shadow-host relative" data-md-table-frame="">
 				<div
 					ref={scrollRef}
-					className="max-h-[70vh] overflow-auto overscroll-x-contain rounded-xl border border-border/60 bg-[color-mix(in_srgb,var(--foreground)_8%,var(--background))] dark:bg-muted p-[3px]"
+					className="max-h-[70vh] overflow-auto overscroll-x-contain"
 					style={{ boxShadow: overflowShadow(overflow) }}
 				>
-					<table
-						className={cn(
-							"md-table w-max min-w-full text-left",
-							// border-separate 是硬要求：collapse 模式下单元格的 border-radius 不生效，
-							// 而 tbody 的「浅色面板」圆角只能画在首行的首尾单元格上。
-							"border-separate border-spacing-0",
-							// tbody 面板：每个 td 自己铺底色，首行两角收圆，底部两角由容器的
-							// overflow + rounded-xl 裁掉。
-							"[&_tbody_tr:first-child>td]:border-t-0",
-							"[&_tbody_tr:first-child>td:first-child]:rounded-tl-[9px]",
-							"[&_tbody_tr:first-child>td:last-child]:rounded-tr-[9px]",
-							"[&_tbody_tr:last-child>td:first-child]:rounded-bl-[9px]",
-							"[&_tbody_tr:last-child>td:last-child]:rounded-br-[9px]",
-							// hover 提亮要压过 td 自己的底色，所以规则挂在表级选择器上。
-							"[&_tbody_tr:hover>td]:bg-accent",
-							fontSizeClass,
-						)}
-					>
-						{children}
-					</table>
+					<ColumnPin.Provider value={pin}>
+						<table
+							className={cn(
+								"md-table w-max min-w-full border-separate border-spacing-0 text-left",
+								fontSizeClass,
+							)}
+						>
+							{children}
+						</table>
+					</ColumnPin.Provider>
 				</div>
 			</div>
 		</div>
@@ -186,10 +239,6 @@ export function MarkdownTableBody({ children }: { children: ReactNode }): JSX.El
 	return <tbody>{children}</tbody>;
 }
 
-/**
- * 行只作结构：border-separate 下 tr 的背景会被 td 自己的底色盖住，
- * 因此底色、分隔线与 hover 全部由单元格承担（见 MarkdownTable 的表级规则）。
- */
 export function MarkdownTableRow({ children }: { children: ReactNode }): JSX.Element {
 	return <tr className="group/row">{children}</tr>;
 }
@@ -201,36 +250,57 @@ export function MarkdownTableRow({ children }: { children: ReactNode }): JSX.Ele
  *   长 URL、代码或其它无空格字段撑破单元格时提供断点，避免文字覆盖相邻列。
  * - `style` 必须透传：remark-gfm 把 `|---:|` 的对齐信息放在这里，丢了数字列就没法右对齐。
  */
-const CELL_CLASS =
-	"max-w-[34ch] px-4 py-2.5 align-middle first:pl-5 last:pr-5 [overflow-wrap:anywhere] [word-break:normal] [text-wrap:pretty]";
+const CELL_CLASS = "max-w-[34ch] px-3 py-2 align-top first:pl-1 last:pr-1 [overflow-wrap:anywhere] [word-break:normal]";
 
-export function MarkdownTableHeaderCell({
-	children,
-	style,
-}: {
+interface CellProps {
 	children: ReactNode;
 	style?: CSSProperties;
-}): JSX.Element {
+	column?: number;
+}
+
+export function MarkdownTableHeaderCell({ children, style, column }: CellProps): JSX.Element {
+	const pin = useContext(ColumnPin);
+	const pinned = column !== undefined && pin?.column === column;
 	return (
 		<th
 			style={style}
 			className={cn(
 				CELL_CLASS,
-				// -top-[3px] 抵消容器的 3px 内边距：表头吸顶时要贴住外框上边缘，
-				// 否则滚动内容会从它上方那条缝里穿过去。
-				"sticky -top-[3px] z-[1] whitespace-nowrap bg-[color-mix(in_srgb,var(--foreground)_8%,var(--background))] dark:bg-muted py-2.5 text-[12px] font-medium text-muted-foreground/80",
+				"sticky top-0 z-[2] whitespace-normal bg-background font-semibold text-foreground",
+				pinned && "left-0 z-[3] border-r border-border",
 			)}
 		>
 			{children}
+			{pin && column !== undefined && (
+				<Button
+					variant="ghost"
+					size="icon-xs"
+					aria-label={pinned ? pin.labels.unpin : pin.labels.pin}
+					aria-pressed={pinned}
+					onClick={() => pin.toggle(column)}
+				>
+					<span
+						aria-hidden
+						className={cn("icon-[solar--pin-linear] size-3.5", pinned ? "text-primary" : "text-muted-foreground")}
+					/>
+				</Button>
+			)}
 		</th>
 	);
 }
 
-export function MarkdownTableCell({ children, style }: { children: ReactNode; style?: CSSProperties }): JSX.Element {
+export function MarkdownTableCell({ children, style, column }: CellProps): JSX.Element {
+	const pin = useContext(ColumnPin);
 	return (
 		<td
 			style={style}
-			className={cn(CELL_CLASS, "border-t border-border bg-background text-foreground transition-colors")}
+			className={cn(
+				CELL_CLASS,
+				"border-t border-border/60 text-foreground",
+				column !== undefined &&
+					pin?.column === column &&
+					"sticky left-0 z-[1] border-r border-border bg-background",
+			)}
 		>
 			{children}
 		</td>

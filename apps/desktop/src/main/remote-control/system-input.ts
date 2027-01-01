@@ -1,12 +1,12 @@
 import { createRequire } from "node:module";
 import type { RemoteInputMessage } from "@567agent/remote-desktop";
-import { clipboard, systemPreferences } from "electron";
+import { clipboard, screen, systemPreferences } from "electron";
 import type * as Koffi from "koffi";
 import type { RemotePairingState } from "../../preload/api-types/remote-pairing.js";
 import { RemoteInputOwnership } from "../../shared/remote-input-ownership.js";
 import { getAppLogger } from "../logger.js";
 import { createWaylandInputAdapter, type WaylandInputTokens } from "./wayland-input.js";
-import { createX11MonitorReader, matchX11Primary } from "./x11-primary.js";
+import { createX11MonitorReader, matchX11Primary, resolveX11CaptureBounds } from "./x11-primary.js";
 
 export interface RemoteCaptureTarget {
 	readonly x: number;
@@ -24,7 +24,8 @@ export interface SystemInputAdapter {
 	readonly granted?: boolean;
 	readonly pointerMode?: "absolute" | "relative";
 	readonly unsupportedReason?: NonNullable<RemotePairingState["inputSupportReason"]>;
-	setCaptureTarget?(target: RemoteCaptureTarget | undefined): void;
+	/** A false result means this source must stay read-only. */
+	setCaptureTarget?(target: RemoteCaptureTarget | undefined): boolean;
 	onGrantedChange?(listener: (granted: boolean) => void): () => void;
 	setEnabled(enabled: boolean): void | Promise<void>;
 	apply(message: RemoteInputMessage): void;
@@ -66,10 +67,17 @@ export function createSystemInputAdapter(options: {
 		// to balance their injected downs even if the renderer/helper disappears first.
 		if (!adapter.supported || adapter.pointerMode === "relative") return adapter;
 		const pressed = new RemoteInputOwnership((event) => adapter.apply(event));
+		const setCaptureTarget = adapter.setCaptureTarget?.bind(adapter);
 		let enabled = options.enabled;
 		adapter.setEnabled(enabled);
 		return {
 			...adapter,
+			setCaptureTarget:
+				setCaptureTarget &&
+				((target) => {
+					pressed.release(0);
+					return setCaptureTarget(target);
+				}),
 			apply(event) {
 				if (enabled) pressed.apply(0, event);
 			},
@@ -331,6 +339,9 @@ function createLinuxX11InputAdapter(requireDelivery = false): SystemInputAdapter
 		"int XQueryPointer(void *, unsigned long, _Out_ unsigned long *, _Out_ unsigned long *, _Out_ int *, _Out_ int *, _Out_ int *, _Out_ int *, _Out_ unsigned int *)",
 	);
 	const root = x11.func("unsigned long XDefaultRootWindow(void *)");
+	const geometry = x11.func(
+		"int XGetGeometry(void *, unsigned long, _Out_ unsigned long *, _Out_ int *, _Out_ int *, _Out_ unsigned int *, _Out_ unsigned int *, _Out_ unsigned int *, _Out_ unsigned int *)",
+	);
 	const checkDelivery = (result: number) => {
 		if (!result && requireDelivery) throw new Error("X11 rejected input.");
 	};
@@ -342,11 +353,32 @@ function createLinuxX11InputAdapter(requireDelivery = false): SystemInputAdapter
 	let target: { primary: Electron.Display; displays: Electron.Display[] } | undefined;
 	let readMonitors: ReturnType<typeof createX11MonitorReader> | undefined;
 	let region: RemoteCaptureTarget | undefined;
+	let captureSelected = false;
 	const wheel = discreteWheel(1);
 	let enabled = true;
 	return {
 		supported: true,
 		pointerMode: "absolute",
+		setCaptureTarget(capture) {
+			captureSelected = true;
+			region = undefined;
+			if (!capture) return false;
+			const window = root(display);
+			const width = [0],
+				height = [0];
+			if (!geometry(display, window, [0], [0], [0], width, height, [0], [0])) return false;
+			region = resolveX11CaptureBounds(
+				capture,
+				screen.getPrimaryDisplay(),
+				screen.getAllDisplays(),
+				{ width: width[0], height: height[0] },
+				() => {
+					readMonitors ??= createX11MonitorReader(koffi);
+					return readMonitors(display, window);
+				},
+			);
+			return region !== undefined;
+		},
 		selectPrimaryDisplay(primary, displays) {
 			target = displays.length > 1 ? { primary, displays } : undefined;
 			region = undefined;
@@ -374,7 +406,7 @@ function createLinuxX11InputAdapter(requireDelivery = false): SystemInputAdapter
 			if (!value) XFlush(display);
 		},
 		apply(message) {
-			if (!enabled) return;
+			if (!enabled || (captureSelected && !region)) return;
 			if (message.type === "pointer.move" || message.type === "pointer.button") {
 				const screen = XDefaultScreen(display);
 				if (target && !region) throw new Error("Unknown X11 primary monitor.");

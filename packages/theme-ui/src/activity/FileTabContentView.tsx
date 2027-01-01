@@ -24,15 +24,15 @@ export function FileTabContentView({
 	preview,
 }: FileTabContentViewProps): JSX.Element {
 	return (
-		<div className="flex h-full min-h-0 w-full flex-1 overflow-hidden">
+		<div className="@container/files flex h-full min-h-0 w-full flex-1 overflow-hidden">
 			{showTree && (
 				<div
 					className={
 						showPreview
-							? "relative flex h-full min-h-0 shrink-0 flex-col overflow-hidden border-r border-border/50"
+							? "relative hidden h-full min-h-0 shrink-0 flex-col overflow-hidden border-r border-border/50 @min-[520px]/files:flex"
 							: "flex h-full min-h-0 flex-1 flex-col overflow-hidden"
 					}
-					style={showPreview ? { width: treeWidth } : undefined}
+					style={showPreview ? { width: treeWidth, maxWidth: "45%" } : undefined}
 				>
 					<div className="flex min-h-0 flex-1 flex-col overflow-hidden">{tree}</div>
 					{showPreview && <ResizeHandle side="right" onResize={onTreeResize} />}

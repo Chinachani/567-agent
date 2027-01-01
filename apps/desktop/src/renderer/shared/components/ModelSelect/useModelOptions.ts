@@ -3,8 +3,8 @@ import { isDrawingProvider } from "@shared/lib/chat-model";
 import { localModelsConfigAtom, remoteProvidersAtom } from "@shared/store/atoms";
 import { modelCatalog } from "@shared/store/model-catalog";
 import { selectableDefaultModelAtom } from "@shared/store/model-catalog-atoms";
-import { useAtomValue } from "jotai";
-import { useCallback, useEffect, useMemo } from "react";
+import { atom, useAtomValue } from "jotai";
+import { useEffect } from "react";
 import { modelOutputKind } from "../../../../shared/model-output-kind";
 
 export interface ModelOption {
@@ -104,68 +104,55 @@ export interface UseModelOptionsResult {
  * 保存本地 provider）会立刻反映到所有已挂载的选择器上，无需重启应用。
  */
 export function useModelOptions(): UseModelOptionsResult {
-	const remoteProviders = useAtomValue(remoteProvidersAtom);
-	const config = useAtomValue(localModelsConfigAtom);
-
 	// 挂载即校验一次；TTL 内命中缓存不会真的打接口，所以多个选择器同时挂载也只有一次请求。
 	useEffect(() => {
 		void modelCatalog.revalidate();
 	}, []);
+	return useAtomValue(modelOptionsAtom);
+}
 
-	const localModels = useMemo(() => (config ? flattenModels(config) : []), [config]);
-	const remoteModels = useMemo(
-		() =>
-			Object.keys(remoteProviders).length > 0
-				? flattenModels({ providers: remoteProviders as ModelsConfigData["providers"] }, true).filter(
-						(model) => !config?.providers[model.provider]?.disabled,
-					)
-				: [],
-		[remoteProviders, config],
+// Share each projection across all pickers in the store. Changing one source only re-parses that source.
+const localOptionsAtom = atom((get) => {
+	const config = get(localModelsConfigAtom);
+	return config ? flattenModels(config) : [];
+});
+const remoteOptionsAtom = atom((get) =>
+	flattenModels({ providers: get(remoteProvidersAtom) as ModelsConfigData["providers"] }, true),
+);
+const modelOptionsAtom = atom<UseModelOptionsResult>((get) => {
+	const config = get(localModelsConfigAtom);
+	const remote = get(remoteProvidersAtom) as ModelsConfigData["providers"];
+	const localModels = get(localOptionsAtom);
+	const localKeys = new Set(localModels.map((model) => model.key));
+	const merged = [
+		...localModels,
+		...get(remoteOptionsAtom).filter(
+			(model) => !config?.providers[model.provider]?.disabled && !localKeys.has(model.key),
+		),
+	];
+	const nonChatKeys = new Set(
+		merged.filter((model) => model.imageOnly || model.retrievalOnly).map((model) => model.key),
 	);
-
-	const merged = useMemo(() => {
-		const localKeys = new Set(localModels.map((m) => m.key));
-		return [...localModels, ...remoteModels.filter((m) => !localKeys.has(m.key))];
-	}, [localModels, remoteModels]);
-	const nonChatKeys = useMemo(
-		() => new Set(merged.filter((model) => model.imageOnly || model.retrievalOnly).map((model) => model.key)),
-		[merged],
-	);
-	const options = useMemo(() => merged.filter((model) => !nonChatKeys.has(model.key)), [merged, nonChatKeys]);
-
-	const grouped = useMemo(() => {
-		const groups = new Map<string, ModelOption[]>();
-		for (const m of options) {
-			const list = groups.get(m.provider) ?? [];
-			list.push(m);
-			groups.set(m.provider, list);
-		}
-		return groups;
-	}, [options]);
-
-	const iconFor = useCallback(
-		(provider: string): string | undefined => {
-			const local = config?.providers[provider] as { icon?: string } | undefined;
-			const remote = (remoteProviders as Record<string, { icon?: string }>)[provider];
-			return local?.icon ?? remote?.icon;
-		},
-		[config, remoteProviders],
-	);
-
-	const labelFor = useCallback(
-		(provider: string): string => {
-			const local = config?.providers[provider] as { displayName?: string } | undefined;
-			const remote = (remoteProviders as Record<string, { displayName?: string }>)[provider];
-			const label = local?.displayName || remote?.displayName;
+	const options = merged.filter((model) => !nonChatKeys.has(model.key));
+	const grouped = new Map<string, ModelOption[]>();
+	for (const model of options) {
+		const list = grouped.get(model.provider) ?? [];
+		list.push(model);
+		grouped.set(model.provider, list);
+	}
+	return {
+		config,
+		options,
+		nonChatKeys,
+		grouped,
+		defaultKey: get(selectableDefaultModelAtom) ?? undefined,
+		iconFor: (provider) => config?.providers[provider]?.icon ?? remote[provider]?.icon,
+		labelFor(provider) {
+			const label = config?.providers[provider]?.displayName || remote[provider]?.displayName;
 			if (provider === "agent567-go" || provider === "vetta-go") {
 				if (!label || /^vetta[ -]go$/i.test(label.trim())) return "567 Agent Go";
 			}
 			return label || provider;
 		},
-		[config, remoteProviders],
-	);
-
-	const defaultKey = useAtomValue(selectableDefaultModelAtom) ?? undefined;
-
-	return { config, options, nonChatKeys, grouped, defaultKey, iconFor, labelFor };
-}
+	};
+});

@@ -76,6 +76,52 @@ async function fetchCatalog(): Promise<ModelsDevCatalog> {
 }
 
 describe("models.dev 目录", () => {
+	it("fetches a complete replacement when the cached validator has no usable models", async () => {
+		const empty = { ...(await fetchCatalog()), providers: { claude: {} }, etag: '"empty"' };
+		expect(isCatalogFresh(empty, NOW)).toBe(false);
+		const result = await fetchModelsDevCatalog(
+			async (_url, init) => {
+				expect(init?.headers).not.toHaveProperty("If-None-Match");
+				return Response.json(RAW_API_JSON);
+			},
+			NOW,
+			undefined,
+			empty,
+		);
+		expect(isCatalogUsable(result)).toBe(true);
+	});
+
+	it("reuses a validated catalog on 304, renews freshness and clears old validators on replacement", async () => {
+		const modified = "Tue, 21 Jul 2026 12:00:00 GMT";
+		const first = await fetchModelsDevCatalog(
+			async () =>
+				Response.json(RAW_API_JSON, {
+					headers: { ETag: 'W/"catalog-v1"', "Last-Modified": modified },
+				}),
+			NOW,
+		);
+		const updated = await fetchModelsDevCatalog(
+			async (_url, init) => {
+				expect(init?.headers).toMatchObject({ "If-None-Match": 'W/"catalog-v1"', "If-Modified-Since": modified });
+				return new Response(null, { status: 304 });
+			},
+			NOW + CATALOG_TTL_MS,
+			undefined,
+			first,
+		);
+		expect(updated.providers).toBe(first.providers);
+		expect(isCatalogFresh(updated, NOW + CATALOG_TTL_MS)).toBe(true);
+		const replacement = await fetchModelsDevCatalog(async () => Response.json(RAW_API_JSON), NOW, undefined, updated);
+		expect(replacement.etag).toBeUndefined();
+		expect(replacement.lastModified).toBeUndefined();
+		await expect(
+			fetchModelsDevCatalog(async () => new Response(null, { status: 304 }), NOW, undefined, replacement),
+		).rejects.toThrow(/304/);
+		await expect(fetchModelsDevCatalog(async () => Response.json({}), NOW, undefined, updated)).rejects.toThrow(
+			/Empty/,
+		);
+	});
+
 	it("被同档位新一代取代的模型不进目录", async () => {
 		const catalog = buildCatalog(
 			{

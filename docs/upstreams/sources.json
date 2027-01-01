@@ -5,7 +5,7 @@
 			"repository": "openvetta/open-vetta",
 			"ref": "main",
 			"pinned": "8c8c39a55c709fd43ab72c367ce070fdc5d35634",
-			"reviewed": "1c5552d7ed6f5c100fe39db92009cb59df5ec97d",
+			"reviewed": "d967c83facc77d5e6457dd2883b8fc462252ed31",
 			"purpose": "OpenVetta compatibility upstream",
 			"highValuePaths": [
 				"packages/ai/src/",
@@ -53,7 +53,7 @@
 			"repository": "KettuAI/Kettu",
 			"ref": "main",
 			"pinned": "daffe16cf3e4e81280c708ec1a1e2c7722f9034d",
-			"reviewed": "3dcbb083bb747ccd4ef57eda92e5eb0f00c2a66b",
+			"reviewed": "6073550c93e2ba4f1b87ed13b4b4338a9f74642b",
 			"purpose": "External agent protocols, session catalogs, and delivery recovery audit upstream",
 			"highValuePaths": ["src/agent-host/", "src/main/", "src/terminal-host/", "src/shared/", "docs/"]
 		},
@@ -62,7 +62,7 @@
 			"repository": "yetone/magpie",
 			"ref": "main",
 			"pinned": "0d898421d44e556b4162046aae2bfd199f90055d",
-			"reviewed": "04e9d538c56d51efde0cff4a4111a3719db81776",
+			"reviewed": "ff6094cf53cab5c681cae19eea56d701cefbd6c3",
 			"purpose": "Local agent session discovery, message details, and usage pricing audit upstream",
 			"highValuePaths": [
 				"internal/sessions/",
@@ -83,7 +83,7 @@
 			"repository": "rustdesk/rustdesk",
 			"ref": "master",
 			"pinned": "669cb8ac62aa20d3626395877d7dd0357aec7ed2",
-			"reviewed": "3d0d3fe01808a65e66735f472365967d047827c7",
+			"reviewed": "0e8cfbf58014652b21589ca1d21eb95dd99fd469",
 			"purpose": "Remote desktop input, keyboard and session recovery audit upstream",
 			"highValuePaths": [
 				"flutter/lib/mobile/",
@@ -99,7 +99,7 @@
 			"repository": "walidboulanouar/freefall",
 			"ref": "main",
 			"pinned": "4ddb9ab5ba59b7576f63ae4d8a7423344bd25bee",
-			"reviewed": "97f98bf46f8c0a16b076d06df7ee9cda64954deb",
+			"reviewed": "fa158a33c32015ba89e0bc81e23e38678ca09824",
 			"purpose": "Screen observation, UI automation, local input safety, and computer-use audit upstream",
 			"highValuePaths": [
 				"clients/core/",

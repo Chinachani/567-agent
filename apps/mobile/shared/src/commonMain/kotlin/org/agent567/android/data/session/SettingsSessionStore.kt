@@ -1110,6 +1110,7 @@ private data class TokenUsageDto(
     val promptTokens: Int? = null,
     val completionTokens: Int? = null,
     val totalTokens: Int? = null,
+    val cachedTokens: Int? = null,
 )
 
 @Serializable
@@ -1260,7 +1261,7 @@ private fun MessageDto.toDomain() =
                 textOffset = it.textOffset,
             )
         },
-        usage = usage?.let { TokenUsage(it.promptTokens, it.completionTokens, it.totalTokens) },
+        usage = usage?.let { TokenUsage(it.promptTokens, it.completionTokens, it.totalTokens, it.cachedTokens) },
         contextPercent = contextPercent,
         pendingQuestion = pendingQuestion?.toDomain(),
         sources = org.agent567.android.core.model.normalizeChatSources(sources),
@@ -1308,7 +1309,7 @@ private fun LocalMessage.toDto() =
                 textOffset = it.textOffset,
             )
         },
-        usage = usage?.let { TokenUsageDto(it.promptTokens, it.completionTokens, it.totalTokens) },
+        usage = usage?.let { TokenUsageDto(it.promptTokens, it.completionTokens, it.totalTokens, it.cachedTokens) },
         contextPercent = contextPercent,
         // A permission prompt is connection-scoped and must come back from the desktop after reconnect.
         pendingQuestion = pendingQuestion?.takeUnless { it.isSandboxApproval }?.toDto(),

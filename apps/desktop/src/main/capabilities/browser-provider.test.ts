@@ -25,6 +25,37 @@ function service(overrides: Partial<BrowserCapabilityService> = {}): BrowserCapa
 }
 
 describe("desktop browser capability provider", () => {
+	it("closes a late attach when cancellation discards it before the adapter can claim it", async () => {
+		const hub = new CapabilityHub();
+		const controller = new AbortController();
+		const browser = service({
+			createSession: async () => {
+				controller.abort();
+				return {
+					id: "late",
+					source: "attach",
+					profile: { type: "ephemeral" },
+					headed: true,
+					status: "ready",
+					createdAt: 1,
+				};
+			},
+		});
+		const registration = registerDesktopBrowserProvider(hub.foundation, browser);
+		try {
+			await expect(
+				hub.invoke(
+					FOUNDATION_BROWSER_CAPABILITIES.SESSION_CREATE,
+					{ namespace: "publisher", source: "attach", allowedHosts: ["example.com"] },
+					{ signal: controller.signal, traceId: "late-attach" },
+				),
+			).rejects.toMatchObject({ code: CAPABILITY_ERROR_CODES.ABORTED });
+			expect(browser.closeSession).toHaveBeenCalledWith({ namespace: "publisher", sessionId: "late" });
+		} finally {
+			registration.dispose();
+		}
+	});
+
 	it("registers the runtime query and forwards structured input", async () => {
 		const hub = new CapabilityHub();
 		const browser = service();

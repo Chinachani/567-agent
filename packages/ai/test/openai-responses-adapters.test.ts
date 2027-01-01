@@ -241,6 +241,23 @@ for (const fixture of fixtures) {
 			expect(JSON.parse(transport.requests[0]?.body ?? "{}")).toMatchObject({ stream: true });
 		});
 
+		it("counts a relay's top-level cached tokens once when detail is omitted", async () => {
+			const frames = textEvents();
+			const final = frames.at(-1) as { response: { usage: Record<string, unknown> } };
+			delete final.response.usage.input_tokens_details;
+			final.response.usage.cached_tokens = 2;
+			const transport = createProviderTestTransport([responsesSse(frames)]);
+			const stream = await fixture.stream(transport.fetch);
+			await collectEvents(stream.events);
+			expect((await stream.result).usage).toMatchObject({
+				input: 1,
+				cacheRead: 2,
+				output: 2,
+				totalTokens: 5,
+				cacheUsageReporting: "read-only",
+			});
+		});
+
 		it("streams tool arguments and returns toolUse", async () => {
 			const transport = createProviderTestTransport([responsesSse(toolEvents())]);
 			const response = await fixture.stream(transport.fetch);

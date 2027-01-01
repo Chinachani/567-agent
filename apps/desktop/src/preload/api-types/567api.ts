@@ -57,10 +57,10 @@ export interface Api567ModelSyncResult {
 
 export interface Api567Api extends DeviceGrantApi {
 	accountCenter(input: CenterRequest): Promise<CenterResult>;
-	getLocalUsageLog(): Promise<LocalUsageSnapshot>;
+	getLocalUsageLog(refresh?: boolean): Promise<LocalUsageSnapshot>;
 	getLocalUsageCallDetail(id: string): Promise<LocalUsageCallDetail | null>;
 	getSiteUsage(query: SiteUsageQuery): Promise<Api567SiteUsage>;
-	getBilledUsage(): Promise<Api567BilledSnapshot>;
+	getBilledUsage(year?: number): Promise<Api567BilledSnapshot>;
 	refreshServiceRoutes(force?: boolean): Promise<Api567RouteCatalog>;
 	probeServiceRoute(route: Api567RouteId, requestId: string): Promise<Api567RouteProbe>;
 	selectServiceRoute(route: Api567RouteId, requestId: string): Promise<Api567RouteProbe>;

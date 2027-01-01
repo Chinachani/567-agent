@@ -1,5 +1,5 @@
 import { createFileExplorerVisibility } from "@shared/lib/file-explorer-preferences";
-import { isSubPath, pathBasename, pathDirname, pathJoin } from "@shared/lib/utils";
+import { isSubPath, pathDirname, pathJoin } from "@shared/lib/utils";
 import {
 	activeSessionAtom,
 	expandedDirsAtom,
@@ -133,48 +133,18 @@ export function useFileTree(cwdOverride?: string | null) {
 		[setCache, setExpandedDirs],
 	);
 
-	const moveEntry = useCallback(
-		async (srcPath: string, destDir: string) => {
-			const name = pathBasename(srcPath);
-			const srcParent = pathDirname(srcPath);
-			if (srcParent === destDir) return;
-
-			// Optimistic update
-			setCache((prev) => {
-				const next = new Map(prev);
-				const srcEntries = next.get(srcParent);
-				const movedEntry = srcEntries?.find((e) => e.path === srcPath);
-				if (srcEntries) {
-					next.set(
-						srcParent,
-						srcEntries.filter((e) => e.path !== srcPath),
-					);
-				}
-				if (movedEntry) {
-					const destEntries = next.get(destDir) ?? [];
-					const updated: FsEntry = { ...movedEntry, path: pathJoin(destDir, name) };
-					next.set(
-						destDir,
-						[...destEntries, updated].sort((a, b) => {
-							if (a.isDirectory !== b.isDirectory) return a.isDirectory ? -1 : 1;
-							return a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
-						}),
-					);
-				}
-				return next;
-			});
-
-			try {
-				await window.agent567.fs.move(srcPath, destDir);
-				emitPluginFileExplorerFilesChanged([{ type: "moved", oldPath: srcPath, path: pathJoin(destDir, name) }]);
-			} catch (err) {
-				console.error("Move failed, refreshing:", err);
-				// Rollback by reloading both directories
-				await Promise.allSettled([loadDir(srcParent), loadDir(destDir)]);
-				throw err;
-			}
+	const refreshMoves = useCallback(
+		async (moves: readonly { from: string; to: string }[]) => {
+			if (!moves.length) return;
+			emitPluginFileExplorerFilesChanged(moves.map(({ from, to }) => ({ type: "moved", oldPath: from, path: to })));
+			if (prevCwdRef.current !== rootCwd) return;
+			const stale = (path: string) => moves.some(({ from }) => isSubPath(path, from));
+			setCache((prev) => new Map([...prev].filter(([path]) => !stale(path))));
+			setExpandedDirs((prev) => new Set([...prev].filter((path) => !stale(path))));
+			const directories = new Set(moves.flatMap(({ from, to }) => [pathDirname(from), pathDirname(to)]));
+			await Promise.all([...directories].map(loadDir));
 		},
-		[setCache, loadDir],
+		[loadDir, rootCwd, setCache, setExpandedDirs],
 	);
 
 	const refreshDir = useCallback(
@@ -284,7 +254,7 @@ export function useFileTree(cwdOverride?: string | null) {
 		collapseAll,
 		renameEntry,
 		deleteEntry,
-		moveEntry,
+		refreshMoves,
 		refreshDir,
 		revealPath,
 	};

@@ -24,6 +24,27 @@ const context: Context = {
 afterEach(() => vi.useRealTimers());
 
 describe("openai-completions relay compatibility", () => {
+	it.each([
+		[{ cached_tokens: 6 }, 6],
+		[{ prompt_cache_hit_tokens: 4 }, 4],
+		[{ prompt_tokens_details: { cached_tokens: 0 }, cached_tokens: 6 }, 0],
+		[{ cached_tokens: 12 }, undefined],
+		[{ cached_tokens: -4 }, undefined],
+	] as const)("counts cache reads once for relay usage %j", async (reported, expected) => {
+		const usage = { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12, ...reported };
+		const transport = createProviderTestTransport([
+			relaySse([{ ...relayChunk({ content: "hello" }, "stop"), usage }]),
+		]);
+		const result = await streamSimple(relayModel(), context, relayOptions(transport.fetch)).result();
+		expect(result.usage).toMatchObject({
+			input: 10 - (expected ?? 0),
+			output: 2,
+			cacheRead: expected ?? 0,
+			totalTokens: 12,
+			cacheUsageReporting: expected === undefined ? "unavailable" : "read-only",
+		});
+	});
+
 	it("asks a content-negotiating relay for streaming replies across turns and retries", async () => {
 		const requests = Array.from({ length: 3 }, () => ({ headers }: { headers: Headers }, index: number) => {
 			if (headers.get("accept") !== "text/event-stream") return jsonResponse({ choices: [] });

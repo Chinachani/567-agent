@@ -11,10 +11,15 @@ export function findPluginPackagePath(argv: readonly string[]): string | undefin
 	return argv.find(isPluginPackagePath);
 }
 
+interface InspectedPackage {
+	readonly archive: Buffer;
+	readonly manifest: PluginManifest;
+}
+
 export interface PluginPackageOpenDependencies {
-	inspect(filePath: string): Promise<PluginManifest>;
+	inspect(filePath: string): Promise<InspectedPackage>;
 	confirm(filePath: string, manifest: PluginManifest): Promise<boolean>;
-	install(filePath: string, manifest: PluginManifest): Promise<InstalledPlugin>;
+	install(filePath: string, inspected: InspectedPackage): Promise<InstalledPlugin>;
 	notifyInstalled(plugin: InstalledPlugin): Promise<void>;
 	notifyError(filePath: string, error: unknown, manifest?: PluginManifest): Promise<void>;
 	revealApp(): void;
@@ -61,9 +66,10 @@ export class PluginPackageOpenService {
 		this.dependencies.revealApp();
 		let manifest: PluginManifest | undefined;
 		try {
-			manifest = await this.dependencies.inspect(filePath);
+			const inspected = await this.dependencies.inspect(filePath);
+			manifest = inspected.manifest;
 			if (!(await this.dependencies.confirm(filePath, manifest))) return;
-			const installed = await this.dependencies.install(filePath, manifest);
+			const installed = await this.dependencies.install(filePath, inspected);
 			await this.dependencies.notifyInstalled(installed);
 		} catch (error) {
 			await this.dependencies.notifyError(filePath, error, manifest);

@@ -73,6 +73,7 @@ export interface CodingAgentMcpPromptState {
 	readonly tools: readonly {
 		readonly name: string;
 		readonly description: string;
+		readonly pinned?: boolean;
 	}[];
 	readonly deferred: boolean;
 }
@@ -362,7 +363,7 @@ export class CodingAgentModelCallFrameComposer implements ModelCallFrameComposer
 				toolDescriptions: Object.fromEntries([...availableTools].map(([name, tool]) => [name, tool.description])),
 				...(mcpPromptState
 					? {
-							mcpTools: mcpPromptState.tools.map(({ name, description }) => ({ name, description })),
+							mcpTools: mcpPromptState.tools.filter((tool) => availableTools.has(tool.name)),
 							mcpDeferred: mcpPromptState.deferred,
 						}
 					: {}),

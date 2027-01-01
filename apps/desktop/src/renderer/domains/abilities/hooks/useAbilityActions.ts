@@ -13,6 +13,7 @@ import { useCallback, useMemo, useRef, useState } from "react";
 import type { McpSettingsModel } from "../../settings/components/useMcpSettingsModel";
 import { createMarketMcpPreset } from "../lib/build-ability-items";
 import { type InstallOutcome, installSelectedBundleMembers } from "../lib/install-bundle-members";
+import { changeSet } from "../lib/plugin-change-set";
 import type {
 	AbilityItem,
 	AbilityOperation,
@@ -36,16 +37,6 @@ export function isPluginLifecycleAbortError(error: unknown): boolean {
 		if ((error as { name?: unknown }).name === "AbortError") return true;
 	}
 	return ipcErrorMessage(error).toLowerCase().includes("operation was aborted");
-}
-
-function changeSet<T extends string>(previous: readonly T[], next: readonly T[]): PluginChangeSet<T> {
-	const before = new Set(previous);
-	const after = new Set(next);
-	return {
-		added: next.filter((value) => !before.has(value)),
-		removed: previous.filter((value) => !after.has(value)),
-		retained: next.filter((value) => before.has(value)),
-	};
 }
 
 function hasChanges<T extends string>(changes: PluginChangeSet<T>): boolean {
@@ -295,6 +286,7 @@ export function useAbilityActions({
 			const market = item.market as (MarketAbility & { configVersion?: number }) | undefined;
 			const installOptions = market
 				? {
+						expectedServer: item.installed ? mcp.config?.mcpServers[item.serverName] : undefined,
 						abilityVersion: market.version,
 						...(item.origin ? { origin: item.origin } : {}),
 						...(market.configVersion ? { configVersion: market.configVersion } : {}),

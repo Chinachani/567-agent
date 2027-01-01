@@ -1,13 +1,17 @@
-import { dirname, relative, resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import type { ProjectInfo, RuntimeSessionCatalog, SessionHistoryInfo } from "@567agent/runtime-core";
 import {
 	FileConversationRuntimeSessionCatalog,
 	type FileConversationRuntimeSessionCatalogOptions,
 	type RuntimeConversationSessionRoot,
 } from "@567agent/runtime-node/conversation";
+import { normalizeProjectCwd } from "@567agent/ssh-transport";
 
 export interface DesktopRuntimeSessionCatalogOptions
-	extends Pick<FileConversationRuntimeSessionCatalogOptions, "artifactCleaner" | "ownershipManager"> {
+	extends Pick<
+		FileConversationRuntimeSessionCatalogOptions,
+		"artifactCleaner" | "ownershipManager" | "summaryCacheDirectory"
+	> {
 	readonly resolveRoots: () => readonly RuntimeConversationSessionRoot[];
 }
 
@@ -21,10 +25,7 @@ export class DesktopRuntimeSessionCatalog implements RuntimeSessionCatalog {
 	private readonly catalog: FileConversationRuntimeSessionCatalog;
 
 	constructor(private readonly options: DesktopRuntimeSessionCatalogOptions) {
-		this.catalog = new FileConversationRuntimeSessionCatalog({
-			artifactCleaner: options.artifactCleaner,
-			ownershipManager: options.ownershipManager,
-		});
+		this.catalog = new FileConversationRuntimeSessionCatalog(options);
 	}
 
 	ownsSession(sessionPath: string): Promise<boolean> {
@@ -44,7 +45,7 @@ export class DesktopRuntimeSessionCatalog implements RuntimeSessionCatalog {
 	 * 是动态的，缺省并集必须基于**当前**已注册的 root。
 	 */
 	listSessions(cwd: string, sessionDir?: string): Promise<readonly SessionHistoryInfo[]> {
-		return this.catalogForCurrentRoots().listSessions(cwd, sessionDir);
+		return this.catalogForCurrentRoots().listSessions(normalizeProjectCwd(cwd, resolve), sessionDir);
 	}
 
 	renameSession(sessionPath: string, name: string): Promise<void> {
@@ -57,9 +58,8 @@ export class DesktopRuntimeSessionCatalog implements RuntimeSessionCatalog {
 
 	private catalogForCurrentRoots(): FileConversationRuntimeSessionCatalog {
 		return new FileConversationRuntimeSessionCatalog({
+			...this.options,
 			roots: deduplicateRoots(this.options.resolveRoots()),
-			artifactCleaner: this.options.artifactCleaner,
-			ownershipManager: this.options.ownershipManager,
 		});
 	}
 }
@@ -99,10 +99,9 @@ export function isSessionPathInDirectory(sessionPath: string, sessionDir: string
 function deduplicateRoots(roots: readonly RuntimeConversationSessionRoot[]): RuntimeConversationSessionRoot[] {
 	const unique = new Map<string, RuntimeConversationSessionRoot>();
 	for (const root of roots) {
-		const cwd = resolve(root.cwd);
+		const cwd = normalizeProjectCwd(root.cwd, resolve);
 		const sessionDir = resolve(root.sessionDir);
-		const relativeSessionDir = relative(cwd, sessionDir);
-		const key = `${cwd}\0${relativeSessionDir}`;
+		const key = `${cwd}\0${sessionDir}`;
 		unique.set(key, { cwd, sessionDir });
 	}
 	return [...unique.values()];

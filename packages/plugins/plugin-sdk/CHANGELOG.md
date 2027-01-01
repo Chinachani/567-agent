@@ -4,6 +4,10 @@ All notable changes to `@vetta-org/plugin-sdk` are documented in this file.
 
 ## [Unreleased]
 
+- 567 Agent 2.0.3 会在停用和卸载时给旧实例留出最长 5 秒的私有文件保存时间，避免清理函数丢失最后一次状态。撤权和重新启用立即生效。
+
+- CLI 0.1.9 新建的插件工程可用版本标签发布到 GitHub Release。为方便用户在安装包中查看使用说明，构建工具 0.2.6 会附上根目录 README 及语言版本。已有工程可沿用原构建流程。
+
 - npm 分发清单支持 `agent567` 字段和 `.567plugin` 归档。兼容旧 `vetta` 字段，拒绝同时声明两套元数据。
 
 - Official external-agent integrations can call `agentBridge.assertSendReady()` before presenting or dispatching a message. The host validates the selected session's current sendability, so read-only Antigravity Desktop history is rejected before an approval prompt and can be routed to an Antigravity CLI session instead.
